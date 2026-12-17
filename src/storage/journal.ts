@@ -29,6 +29,7 @@ export interface Pending extends Submission {
   token: string;
   previous: string;
   candidate: string;
+  candidateStored?: true;
   size: number;
   time: number;
 }
@@ -165,11 +166,13 @@ export class Journal {
       .run(randomUUID(), doc, key, time, size);
   }
 
-  finish(doc: string, opts: Submission, fingerprint: string, result: Result, pending?: Pending, preserveDraft = false) {
+  finish(doc: string, opts: Submission, fingerprint: string, result: Result, pending?: Pending, preserveDraft = false,
+    additional: ReadonlyArray<{ key: string; size: number }> = []) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (pending) {
         this.record(doc, pending.previous, pending.size, pending.time);
+        for (const { key, size } of additional) this.record(doc, key, size, pending.time);
         this.db.prepare('UPDATE operations SET pending=NULL,result=? WHERE requestId=?')
           .run(JSON.stringify(preserveDraft ? { ...result, conflict: true } : result), opts.requestId);
       } else {
@@ -190,6 +193,14 @@ export class Journal {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  // Called only with the save queue held. A staged object is not a historical
+  // version unless explicitly recorded, and a pending write can still need it.
+  async discardUnused(key: string) {
+    const used = this.db.prepare('SELECT 1 FROM versions WHERE object=? LIMIT 1').get(key);
+    if (used || this.pending().some(p => p.previous === key || p.candidate === key)) return;
+    await unlink(this.filename(key)).catch(() => {});
   }
 
   // Called under the same single-writer queue as prepare and finish. Keep the

@@ -262,9 +262,12 @@ export class Storage {
           return result;
         }
         const previous = await this.journal.snapshot(disk.bytes);
+        // A successful replace followed by an external change can remove the
+        // candidate before restart. Keep a verified copy until reconciliation.
+        const candidate = await this.journal.snapshot(bytes);
         const p: Pending = {
           doc: id, fingerprint, previous, token: randomUUID(), time: Date.now(), size: disk.bytes.length,
-          candidate: hash(bytes), editSeq: opts.editSeq, requestId: opts.requestId,
+          candidate, candidateStored: true, editSeq: opts.editSeq, requestId: opts.requestId,
           baseRev: opts.baseRev, branch: opts.branch,
         };
         const { tmp, bak } = auxiliary(item, p.token);
@@ -279,12 +282,18 @@ export class Storage {
           replacing = true;
           await replaceExisting(item.filename, tmp, bak, previous);
         } catch (error) {
-          // A failed ReplaceFileW can have moved files. Only discard a known
-          // uncommitted transaction if the original still exists and no
-          // displaced file was created.
-          if (!replacing || await exists(item.filename) && !await exists(bak)) {
+          // ReplaceFileW may report a partial failure. File existence alone
+          // does not establish that the original bytes survived the call.
+          // This code is emitted by the Windows helper only when the final
+          // hash rejects the save before File.Replace is called.
+          const preReplaceConflict = !!error && typeof error === 'object' &&
+            'code' in error && error.code === 'CONFLICT';
+          const knownNotCommitted = !replacing || !await exists(bak) &&
+            (preReplaceConflict || await this.current(item).then(current => current.baseRev === p.baseRev, () => false));
+          if (knownNotCommitted) {
             this.journal.cancel(p);
             await unlink(tmp).catch(noop);
+            await this.journal.discardUnused(candidate).catch(noop);
             throw error;
           }
           fail(423, 'PENDING', '替换结果未确认，已保留恢复记录');
@@ -312,11 +321,18 @@ export class Storage {
     const actualHash = await this.journal.snapshot(actual.bytes);
     const disk = await this.current(item);
     if (disk.large) fail(423, 'PENDING', '外部版本超出限制，已保留现场');
-    const race = actualHash !== p.previous || hash(disk.bytes) !== p.candidate;
-    if (actualHash !== p.previous) this.journal.record(p.doc, actualHash, actual.bytes.length);
+    const candidateDisplaced = hash(disk.bytes) !== p.candidate;
+    const race = actualHash !== p.previous || candidateDisplaced;
+    const additional = [];
+    if (actualHash !== p.previous) additional.push({ key: actualHash, size: actual.bytes.length });
+    if (candidateDisplaced && p.candidateStored && actualHash !== p.candidate) {
+      const candidate = await this.journal.object(p.candidate);
+      additional.push({ key: p.candidate, size: candidate.length });
+    }
     const result = { baseRev: disk.baseRev, mtimeNs: String(disk.stat.mtimeNs) };
-    this.journal.finish(p.doc, p, p.fingerprint, result, p, race);
+    this.journal.finish(p.doc, p, p.fingerprint, result, p, race, additional);
     await unlink(bak).catch(noop);
+    if (p.candidateStored) await this.journal.discardUnused(p.candidate).catch(noop);
     this.remember(p.doc, disk.baseRev);
     await this.index.touched(item);
     this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
@@ -332,7 +348,9 @@ export class Storage {
       const disk = await this.current(item);
       await this.journal.object(p.previous);
       if (await exists(bak)) {
-        if (!disk.large && hash(disk.bytes) === p.candidate) await this.complete(item, p);
+        // Reconcile both a confirmed replacement and a recognizable later
+        // edit. complete() only records versions; it never writes the document.
+        if (!disk.large) await this.complete(item, p);
       } else if (disk.baseRev === p.baseRev) {
         if (await exists(tmp)) {
           const temp = await stableRead(item.root.path, tmp, this.maxBytes, item.rootIdentity);
@@ -340,7 +358,22 @@ export class Storage {
           await unlink(tmp);
         }
         this.journal.cancel(p);
+        if (p.candidateStored) await this.journal.discardUnused(p.candidate).catch(noop);
         this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
+      } else if (!disk.large && await exists(tmp)) {
+        // A verified staged candidate and a different live document prove
+        // that it is unsafe to resume the original write. Retain the staged
+        // bytes as a version; keep the live document and draft intact.
+        const staged = await stableRead(item.root.path, tmp, this.maxBytes, item.rootIdentity);
+        if (staged.large || hash(staged.bytes) !== p.candidate) return;
+        const candidate = await this.journal.snapshot(staged.bytes);
+        const result = { baseRev: disk.baseRev, mtimeNs: String(disk.stat.mtimeNs) };
+        this.journal.finish(p.doc, p, p.fingerprint, result, p, true, [{ key: candidate, size: staged.bytes.length }]);
+        await unlink(tmp).catch(noop);
+        this.remember(p.doc, disk.baseRev);
+        await this.index.touched(item);
+        this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
+        this.emit('save.resolved', { docId: p.doc, revision: disk.baseRev, requestId: p.requestId });
       }
     } catch {
       // Retain evidence and keep the document read-only until the situation

@@ -7,8 +7,8 @@ const read = path => readFile(path, 'utf8')
 const root = resolve('node_modules/vditor')
 const { version } = JSON.parse(await read(root + '/package.json'))
 if (version !== '4.0.1') throw new Error('Vditor 版本改变，请复核渲染和离线补丁')
-const disabled = new Set(['abc', 'chart', 'flowchart', 'graphviz', 'markmap', 'math',
-  'mermaid', 'mindmap', 'SMILES', 'wavedrom', 'media', 'highlight', 'code'])
+const disabled = new Set(['abc', 'chart', 'flowchart', 'graphviz', 'markmap',
+  'mermaid', 'mindmap', 'SMILES', 'wavedrom', 'media', 'code'])
 const patched = new Set()
 const offline = {
   name: 'localmd-vditor',
@@ -26,6 +26,14 @@ const offline = {
         patched.add(file)
         return result('export const plantumlRender = root => window.localDiagram(root)')
       }
+      if (file === 'mathRender') {
+        patched.add(file)
+        return result('export const mathRender = (root = document) => window.localMath(root)')
+      }
+      if (file === 'highlightRender') {
+        patched.add(file)
+        return result('export const highlightRender = (_options, root = document) => window.localHighlight(root)')
+      }
       if (file.endsWith('Render') && disabled.has(file.slice(0, -6))) {
         return result('export const ' + file + ' = () => {}')
       }
@@ -41,7 +49,9 @@ const offline = {
       if (file === 'processCode') return result(original.replace('language === "plantuml"', 'language === "plantuml" || language === "puml"'))
       if (file === 'highlightToolbarWYSIWYG') {
         // The image popover must edit the durable reference, never a sandbox blob URL.
-        return result(original
+        const hook = 'vditor.wysiwyg.popover.setAttribute("data-top", (targetElement.offsetTop - 21).toString());'
+        if (!original.includes(hook)) throw new Error('Vditor context-popover adapter has changed')
+        return result(original.replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement);')
           .replace('imgElement.getAttribute("src")', 'imgElement.getAttribute("data-lmd-src")')
           .replace('imgElement.setAttribute("src", inputElement.value);',
             'imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value);'))
@@ -61,17 +71,27 @@ const output = await build({
   minify: true, legalComments: 'inline', define: {VDITOR_VERSION: JSON.stringify(version)},
   target: ['es2022'], plugins: [offline], loader: {'.less': 'empty'}
 })
-if (patched.size !== 3) throw new Error('离线补丁未完整应用')
+if (patched.size !== 5) throw new Error('离线补丁未完整应用')
 const parts = await Promise.all(['lute/lute.min', 'icons/ant', 'i18n/zh_CN'].map(name => read(root + '/dist/js/' + name + '.js')))
+const highlight = root + '/dist/js/highlight.js'
+const highlightLicense = await read(highlight + '/LICENSE')
+parts.push('/*\n' + highlightLicense.replaceAll('*/', '* /') + '\n*/', await read(highlight + '/highlight.min.js'))
+const katex = resolve('node_modules/katex')
+const { version: katexVersion } = JSON.parse(await read(katex + '/package.json'))
+if (katexVersion !== '0.19.1') throw new Error('KaTeX 版本改变，请复核 MathML 离线及安全配置')
+const katexLicense = await read(katex + '/LICENSE')
+parts.push('/*\n' + katexLicense.replaceAll('*/', '* /') + '\n*/', await read(katex + '/dist/katex.min.js'))
 parts.push(output.outputFiles[0].text)
 const js = parts.join('\n;\n').replace(/<\/script/gi, '<\\/script').replace(/\r\n?/g, '\n')
 if (js.includes('www.plantuml.com/plantuml') || js.includes('unpkg.com/vditor@')) throw new Error('发现未修补的远程依赖')
 const hash = 'sha256-' + createHash('sha256').update(js).digest('base64')
-const css = (await Promise.all([read(root + '/dist/index.css'), read(root + '/dist/css/content-theme/light.css'), read('editor/sandbox.css')])).join('\n')
+const css = (await Promise.all([read(root + '/dist/index.css'), read(root + '/dist/css/content-theme/light.css'), read(highlight + '/styles/github.min.css'), read('editor/sandbox.css'), read('editor/outline.css'), read('editor/native-popovers.css')])).join('\n')
 const csp = "default-src 'none'; script-src '" + hash + "'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none'"
 const html = '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="' + csp + '"><style>' + css + '</style></head>' +
   '<body><div id="guard" hidden></div><div id="editor"></div><script>' + js + '</script></body></html>'
-await mkdir('dist/web', {recursive:true})
-await writeFile('dist/web/editor.html', html)
-await writeFile('dist/web/editor.sha256', hash)
+// Candidate builds can be verified without touching an editor in use.
+const outDir = resolve(process.env.LOCALMD_EDITOR_OUT_DIR || 'dist/web')
+await mkdir(outDir, {recursive:true})
+await writeFile(resolve(outDir, 'editor.html'), html)
+await writeFile(resolve(outDir, 'editor.sha256'), hash)
 console.log('Vditor ' + version + ' 已离线打包，沙箱脚本摘要 ' + hash)

@@ -1,0 +1,202 @@
+// All reader controls live outside Vditor's editable DOM. Neither toggling a
+// preference nor copying a code block is permitted to rewrite Markdown.
+import type {Mode} from './Editor'
+type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean}
+export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void) {
+  const html=document.documentElement
+  const button=(label:string,fn:()=>void) => {
+    const b=document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',fn); return b
+  }
+  const outline=document.createElement('section'); outline.id='lmd-outline'; outline.hidden=true; outline.setAttribute('aria-label','文档大纲')
+  const bar=document.createElement('div'); bar.className='lmd-outline-head'
+  const label=document.createElement('strong'); label.textContent='文档大纲'; bar.append(label)
+  let railOpener=false
+  const toggle=(open:boolean, notify=false, restore=false)=>{
+    if(open===!outline.hidden) return
+    const focusWasInside=outline.contains(document.activeElement)
+    outline.hidden=!open;rail.setAttribute('aria-expanded',String(open))
+    let returnToHost=false
+    if(open){
+      railOpener=notify;positionOutline();mark();schedule()
+      const current=list.querySelector<HTMLButtonElement>('[aria-current="location"]')
+      ;(current??close).focus({preventScroll:true})
+      if(current){
+        const d=current.getBoundingClientRect(),n=list.getBoundingClientRect()
+        if(d.top<n.top)list.scrollTop+=d.top-n.top
+        else if(d.bottom>n.bottom)list.scrollTop+=d.bottom-n.bottom
+      }
+    }else if(restore && focusWasInside){
+      if(railOpener && rail.getClientRects().length)rail.focus({preventScroll:true})
+      else returnToHost=true
+    }
+    if(notify) emit({type:'outlineToggle',open,returnToHost})
+  }
+  const close=button('关闭',()=>toggle(false,true,true)); close.setAttribute('aria-label','关闭文档大纲');bar.append(close)
+  const list=document.createElement('nav'); list.setAttribute('aria-label','文档标题'); outline.append(bar,list)
+  const rail=button('',()=>toggle(outline.hidden,true)); rail.id='lmd-outline-rail'; rail.hidden=true
+  rail.setAttribute('aria-label','文档大纲'); rail.title='文档大纲'; rail.setAttribute('aria-controls',outline.id); rail.setAttribute('aria-expanded','false')
+  document.body.append(rail,outline)
+  // Click rather than pointerdown: a touch scroll/drag isn't a dismissal.
+  // Never swallow the event or restore focus on light dismiss: the user may
+  // be placing the caret, selecting text, or activating another control.
+  document.addEventListener('click',e=>{
+    if(!outline.hidden && e.button===0 && !e.composedPath().includes(outline) && !e.composedPath().includes(rail))
+      toggle(false,true)
+  },true)
+  let headings:HTMLElement[]=[], signature='', displayed=-1, timer=0, scrollFrame=0
+  const usesPreview=()=>html.dataset.reading==='yes'||getMode()==='sv'
+  function pane() {
+    return root.querySelector<HTMLElement>(usesPreview()?'.vditor-preview > .vditor-reset':getMode()==='ir'?'.vditor-ir > .vditor-reset':'.vditor-wysiwyg > .vditor-reset')
+  }
+  function title(h:HTMLElement) {
+    // An IR heading may carry a separate Markdown marker. Never strip leading
+    // characters from ordinary heading text (literal '#' may be significant).
+    if (getMode()!=='ir') return (h.textContent||'').trim()
+    return Array.from(h.childNodes).filter(n=>!(n instanceof Element && n.classList.contains('vditor-ir__marker'))).map(n=>n.textContent).join('').trim()
+  }
+  function mark() {
+    if(!headings.length || (outline.hidden && rail.offsetParent === null)) return
+    const top=root.querySelector('.vditor-content')?.getBoundingClientRect().top ?? 0
+    let lo=0,hi=headings.length
+    while(lo<hi){ const mid=(lo+hi)>>>1; if(headings[mid].getBoundingClientRect().top<=top+36)lo=mid+1;else hi=mid }
+    const scroller=usesPreview()?pane()?.parentElement:pane()
+    const atEnd=scroller && scroller.scrollTop>0 && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<=2
+    const idx=atEnd?headings.length-1:Math.max(0,lo-1); if(idx===displayed)return
+    list.children[displayed]?.removeAttribute('aria-current');list.children[idx]?.setAttribute('aria-current','location')
+    rail.querySelector('.is-current')?.classList.remove('is-current'); rail.children[Math.min(idx,rail.children.length-1)]?.classList.add('is-current')
+    displayed=idx
+  }
+  const expandTools=button('更多格式',()=>{
+    const expanded=html.dataset.toolsExpanded!=='yes';html.dataset.toolsExpanded=expanded?'yes':'no'
+    expandTools.textContent=expanded?'收起':'更多格式';expandTools.setAttribute('aria-expanded',String(expanded))
+  })
+  expandTools.className='lmd-more-tools';expandTools.setAttribute('aria-expanded','false')
+  const guard=document.getElementById('guard')
+  let toolbar:Element|null=null, lastOutlineInset=-1
+  // In narrow or zoomed layouts the toolbar may span multiple lines. Anchor
+  // below its real lower edge, including any visible format warning above it.
+  function positionOutline(){
+    const inset=Math.ceil(Math.max(0,toolbar?.getBoundingClientRect().bottom??0,guard?.getBoundingClientRect().bottom??0))+8
+    if(inset!==lastOutlineInset){lastOutlineInset=inset;html.style.setProperty('--outline-controls-bottom',inset+'px')}
+  }
+  const observeControls=new ResizeObserver(positionOutline)
+  if(guard)observeControls.observe(guard)
+  function positionTools() {
+    const bar=root.querySelector('.vditor-toolbar')
+    if(html.dataset.toolbar==='compact'){if(bar && expandTools.parentNode!==bar)bar.append(expandTools)}
+    else if(expandTools.isConnected)expandTools.remove()
+    if(toolbar!==bar){
+      if(toolbar)observeControls.unobserve(toolbar)
+      toolbar=bar
+      if(toolbar)observeControls.observe(toolbar)
+      positionOutline()
+    }
+  }
+  // A different editor/reader pane must never keep clickable headings from the
+  // previous one while Vditor rebuilds (split preview is asynchronous).
+  function resetHeadings(){
+    clearTimeout(timer);timer=0;headings=[];signature='';displayed=-1
+    if(list.contains(document.activeElement))close.focus({preventScroll:true})
+    list.replaceChildren();const pending=document.createElement('p');pending.textContent='正在读取标题…';list.append(pending)
+    rail.replaceChildren();rail.hidden=true;list.setAttribute('aria-busy','true')
+  }
+  function rebuild() {
+    list.removeAttribute('aria-busy')
+    timer=0
+    positionTools()
+    headings=Array.from(pane()?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')??[]).filter(h=>!h.closest('pre code,[data-type="html-block"],.vditor-toc'))
+    const descriptors=headings.map(h=>[Number(h.tagName[1]),title(h)] as const)
+    const next=JSON.stringify(descriptors); const same=signature===next
+    if(!same) {
+      signature=next;displayed=-1
+      const frag=document.createDocumentFragment(); const focused=list.contains(document.activeElement)?Array.prototype.indexOf.call(list.children,document.activeElement):-1
+      descriptors.forEach(([level,text],index)=>{
+        const b=button(text||'无标题',()=>{headings[index]?.scrollIntoView({block:'start',behavior:'instant'}); mark()})
+        b.style.setProperty('--level',String(level)); b.title=text;frag.append(b)
+      }); list.replaceChildren(frag)
+      if(focused>=0 && !outline.hidden)(list.children[Math.min(focused,list.children.length-1)] as HTMLElement|undefined)?.focus({preventScroll:true})
+      if(!headings.length){const p=document.createElement('p');p.textContent='此文档没有标题';list.append(p)}
+      rail.replaceChildren(...descriptors.slice(0,12).map(([l])=>{const s=document.createElement('i');s.style.width=Math.max(8,21-2*l)+'px';return s}))
+      rail.hidden=!headings.length
+    }
+    mark()
+  }
+  function schedule(){if(!timer) timer=window.setTimeout(rebuild,140)}
+  const observer=new MutationObserver(schedule);observer.observe(root,{childList:true,subtree:true,characterData:true})
+  window.addEventListener('scroll',()=>{if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark();hideCode()})},true)
+  outline.addEventListener('keydown',e=>{
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      const items=[close,...list.querySelectorAll('button')],i=items.indexOf(document.activeElement as HTMLButtonElement)
+      if(i>=0){e.preventDefault();items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length].focus()}
+    }
+  })
+  // Modal displays only blob URLs already decoded by LocalMD, never document
+  // URLs or HTML. No changes are made to editable media nodes.
+  const viewer=document.createElement('dialog');viewer.id='lmd-zoom';viewer.setAttribute('aria-label','图片预览')
+  const viewerBar=document.createElement('header'),name=document.createElement('strong'),canvas=document.createElement('div'),photo=new Image()
+  const natural=button('原始大小',()=>{const active=canvas.classList.toggle('actual');natural.textContent=active?'适应窗口':'原始大小';natural.setAttribute('aria-pressed',String(active))})
+  const dismiss=button('关闭',()=>viewer.close());dismiss.setAttribute('aria-label','关闭图片预览')
+  viewerBar.append(name,natural,dismiss);canvas.append(photo);viewer.append(viewerBar,canvas);document.body.append(viewer)
+  viewer.addEventListener('close',()=>{photo.removeAttribute('src');canvas.classList.remove('actual');natural.textContent='原始大小';natural.setAttribute('aria-pressed','false')})
+  viewer.addEventListener('click',e=>{if(e.target===viewer||e.target===canvas)viewer.close()})
+  function showImage(e:MouseEvent, force:boolean) {
+    if(!(e.target instanceof HTMLImageElement) || !root.contains(e.target) || !e.target.src.startsWith('blob:'))return
+    // Native click still edits an inline image in rich modes; double click
+    // opens it there. Preview and read-only images open on a single click.
+    if(!force && !e.target.closest('.vditor-preview,#editor.locked'))return
+    if(viewer.open)return
+    e.preventDefault(); e.stopImmediatePropagation()
+    name.textContent=e.target.alt||'图片预览';photo.alt=name.textContent;photo.src=e.target.src;viewer.showModal();dismiss.focus()
+  }
+  window.addEventListener('click', e=>showImage(e,false),true)
+  window.addEventListener('dblclick', e=>showImage(e,true),true)
+
+  const codeTools=document.createElement('div');codeTools.id='lmd-code-tools';codeTools.hidden=true
+  const codeLabel=document.createElement('span');let currentCode:HTMLElement|undefined
+  const copy=button('复制',()=>{
+    if(!currentCode?.isConnected)return
+    const code=currentCode.textContent||''
+    const selection=getSelection(), range=selection?.rangeCount?selection.getRangeAt(0).cloneRange():undefined
+    const previous=document.activeElement as HTMLElement|null
+    const buffer=document.createElement('textarea');buffer.value=code;buffer.className='lmd-copy-buffer';document.body.append(buffer);buffer.select()
+    let ok=false;try{ok=document.execCommand('copy')}catch{/* unavailable in some enterprise browser configurations */}
+    buffer.remove();previous?.focus({preventScroll:true})
+    if(range && selection && range.commonAncestorContainer.isConnected){selection.removeAllRanges();selection.addRange(range)}
+    copy.textContent=ok?'已复制':'无法复制'
+  })
+  copy.addEventListener('mousedown',e=>e.preventDefault());codeTools.append(codeLabel,copy);document.body.append(codeTools)
+  function hideCode(){codeTools.hidden=true;currentCode=undefined}
+  function findCode(el:Element|null){
+    return el?.closest<HTMLElement>('code') ?? el?.closest('pre')?.querySelector<HTMLElement>(':scope > code')
+  }
+  function showCode(el:Element|null){
+    const code=findCode(el); if(!code||!root.contains(code)||!code.closest('.vditor-preview,.vditor-ir__preview,.vditor-wysiwyg__preview')||code.querySelector('img,math')||code.classList.contains('language-plantuml')||code.classList.contains('language-puml')){hideCode();return}
+    const box=code.getBoundingClientRect();if(box.width<90||box.height<18){hideCode();return}
+    if(currentCode!==code)copy.textContent='复制';currentCode=code
+    codeLabel.textContent=[...code.classList].find(c=>c.startsWith('language-'))?.slice(9)||'代码'
+    codeTools.hidden=false;const size=codeTools.getBoundingClientRect()
+    codeTools.style.left=Math.max(4,Math.min(innerWidth-size.width-6,box.right-size.width-6))+'px'
+    codeTools.style.top=Math.max(3,box.top+3)+'px'
+  }
+  document.addEventListener('pointerover',e=>{if(e.target instanceof Element && !codeTools.contains(e.target))showCode(e.target)})
+  document.addEventListener('pointerout',e=>{if(!e.relatedTarget)hideCode()})
+  let canSearch=false
+  window.addEventListener('keydown',e=>{
+    if(canSearch&&!e.isComposing && (e.ctrlKey||e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='k') {e.preventDefault();e.stopImmediatePropagation();emit({type:'search'})}
+    else if(e.key==='Escape'&&!e.isComposing&&!outline.hidden&&!viewer.open){
+      if(outline.contains(e.target as Node)){e.preventDefault();e.stopPropagation()}
+      toggle(false,true,true)
+    }
+  },true)
+  function apply(a:Appearance) {
+    const reader=a.reading?'yes':'no'
+    if(html.dataset.reading!==reader)resetHeadings()
+    html.dataset.reading=reader
+    html.dataset.theme=a.theme==='dark'?'dark':'light';html.dataset.width=a.fullWidth?'full':'normal'
+    html.dataset.toolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'
+    positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
+  }
+  window.addEventListener('resize',()=>{hideCode();positionOutline();schedule()})
+  window.addEventListener('pagehide',()=>{observer.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
+  return {apply,schedule,resetHeadings,ready(){positionTools();schedule()}}
+}

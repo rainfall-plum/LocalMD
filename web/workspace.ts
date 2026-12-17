@@ -15,6 +15,7 @@ class Workspace {
   catalog: Catalog = { roots: [], docs: [] }
   loading = true
   online = false
+  eventStreamInterrupted = false
   fatal = ''
   tabs: BufferDoc[] = []
   active?: BufferDoc
@@ -55,10 +56,11 @@ class Workspace {
       const events = new EventSource('/api/events')
       events.onopen = () => {
         this.online = true
+        this.eventStreamInterrupted = false
         if (!this.loading) this.resync()
         this.update()
       }
-      events.onerror = () => { this.online = false; this.update() }
+      events.onerror = () => { this.online = false; this.eventStreamInterrupted = true; this.update() }
       events.onmessage = event => {
         const data: DiskEvent = JSON.parse(event.data)
         const doc = this.tabs.find(d => d.id === data.docId)
@@ -135,6 +137,10 @@ class Workspace {
     }
   }
   select(doc?: BufferDoc) {
+    if (this.active !== doc && this.active?.composing) {
+      this.notify('请先完成正在输入的文字，再切换文档。')
+      return
+    }
     if (this.active !== doc) void this.active?.flush()
     this.modal = undefined
     this.active = doc
@@ -142,6 +148,10 @@ class Workspace {
     this.update()
   }
   async open(file: Entry, silent = false) {
+    if (this.active?.composing && this.active.id !== file.docId) {
+      this.notify('请先完成正在输入的文字，再打开其他文档。')
+      return false
+    }
     if (this.active?.uploading && this.active.id !== file.docId) {
       this.notify('图片正在写入，请稍后切换文档。')
       return false
@@ -169,7 +179,7 @@ class Workspace {
     }
   }
   close(doc: BufferDoc, confirmed = false) {
-    if (doc.saving || doc.uploading || doc.acquiring) {
+    if (doc.saving || doc.uploading || doc.acquiring || doc.composing) {
       this.notify('正在处理文档，请稍后关闭。')
       return
     }
@@ -200,6 +210,7 @@ export class BufferDoc {
   missing = false
   acquiring = false
   saving = false
+  private restoring = false
   uploading = 0
   composing = false
   paused = false
@@ -226,7 +237,7 @@ export class BufferDoc {
   get url() { return docPath(this.id) }
   get dirty() { return this.disk.text !== this.text }
   get writable() { return this.disk.access === 'edit' && !!this.lease && !this.missing }
-  get editable() { return this.writable && !this.conflict }
+  get editable() { return this.writable && !this.conflict && !this.restoring }
   get label() { return fullPath(this.file) }
 
   async acquire(takeover = false) {
@@ -270,13 +281,22 @@ export class BufferDoc {
     }
   }
 
+  setComposing(active: boolean) {
+    this.composing = active
+    this.schedule()
+    // The editor publishes completed text before the composition-end reply.
+    if (!active && this.needsCheck) void this.check()
+    workspace.update()
+  }
+
   async check() {
-    if (this.saving || this.checking) { this.needsCheck = true; return }
+    if (this.saving || this.checking || this.composing) { this.needsCheck = true; return }
+    this.needsCheck = false
     this.checking = true
     const baseline = this.disk
     try {
       const incoming = await api<Snapshot>(this.url)
-      if (this.saving || this.disk !== baseline) { this.needsCheck = true; return }
+      if (this.saving || this.composing || this.disk !== baseline) { this.needsCheck = true; return }
       this.missing = false
       this.drafts = (incoming.drafts || []).filter(d => d.branch !== this.branch)
       if (incoming.access !== 'edit' && this.lease) this.release()
@@ -301,7 +321,7 @@ export class BufferDoc {
     } finally {
       this.checking = false
       workspace.update()
-      if (this.needsCheck && !this.saving) { this.needsCheck = false; void this.check() }
+      if (this.needsCheck && !this.saving && !this.composing) void this.check()
     }
   }
 
@@ -399,12 +419,14 @@ export class BufferDoc {
       await this.save()
     }
   }
-  async save() {
-    if (this.saving) { this.queuedSave = true; return false }
+  async save(restore?: { version: string; text: string }) {
+    if (this.saving) { if (!restore) this.queuedSave = true; return false }
     if (this.conflict) { if (workspace.active === this) workspace.dialog('conflict'); return false }
     if (!this.lease || !this.editable || this.composing || this.uploading) return false
-    if (!this.dirty) { workspace.notify('原文件已是最新版本'); return true }
+    if (restore && this.dirty) return false
+    if (!restore && !this.dirty) { workspace.notify('原文件已是最新版本'); return true }
     this.saving = true
+    this.restoring = !!restore
     this.error = ''
     this.cancelTimers()
     const { text, disk, seq, lease, branch } = this
@@ -416,8 +438,9 @@ export class BufferDoc {
       if (this.lease?.token !== lease.token) return false
       let saved: Saving
       try {
-        saved = await api<Saving>(this.url + '/content', 'PUT', {
-          ...lease, text, editSeq: seq, branch, baseRev: disk.baseRev, requestId,
+        saved = await api<Saving>(this.url + (restore ? '/restore' : '/content'), restore ? 'POST' : 'PUT', {
+          ...lease, ...(restore ? { version: restore.version } : { text }),
+          editSeq: seq, branch, baseRev: disk.baseRev, requestId,
         })
       } catch (error) {
         // A dropped response can follow a successful write. Never replay it under a new key.
@@ -430,7 +453,9 @@ export class BufferDoc {
         saved = await api<Saving>('/operations/' + requestId)
       }
       if (!saved.baseRev || saved.pending) throw new Error('写入结果待确认，请重新核对磁盘文件。')
-      this.disk = { ...disk, text, baseRev: saved.baseRev }
+      const savedText = restore?.text ?? text
+      if (restore) this.text = savedText
+      this.disk = { ...disk, text: savedText, baseRev: saved.baseRev }
       this.savedAt = Date.now()
       this.paused = false
       this.draftError = ''
@@ -456,6 +481,7 @@ export class BufferDoc {
       this.paused = true
     } finally {
       this.saving = false
+      this.restoring = false
       workspace.update()
       if (this.needsCheck) { this.needsCheck = false; await this.check() }
       if (this.queuedSave) {

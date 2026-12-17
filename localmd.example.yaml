@@ -1,4 +1,6 @@
 # 复制为 localmd.yaml 后修改 roots 下的路径。示例目录不会被自动创建。
+# 日常运行读取项目根目录的 localmd.yaml，不会因启动而覆盖配置。
+# 开发测试可用 LOCALMD_CONFIG 指向隔离的 YAML，并配置不同端口和状态目录。
 schemaVersion: 1
 roots:
   - id: notes

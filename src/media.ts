@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto'
 import path from 'node:path'
-import {readFile, mkdir, mkdtemp, rm, writeFile, link, unlink, realpath, lstat} from 'node:fs/promises'
+import {readFile, mkdir, mkdtemp, rm, writeFile, link, unlink, realpath, lstat, rename} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {spawn} from 'node:child_process'
@@ -37,7 +37,8 @@ export async function archiveImage(cfg:Config,file:string,buf:Buffer){
 export class Diagrams {
   private running=0
   private waiting:Array<()=>void>=[]
-  private digest?:string
+  private digest?:Promise<string>
+  private renders=new Map<string,Promise<Buffer>>()
   constructor(private cfg:Config){}
   async render(raw:string){
     const p=this.cfg.plantuml
@@ -47,24 +48,51 @@ export class Diagrams {
     if(!source || /^\s*!|<img[:\s]|https?:\/\/|%load|%getenv|%file_exists|%dirpath|%filename/im.test(source))fail(422,'UNSAFE','禁止外部资源和预处理指令')
     if(!/^@startuml\b/i.test(source))source='@startuml\n'+source+'\n@enduml'
     if(!/^@startuml[ \t]*\r?\n[\s\S]*\n[ \t]*@enduml$/i.test(source)|| (source.match(/@\s*(start|end)\w+/ig)??[]).length!==2)fail(422,'INVALID_UML','每块仅支持一张 @startuml 图')
-    this.digest??=hash(await readFile(p.jar))
+    this.digest??=readFile(p.jar).then(hash).catch(error=>{
+      this.digest=undefined
+      throw error
+    })
+    const digest=await this.digest
     const cache=path.join(this.cfg.storage.stateDir,'cache','plantuml')
-    const key=hash(JSON.stringify([this.digest,p.dot,p.java,source]))
+    const key=hash(JSON.stringify([digest,p.dot,p.java,source]))
     const out=path.join(cache,key+'.png')
-    try{const b=await readFile(out);if(b.length<=p.maxOutputMiB*1048576&&await inspectImage(b)==='png')return b}catch{}
+    const existing=this.renders.get(key)
+    if(existing)return existing
+    const result=this.renderCached(source,cache,out)
+    this.renders.set(key,result)
+    try{return await result}finally{this.renders.delete(key)}
+  }
+  private async renderCached(source:string,cache:string,out:string){
+    const limit=this.cfg.plantuml.maxOutputMiB*1048576
+    try{
+      const st=await lstat(out)
+      if(st.isFile() && st.size<=limit){
+        const b=await readFile(out)
+        if(b.length<=limit && await inspectImage(b)==='png')return b
+      }
+    }catch{}
     if(this.running>=2){
       if(this.waiting.length>=16)fail(429,'BUSY','图表队列已满')
       await new Promise<void>(resolve=>this.waiting.push(resolve))
-    }
-    this.running++
+    }else this.running++
     try{
       const b=await this.invoke(source)
       if(await inspectImage(b)!=='png')fail(422,'BAD_PNG','图表返回格式异常')
       const encoded=await sharp(b).png().toBuffer()
-      await mkdir(cache,{recursive:true})
-      await writeFile(out,encoded,{flag:'wx'}).catch(()=>{})
+      if(encoded.length>limit)fail(422,'LARGE','图表编码后过大')
+      const tmp=out+'.'+randomUUID()+'.tmp'
+      try{
+        await mkdir(cache,{recursive:true})
+        await writeFile(tmp,encoded,{flag:'wx'})
+        // Replace derivative cache only after staging a complete, verified PNG.
+        await rename(tmp,out)
+      }catch{}finally{await unlink(tmp).catch(()=>{})}
       return encoded
-    }finally{this.running--;this.waiting.shift()?.()}
+    }finally{
+      const waiter=this.waiting.shift()
+      if(waiter)waiter() // Transfer the occupied slot directly.
+      else this.running--
+    }
   }
   private async invoke(source:string){
     const p=this.cfg.plantuml
@@ -80,7 +108,14 @@ export class Diagrams {
         const stop=()=>{
           if(aborted)return
           aborted=true
-          if(child.pid)spawn(path.join(process.env.SystemRoot!,'System32','taskkill.exe'),['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'}).on('error',()=>child.kill())
+          const fallback=()=>{
+            if(child.exitCode===null && child.signalCode===null)child.kill()
+          }
+          if(child.pid && process.platform==='win32' && process.env.SystemRoot){
+            const killer=spawn(path.join(process.env.SystemRoot,'System32','taskkill.exe'),['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'})
+            killer.once('error',fallback)
+            killer.once('close',code=>{if(code!==0)fallback()})
+          }
           else child.kill()
         }
         const timer=setTimeout(stop,p.timeoutSeconds*1000)

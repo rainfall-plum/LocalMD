@@ -1,0 +1,38 @@
+/* Author-facing labels and key hints for Vditor's existing commands. */
+#editor .vditor-panel--none[data-lmd-title]::before{content:attr(data-lmd-title)!important}
+#editor .vditor-panel--none > span.vditor-tooltipped[data-lmd-field]:has(>.vditor-input)::before{content:attr(data-lmd-field)}
+#editor .vditor-panel--none > span[data-lmd-field][data-lmd-shortcut]{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:8px;
+}
+#editor .vditor-panel--none > span[data-lmd-field][data-lmd-shortcut]::after{
+  content:attr(data-lmd-shortcut);display:block;opacity:1;animation:none;position:static;transform:none;
+  border:1px solid var(--border-divider);border-radius:4px;box-shadow:none;background:var(--bg-sidebar);
+  font:11px/1.2 var(--mono);padding:2px 5px;color:var(--text-muted);white-space:nowrap;grid-column:2;grid-row:1;
+}
+#editor .vditor-panel--none > span[data-lmd-field][data-lmd-shortcut] > input{grid-column:1/-1;grid-row:2}
+#editor .vditor-panel--none[data-lmd-title="图片属性"] > span:nth-of-type(1),
+#editor .vditor-panel--none[data-lmd-title="链接属性"] > span:nth-of-type(2){min-width:42%}
+#editor .vditor-panel--none[data-lmd-title="表格设置"] > span[data-lmd-field]::before{text-align:center}
+
+#editor .vditor-toolbar__item .vditor-hint > button[data-tag][data-lmd-native-name]{
+  display:flex;gap:6px;align-items:center;justify-content:space-between;
+}
+#editor .vditor-toolbar__item .vditor-hint > button[data-tag] > *{pointer-events:none}
+#editor .vditor-toolbar__item .vditor-hint > button[data-tag] > kbd{
+  font:11px/1.35 var(--mono);color:var(--text-muted);background:var(--bg-sidebar);padding:2px 5px;
+  border:1px solid var(--border-subtle);border-radius:4px;
+}
+
+/* Tooltips retain the command as accessible name and show the key on its own
+   line. Clamp relative to each real button, including wrapped narrow rows. */
+#editor :is(.vditor-toolbar__item,.vditor-panel--none) > [data-lmd-native-name].vditor-tooltipped[aria-label]::after{
+  left:50%;right:auto;transform:translateX(clamp(calc(8px - var(--lmd-tip-x,50vw)),-50%,calc(100vw - 26px - var(--lmd-tip-x,50vw) - 100%)));
+  max-width:calc(100vw - 40px);line-height:1.4;padding:5px 8px;
+}
+#editor :is(.vditor-toolbar__item,.vditor-panel--none) > [data-lmd-shortcut].vditor-tooltipped[aria-label]::after{
+  content:attr(aria-label) "\A" attr(data-lmd-shortcut);white-space:pre-line;
+}
+#editor .vditor-hint:not(.vditor-panel--arrow){
+  max-height:min(240px,calc(100vh - 56px));overflow:auto;overscroll-behavior:contain;
+}
+#editor .vditor-hint:not(.vditor-panel--arrow) button{line-height:1.45}

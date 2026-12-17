@@ -31,13 +31,13 @@
 | web | React、Vite、Vditor、行级 diff 与 DOMPurify | 只持有文档 ID、文本、版本与界面状态，无文件系统权限 |
 | server | Node.js 24、TypeScript 严格模式、Fastify、SSE | 生产时托管静态构建产物，单实例拥有所有写入权 |
 | catalog | Node fs、Chokidar、内存索引 | 列表按元数据建立，正文按需读取 |
-| storage | Worker 内的 node:sqlite、SHA-256 对象库 | 事务保存元数据，原件不进数据库，允许重建索引 |
+| storage | Node 主线程中的同步 node:sqlite、SHA-256 对象库 | 事务保存元数据，原件不进数据库，允许重建索引 |
 | win-file | 固定 PowerShell 脚本通过 Add-Type 调用 Win32 | 只处理受校验的文件身份、路径、替换及错误码 |
 | diagrams | 本地受限 Java 子进程 | 只接收图表文本，返回 PNG，无额外监听端口 |
 
 建议目录为 apps/web、apps/server、packages/contracts、packages/vditor-adapter、scripts、vendor、tests/fixtures。共享包维护配置、HTTP、事件和错误类型及运行时校验。开发阶段 Vite 代理只指向回环，生产不启动开发服务器。
 
-本机实测 Node v24.11.1 可创建内存 SQLite 数据库，但有实验性警告。锁定通过 CI 的 Node 24 补丁版，数据库操作封装为独立仓储，在 Worker 中串行处理，升级前做迁移和回滚演练。参考 [Node SQLite](https://nodejs.org/api/sqlite.html)。
+本机实测 Node v24.11.1 可创建内存 SQLite 数据库，但有实验性警告。当前程序要求 Node.js 24.11 或更高版本；数据库操作封装为独立仓储，关键保存通过队列串行处理。数据库 Worker 和迁移/回滚自动演练尚未实现。参考 [Node SQLite](https://nodejs.org/api/sqlite.html)。
 
 ## 3. 首次准备、启动与配置
 
@@ -160,7 +160,7 @@ D:\LocalMD-Images\ab\<sha256>.png
 
 SQLite 开启外键、WAL、synchronous=FULL。documents 存根身份和路径，versions 存 docId、旧哈希、时间、来源、编码、提交 ID，drafts 存分支及序号，operations 存请求摘要、阶段和结果，assets 与 asset_refs 记录图片及引用。对象先持久化再提交引用，垃圾回收只处理无引用且超过宽限期的对象。
 
-启动先逐项核对未决事务。目标等于候选且旧副本可验证则补记成功。目标仍为基线且没有异常备份则取消未提交事务并保留草稿。目标缺失、哈希不明、备份不符或 Windows 返回部分失败时锁定该文档，保全 tmp、bak 和集中快照，展示恢复预览与实际路径。仅允许对重新存在的已授权原件执行恢复，不能自动创建丢失文件。清理仅限日志证明由本实例生成的文件。
+启动先逐项核对未决事务。目标等于候选且旧副本可验证则补记成功。已生成可核对的旧副本、磁盘又被外部编辑时，保留磁盘原样与草稿，把可核对的版本记录成历史并把请求标为冲突。目标仍为基线且无备份则取消未提交事务。没有足够证据时保持只读并保留事务文件，不自动创建丢失原件；恢复预览和清理信息目前限于现有只读提示与历史。
 
 历史面板按时间倒序列出旧版、大小和来源，可预览、和当前版本对比、恢复。恢复也先处理脏缓冲，再用当前磁盘版本执行相同保存，因而可以撤回恢复。默认每文档保留最近 50 版、最长 90 天，全局软上限 2 GiB，按时间从最旧开始清理，始终保护最近一版、未决事务、冲突和草稿引用。无法腾出安全空间时提示扩容，备份写不成就拒绝保存。集中历史只覆盖本应用有效保存前版本，不能替代异盘备份。
 

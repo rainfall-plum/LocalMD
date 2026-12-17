@@ -1,23 +1,85 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { diffLines } from 'diff'
-import { AlertTriangle, ArchiveRestore, Check, Copy as CopyIcon, FileClock, FileText, Images, LoaderCircle, Settings2, X } from 'lucide-react'
-import { api, archivedImage, dateTime, message, nameOf, sizeOf, type Version } from './api'
+import { AlertTriangle, ArchiveRestore, Check, Copy as CopyIcon, FileClock, FileText, Images, HardDrive, LoaderCircle, Monitor, Settings2, X } from 'lucide-react'
+import { api, archivedImage, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
 import { imageTargets, replaceImage } from './imageRefs'
 import { type BufferDoc, workspace as ws } from './workspace'
 
+import './dialogs.css'
+
 const dismiss = () => ws.dialog()
 
-function Panel({ title, children, wide = false }: { title: ReactNode; children: ReactNode; wide?: boolean }) {
+type PanelProps = {
+  title: ReactNode; children: ReactNode; subtitle?: string; context?: string; wide?: boolean; variant?: 'settings'
+  onDismiss?: () => void; lightDismiss?: boolean
+}
+function Panel({ title, subtitle, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  const heading = useRef<HTMLHeadingElement>(null)
+  const pointerOutside = useRef(false)
+  const id = useId()
+  useLayoutEffect(() => {
     const el = ref.current!
+    const opener = document.activeElement
     el.showModal()
-    return () => el.close()
+    heading.current?.focus({ preventScroll: true })
+    return () => {
+      el.close()
+      const fallback = document.querySelector<HTMLElement>('[data-dialog-return]') ?? document.querySelector<HTMLElement>('main button:not(:disabled)')
+      const restore = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : fallback
+      if (restore && !document.querySelector('dialog[open]')) restore.focus({ preventScroll: true })
+    }
   }, [])
-  return <dialog ref={ref} className={wide ? 'wide' : ''} onCancel={dismiss}>
-    <header>{title}<button className="icon push" title="关闭" onClick={dismiss}><X /></button></header>
+  function outside(el: HTMLElement, x: number, y: number) {
+    const b = el.getBoundingClientRect()
+    return x < b.left || x > b.right || y < b.top || y > b.bottom
+  }
+  return <dialog ref={ref} className={'md-panel' + (wide ? ' wide' : '') + (variant ? ' md-panel-' + variant : '')} aria-labelledby={id} aria-describedby={context ? id + '-context' : undefined}
+    onCancel={e => { e.preventDefault(); onDismiss() }}
+    onKeyDown={e => {
+      if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return
+      const items = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')].filter(el => {
+        if (!el.getClientRects().length || el.tabIndex < 0) return false
+        if (!(el instanceof HTMLInputElement) || el.type !== 'radio' || !el.name || el.checked) return true
+        return ![...e.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked')].some(radio => radio.name === el.name && radio.form === el.form)
+      })
+      if (!items.length) { e.preventDefault(); heading.current?.focus(); return }
+      if (e.shiftKey && (document.activeElement === items[0] || document.activeElement === heading.current)) {
+        e.preventDefault(); items[items.length - 1].focus()
+      } else if (!e.shiftKey && document.activeElement === items[items.length - 1]) {
+        e.preventDefault(); items[0].focus()
+      }
+    }}
+    onPointerDown={e => { pointerOutside.current = e.button === 0 && e.target === e.currentTarget && outside(e.currentTarget, e.clientX, e.clientY) }}
+    onPointerCancel={() => { pointerOutside.current = false }}
+    onPointerUp={e => {
+      const beganOutside = pointerOutside.current; pointerOutside.current = false
+      if (lightDismiss && beganOutside && e.target === e.currentTarget && outside(e.currentTarget, e.clientX, e.clientY)) onDismiss()
+    }}>
+    <header className="panel-header">
+      <div className="panel-heading">
+        <h2 ref={heading} tabIndex={-1} id={id}>{title}</h2>
+        {subtitle && <p className="panel-subtitle" title={subtitle}>{subtitle}</p>}
+        {context && <p className="panel-context" id={id + '-context'}>{context}</p>}
+      </div>
+      <button type="button" className="icon panel-close" title="关闭" aria-label="关闭对话框" onClick={onDismiss}><X /></button>
+    </header>
     {children}
   </dialog>
+}
+
+function PanelActions({ detail, secondary, children }: { detail?: ReactNode; secondary?: ReactNode; children: ReactNode }) {
+  return <footer className="panel-footer">
+    {detail && <div className="panel-action-detail">{detail}</div>}
+    <div className="panel-actions">
+      {secondary && <div className="panel-secondary">{secondary}</div>}
+      <div className="panel-primary">{children}</div>
+    </div>
+  </footer>
+}
+
+function Busy({ children }: { children: ReactNode }) {
+  return <span className="panel-busy" role="status"><LoaderCircle size={15} className="spin" aria-hidden="true" />{children}</span>
 }
 
 function compare(a: string, b: string) {
@@ -30,9 +92,9 @@ function compare(a: string, b: string) {
 
 function Diff({ from, to, before, after }: { from: string; to: string; before: string; after: string }) {
   const parts = useMemo(() => compare(from, to), [from, to])
-  return <div className="diff">
+  return <div className="diff" role="region" aria-label={before + "与" + after + "的差异"}>
     <div className="legend"><span className="removed">− {before}</span><span className="added">+ {after}</span></div>
-    <pre>{parts.map((part, i) => <span className={part.added ? 'added' : part.removed ? 'removed' : ''} key={i}>{part.value}</span>)}</pre>
+    <pre tabIndex={0} aria-label="差异内容">{parts.map((part, i) => <span className={part.added ? 'added' : part.removed ? 'removed' : ''} key={i}>{part.value}</span>)}</pre>
   </div>
 }
 
@@ -41,40 +103,86 @@ function Conflict({ doc }: { doc: BufferDoc }) {
   const [left, setLeft] = useState<'mine' | 'base'>('mine')
   const [manual, setManual] = useState(false)
   const [text, setText] = useState(doc.text)
-  const [initial] = useState(incoming.baseRev)
-  return <Panel wide title={<><AlertTriangle size={19} /> 处理外部修改</>}>
+  const [reviewedRev, setReviewedRev] = useState(incoming.baseRev)
+  const stale = reviewedRev !== incoming.baseRev
+  const [confirmExit, setConfirmExit] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const editedMerge = useRef(false)
+  const mergeField = useRef<HTMLTextAreaElement>(null)
+  const safeChoice = useRef<HTMLButtonElement>(null)
+  const leave = () => {
+    if (busy) return
+    if (editedMerge.current && text !== doc.text) setConfirmExit(true)
+    else dismiss()
+  }
+  useLayoutEffect(() => {
+    if (confirmExit) safeChoice.current?.focus({ preventScroll: true })
+    else if (manual) mergeField.current?.focus()
+  }, [confirmExit, manual])
+  async function resolve(content?: string) {
+    if (busy || stale || confirmExit || !doc.writable) return
+    setError(''); setBusy(true)
+    try { await doc.resolve(incoming, content) }
+    catch (e) { setError(message(e)) }
+    finally { setBusy(false) }
+  }
+  const unavailable = !doc.writable || stale || busy
+  return <Panel wide onDismiss={leave} title={<><AlertTriangle size={19} /> 处理外部修改</>} subtitle={doc.label}
+    context="磁盘内容已更改，自动保存已暂停。">
     <div className="dialog-content conflict">
-      <p>{nameOf(doc.file)} 在其他程序中发生了变化。自动保存已暂停。</p>
-      {initial !== incoming.baseRev && <p className="bad">磁盘内容再次变化，请核对最新差异。</p>}
-      <div className="selector">
-        <button aria-pressed={left === 'mine'} onClick={() => setLeft('mine')}>我的版本</button>
-        <button aria-pressed={left === 'base'} onClick={() => setLeft('base')}>原始版本</button>
+      {stale && <div className="panel-callout panel-warning">
+        <p role="status">磁盘内容再次变化，请核对最新差异。</p>
+        <button type="button" className="plain" disabled={busy} onClick={() => setReviewedRev(incoming.baseRev)}>已核对最新磁盘版</button>
+      </div>}
+      <div className="compare-options">
+        <div className="selector" role="group" aria-label="与磁盘版本比较">
+          <button aria-pressed={left === 'mine'} onClick={() => setLeft('mine')}>我的版本</button>
+          <button aria-pressed={left === 'base'} onClick={() => setLeft('base')}>原始版本</button>
+        </div>
+        <span>与磁盘版比较</span>
       </div>
       <Diff from={left === 'mine' ? doc.text : doc.disk.text} to={incoming.text}
         before={left === 'mine' ? '我的版本' : '原始版本'} after="磁盘版本" />
-      {manual && <label className="merge">合并结果<textarea spellCheck={false} value={text} onChange={e => setText(e.target.value)} /></label>}
-      {doc.draftError && <p className="bad">{doc.draftError}</p>}
+      {manual && <label className="merge">合并结果<textarea ref={mergeField} spellCheck={false} readOnly={busy} value={text} onChange={e => { editedMerge.current = true; setText(e.target.value) }} /></label>}
+      {(error || doc.draftError || doc.error) && <p className="panel-callout panel-error" role="alert">{error || doc.draftError || doc.error}</p>}
     </div>
-    <footer>
-      <button className="plain" onClick={() => setManual(!manual)}>{manual ? '退出合并' : '手动合并'}</button>
-      <button className="plain push" disabled={!doc.writable} onClick={() => void doc.resolve(incoming)}>采用磁盘版</button>
-      <button className="primary" disabled={!doc.writable} onClick={() => void doc.resolve(incoming, manual ? text : doc.text)}>{manual ? '保存合并结果' : '保留我的版本'}</button>
-    </footer>
+    {confirmExit ? <PanelActions detail={<p className="panel-error-text" role="alert">关闭会放弃尚未应用的手动合并文本，原文件不会改变。</p>}>
+      <button ref={safeChoice} className="plain" onClick={() => setConfirmExit(false)}>继续合并</button>
+      <button className="plain danger" onClick={dismiss}>放弃这次合并</button>
+    </PanelActions> : <PanelActions
+      detail={busy ? <Busy>正在处理版本…</Busy> : !doc.writable ? '当前只读，无法应用版本。' : stale ? '核对最新磁盘版后才能应用。' :
+        manual ? '保存合并结果会写入原文件。' : '采用磁盘版不会写回文件；保留我的版本会写入原文件。'}
+      secondary={<button className="plain" disabled={busy} onClick={() => setManual(!manual)}>{manual ? '退出合并' : '手动合并'}</button>}>
+      {!manual && <button className="plain" disabled={unavailable} onClick={() => void resolve()}>采用磁盘版</button>}
+      <button className="primary" disabled={unavailable} onClick={() => void resolve(manual ? text : doc.text)}>{manual ? '保存合并结果' : '保留我的版本'}</button>
+    </PanelActions>}
   </Panel>
 }
 
 function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
   const [versions, setVersions] = useState<Version[]>()
-  const [index, setIndex] = useState(0)
+  const [selection, setSelection] = useState<string>()
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState<{ version: string; text: string }>()
-  const [confirm, setConfirm] = useState<'delete' | 'restore'>()
-  const draft = drafts ? doc.drafts[index] : undefined
-  const version = versions?.[index]?.version
+  const [confirm, setConfirm] = useState<{ action: 'delete' | 'restore'; signature: string }>()
+  const [busy, setBusy] = useState(false)
+  const cancelConfirm = useRef<HTMLButtonElement>(null)
+  const entries = drafts ? doc.drafts.map(d => ({ time: d.updatedAt, size: new Blob([d.text]).size, version: d.branch })) : versions
+  const selected = entries?.find(entry => entry.version === selection) ?? entries?.[0]
+  const draft = drafts ? doc.drafts.find(d => d.branch === selected?.version) : undefined
+  const version = drafts ? undefined : selected?.version
   const text = drafts ? draft?.text : loaded?.version === version ? loaded?.text : undefined
+  // Bind any irreversible confirmation to its actual target, including a
+  // draft's revision, rather than to a row that may move or be replaced.
+  const signature = draft ? JSON.stringify([draft.branch, draft.updatedAt, draft.editSeq]) : version
+  const pending = confirm?.signature === signature ? confirm?.action : undefined
   useEffect(() => {
     if (drafts) return
-    api<Version[]>(doc.url + '/history').then(setVersions).catch(e => setError(message(e)))
+    let live = true
+    api<Version[]>(doc.url + '/history').then(items => { if (live) setVersions(items) })
+      .catch(e => { if (live) setError(message(e)) })
+    return () => { live = false }
   }, [doc, drafts])
   useEffect(() => {
     if (!version) return
@@ -85,45 +193,74 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
     }).catch(e => { if (live) setError(message(e)) })
     return () => { live = false }
   }, [version, doc])
-  const entries = drafts ? doc.drafts.map(d => ({ time: d.updatedAt, size: new Blob([d.text]).size, version: d.branch })) : versions
+  useLayoutEffect(() => { if (pending) cancelConfirm.current?.focus({ preventScroll: true }) }, [pending])
   const allow = doc.editable && !doc.dirty && !doc.saving && text !== undefined
-  return <Panel wide title={<><FileClock size={19} /> {drafts ? '恢复草稿' : '版本历史'}<span className="muted truncate">{nameOf(doc.file)}</span></>}>
+  const leave = () => { if (busy) return; if (pending) setConfirm(undefined); else dismiss() }
+  async function discard() {
+    if (busy || !draft || !doc.writable || !signature) return
+    if (pending !== 'delete') { setConfirm({ action: 'delete', signature }); return }
+    setBusy(true); setError('')
+    try { await doc.discard(draft); setSelection(undefined); setConfirm(undefined) }
+    catch (e) { setError(message(e)); setConfirm(undefined) }
+    finally { setBusy(false) }
+  }
+  function restore() {
+    if (!allow || !signature) return
+    if (draft) { doc.restore(draft); return }
+    if (pending !== 'restore') { setConfirm({ action: 'restore', signature }); return }
+    if (!version || text === undefined) return
+    dismiss()
+    void doc.save({ version, text })
+  }
+  return <Panel wide lightDismiss={!pending && !busy} onDismiss={leave}
+    title={<><FileClock size={19} /> {drafts ? '恢复草稿' : '版本历史'}</>} subtitle={doc.label}
+    context={drafts ? '草稿可恢复到编辑区，不会直接写入原文件。' : '选择一个历史版本，先比对，再决定是否恢复。'}>
     <div className="dialog-content history">
-      {error && <p className="bad">{error}</p>}
-      {!entries && !error && <LoaderCircle className="spin" />}
+      {error && <p className="panel-callout panel-error" role="alert">{error}</p>}
+      {!entries && !error && <div className="panel-loading"><Busy>正在读取版本…</Busy></div>}
       {entries?.length === 0 && <div className="empty-panel"><ArchiveRestore />{drafts ? '没有其他草稿' : '暂无历史版本。每次保存修改前会备份原文件。'}</div>}
-      {!!entries?.length && <>
-        <div className="version-list">{entries.map((entry, i) =>
-          <button key={entry.version} aria-pressed={i === index} onClick={() => { setIndex(i); setConfirm(undefined) }}>
-            <strong>{dateTime(entry.time)}</strong><span>{sizeOf(entry.size)}</span>
-          </button>)}</div>
-        {text !== undefined && <Diff from={doc.text} to={text} before="当前内容" after={drafts ? '草稿' : '历史版本'} />}
-      </>}
+      {!!entries?.length && <div className="history-grid">
+        <section className="history-versions">
+          <h3>{drafts ? '草稿' : '历史版本'} <span>{entries.length}</span></h3>
+          <div className="version-list" role="group" aria-label={drafts ? '草稿列表' : '版本列表'}>{entries.map(entry =>
+            <button key={entry.version} disabled={busy} aria-pressed={entry.version === selected?.version} onClick={() => { setSelection(entry.version); setConfirm(undefined) }}>
+              <strong>{dateTime(entry.time)}</strong><span>{sizeOf(entry.size)}</span>
+            </button>)}</div>
+        </section>
+        {text !== undefined ? <Diff from={doc.text} to={text} before="当前内容" after={drafts ? '草稿' : '历史版本'} /> : !error && <div className="panel-loading"><Busy>正在读取差异…</Busy></div>}
+      </div>}
     </div>
-    <footer>
-      {doc.dirty && <span className="muted">请先保存当前修改</span>}
-      {draft && <button className="plain" disabled={!doc.writable} onClick={() => {
-        if (confirm !== 'delete') { setConfirm('delete'); return }
-        void doc.discard(draft).then(() => { setIndex(0); setConfirm(undefined) }).catch(e => setError(message(e)))
-      }}>{confirm === 'delete' ? '确认永久丢弃' : '丢弃草稿'}</button>}
-      <button className="plain push" onClick={dismiss}>取消</button>
-      <button className="primary" disabled={!allow} onClick={() => {
-        if (!allow) return
-        if (draft) doc.restore(draft)
-        else {
-          if (confirm !== 'restore') { setConfirm('restore'); return }
-          doc.edit(text, true)
-          dismiss()
-          void doc.save()
-        }
-      }}>{drafts ? '恢复到编辑区' : confirm === 'restore' ? '确认写入原文件' : '恢复此版本'}</button>
-    </footer>
+    {pending ? <PanelActions detail={busy ? <Busy>正在丢弃草稿…</Busy> : <p className={pending === 'delete' ? 'panel-error-text' : ''} role="status">{pending === 'delete' ? '所选草稿将永久丢弃，原文件不会改变。' : '所选版本将写入原文件，当前版本会先备份。'}</p>}>
+      <button ref={cancelConfirm} className="plain" disabled={busy} onClick={() => setConfirm(undefined)}>返回</button>
+      {pending === 'delete'
+        ? <button className="plain danger" disabled={busy || !doc.writable} onClick={() => void discard()}>确认永久丢弃</button>
+        : <button className="primary" disabled={!allow} onClick={restore}>确认写入原文件</button>}
+    </PanelActions> : <PanelActions
+      detail={doc.dirty ? '请先保存当前修改。' : !doc.editable && selected ? '当前文档只读，无法恢复。' : undefined}
+      secondary={draft && <button className="plain danger" disabled={!doc.writable} onClick={() => void discard()}>丢弃草稿</button>}>
+      <button className="plain" onClick={dismiss}>取消</button>
+      {selected && <button className="primary" disabled={!allow} onClick={restore}>{drafts ? '恢复到编辑区' : '恢复此版本'}</button>}
+    </PanelActions>}
   </Panel>
 }
 
 function ImageLibrary({ doc }: { doc: BufferDoc }) {
   const [items, setItems] = useState<Array<{ path: string; src?: string; managed?: string; error?: string }>>([])
-  const [proposal, setProposal] = useState<{ base: string; next: string }>()
+  const [proposal, setProposal] = useState<{ base: string; next: string; path: string }>()
+  const [previewPath, setPreviewPath] = useState('')
+  const [actualSize, setActualSize] = useState(false)
+  const thumbs = useRef(new Map<string, HTMLButtonElement>())
+  const returnTo = useRef('')
+  const zoomToggle = useRef<HTMLButtonElement>(null)
+  const preview = previewPath ? items.find(item => item.path === previewPath && item.src) : undefined
+  const closePreview = () => { returnTo.current = previewPath; setPreviewPath(''); setActualSize(false) }
+  useLayoutEffect(() => {
+    if (preview) zoomToggle.current?.focus({ preventScroll: true })
+    else if (returnTo.current && thumbs.current.has(returnTo.current)) {
+      thumbs.current.get(returnTo.current)?.focus({ preventScroll: true })
+      returnTo.current = ''
+    }
+  }, [preview])
   const [error, setError] = useState('')
   const paths = useMemo(() => [...new Set(imageTargets(doc.text).map(m => m.path))].reverse(), [doc.text])
   useEffect(() => {
@@ -147,80 +284,193 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
     void load()
     return () => { live = false; urls.forEach(src => URL.revokeObjectURL(src)) }
   }, [doc, paths])
-  return <Panel wide title={<><Images size={19} /> 文档图片</>}>
-    <div className="dialog-content">
-      {error && <p className="bad">{error}</p>}
-      {proposal ? <Diff from={proposal.base} to={proposal.next} before="现有引用" after="集中图片库" /> :
+  const leaveProposal = () => { returnTo.current = proposal?.path ?? ''; setProposal(undefined) }
+  useLayoutEffect(() => {
+    if (!preview && !proposal && returnTo.current && thumbs.current.has(returnTo.current)) {
+      thumbs.current.get(returnTo.current)?.focus({ preventScroll: true })
+      returnTo.current = ''
+    }
+  }, [preview, proposal])
+  const staleProposal = !!proposal && proposal.base !== doc.text
+  return <Panel wide lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : dismiss}
+    title={<><Images size={19} /> {preview ? '图片预览' : proposal ? '确认图片引用' : '文档图片'}</>}
+    subtitle={preview?.path ?? proposal?.path ?? doc.label}
+    context={preview ? undefined : proposal ? '先比对引用。应用只会修改编辑区，不会直接写入原文件。' : '查看当前文档引用的图片和集中库状态。'}>
+    <div className="dialog-content media-content">
+      {error && <p className="bad" role="alert">{error}</p>}
+      {preview ? <div className={'gallery-preview' + (actualSize ? ' original-size' : '')} tabIndex={0} role="region" aria-label="图片内容"><img src={preview.src} alt={preview.path} /></div> :
+        proposal ? <Diff from={proposal.base} to={proposal.next} before="现有引用" after="集中图片库" /> :
         !paths.length ? <div className="empty-panel"><Images />当前文档未找到 Markdown 图片。可在编辑器中粘贴或拖入图片。</div> :
-        <div className="gallery">{items.map(item => <article key={item.path}>
-          {item.src ? <img src={item.src} alt="" /> : <p className="bad">{item.error}</p>}
-          <span className="truncate" title={item.path}>{item.path}</span>
+        <><div className="gallery">{items.map(item => <article key={item.path}>
+          {item.src ? <button className="image-thumb" aria-label={'预览 ' + item.path}
+            ref={el => { if (el) thumbs.current.set(item.path, el); else thumbs.current.delete(item.path) }}
+            onClick={() => { setActualSize(false); setPreviewPath(item.path) }}><img src={item.src} alt="" /></button> : <p className="bad">{item.error}</p>}
+          <span className="gallery-path" title={item.path}>{item.path}</span>
           {item.src && (!item.managed ? <small className="bad">集中库不可用</small> : item.path === item.managed
             ? <small><Check size={13} /> 已入库</small>
             : <button className="plain" disabled={!doc.editable} onClick={() => {
               const base = doc.text
               const next = replaceImage(base, item.path, item.managed!)
               if (next === base) setError('无法定位原始引用，请在分屏模式手动修改。')
-              else setProposal({ base, next })
+              else setProposal({ base, next, path: item.path })
             }}>改用集中副本</button>)}
-        </article>)}</div>}
+        </article>)}</div>{items.length < paths.length && <p className="panel-loading" role="status">正在读取图片（{items.length}/{paths.length}）…</p>}</>}
     </div>
-    <footer>
-      <button className="plain push" onClick={() => proposal ? setProposal(undefined) : dismiss()}>{proposal ? '取消' : '关闭'}</button>
-      {proposal && <button className="primary" disabled={!doc.editable || proposal.base !== doc.text}
+    <PanelActions detail={staleProposal ? <p className="panel-error-text" role="status">编辑区内容已变化，请返回并重新生成差异。</p> : undefined}
+      secondary={preview && <button ref={zoomToggle} className="plain" aria-pressed={actualSize} onClick={() => setActualSize(!actualSize)}>{actualSize ? '适应窗口' : '查看原始尺寸'}</button>}>
+      <button className="plain" onClick={() => preview ? closePreview() : proposal ? leaveProposal() : dismiss()}>{preview ? '返回图片列表' : proposal ? '返回图片列表' : '关闭'}</button>
+      {proposal && <button className="primary" disabled={!doc.editable || staleProposal}
         onClick={() => { doc.edit(proposal.next, true); dismiss() }}>应用到编辑区</button>}
-    </footer>
+    </PanelActions>
   </Panel>
 }
 
-function Settings() {
-  return <Panel title={<><Settings2 size={18} /> 工作区配置</>}>
-    <div className="dialog-content settings">
-      <p>编辑项目里的 <code>localmd.yaml</code> 并重启服务后生效。</p>
-      <h3>监听目录</h3>
-      {ws.catalog.roots.map(root => <div className="root-info" key={root.id}>
-        <span><strong>{root.id}</strong>{root.online ? root.access === 'edit' ? '可编辑' : '只读' : '离线'}</span>
-        <code>{root.path}</code>
-      </div>)}
-      <h3>保存方式</h3>
-      <p>{ws.session.save.mode === 'auto' ? '停止输入 ' + ws.session.save.idleMs / 1000 + ' 秒后保存原文件' : '手动保存原文件（Ctrl + S）'}，空闲 {ws.session.save.draftDelayMs / 1000} 秒后保存草稿。</p>
-      <h3>访问范围</h3>
-      <p>仅限本机 · {location.host}</p>
+function Settings({ preferences }: { preferences?: ReactNode }) {
+  const sections = [
+    { id: 'display', label: '显示偏好', Icon: Monitor },
+    { id: 'local', label: '本机配置', Icon: HardDrive },
+  ] as const
+  const [section, selectSection] = useState<'display' | 'local'>('display')
+  const [stacked, setStacked] = useState(() => matchMedia('(max-width: 570px)').matches)
+  const uid = useId()
+  const tabs = useRef<HTMLDivElement>(null)
+  const pane = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const query = matchMedia('(max-width: 570px)')
+    const sync = () => setStacked(query.matches)
+    query.addEventListener('change', sync); sync()
+    return () => query.removeEventListener('change', sync)
+  }, [])
+  useLayoutEffect(() => {
+    if (pane.current) pane.current.scrollTop = 0
+  }, [section])
+  return <Panel variant="settings" lightDismiss title={<><Settings2 size={18} /> 工作区配置</>}>
+    <div className="settings-layout">
+      <div className="settings-tabs" role="tablist" aria-label="设置分类" aria-orientation={stacked ? 'horizontal' : 'vertical'} ref={tabs}
+        onKeyDown={e => {
+          if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return
+          const step = stacked ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
+          if (!step.includes(e.key) && e.key !== 'Home' && e.key !== 'End') return
+          e.preventDefault()
+          const index = sections.findIndex(item => item.id === section)
+          const next = e.key === 'Home' ? 0 : e.key === 'End' ? sections.length - 1 :
+            (index + (e.key === step[0] ? -1 : 1) + sections.length) % sections.length
+          selectSection(sections[next].id)
+          tabs.current?.querySelectorAll('button')[next]?.focus()
+        }}>
+        {sections.map(({ id, label, Icon }) => <button key={id} type="button" role="tab" id={uid + '-' + id + '-tab'}
+          aria-controls={uid + '-' + id + '-pane'} aria-selected={section === id} tabIndex={section === id ? 0 : -1}
+          onClick={() => selectSection(id)}><Icon size={16} aria-hidden="true" />{label}</button>)}
+      </div>
+      <section className="settings-pane" key="display" hidden={section !== 'display'} ref={section === 'display' ? pane : undefined}
+        role="tabpanel" id={uid + '-display-pane'} aria-labelledby={uid + '-display-tab'}>
+        <h3>显示偏好</h3>
+        <p className="settings-intro">更改立即生效，仅保存在当前浏览器。</p>
+        {preferences}
+      </section>
+      <section className="settings-pane" key="local" hidden={section !== 'local'} ref={section === 'local' ? pane : undefined}
+        role="tabpanel" id={uid + '-local-pane'} aria-labelledby={uid + '-local-tab'} tabIndex={0}>
+        <h3>本机配置</h3>
+        <p className="settings-intro">这里仅供查看。编辑 <code>localmd.yaml</code> 后重启服务，配置才会生效。</p>
+        <h4>监听目录</h4>
+        <div className="settings-roots">
+          {ws.catalog.roots.map(root => <div className="settings-root" key={root.id}>
+            <div><strong>{root.id}</strong><span className={root.online ? 'root-access' : 'root-access offline'}>{root.online ? root.access === 'edit' ? '可编辑' : '只读' : '离线'}</span></div>
+            <code>{root.path}</code>
+          </div>)}
+        </div>
+        <dl className="settings-details">
+          <dt>保存方式</dt>
+          <dd>{ws.session.save.mode === 'auto' ? '停止输入 ' + ws.session.save.idleMs / 1000 + ' 秒后保存原文件' : '手动保存原文件（Ctrl + S）'}。空闲 {ws.session.save.draftDelayMs / 1000} 秒后保存草稿。</dd>
+          <dt>访问范围</dt><dd>仅限本机 · {location.host}</dd>
+        </dl>
+      </section>
     </div>
-    <footer><button className="primary push" onClick={dismiss}>完成</button></footer>
+    <PanelActions><button className="plain" onClick={dismiss}>完成</button></PanelActions>
   </Panel>
 }
 
-export default function Dialogs() {
-  const doc = ws.active
-  if (ws.modal === 'settings') return <Settings />
-  if (!doc || !ws.modal) return null
-  if (ws.modal === 'history' || ws.modal === 'drafts') return <History doc={doc} drafts={ws.modal === 'drafts'} />
-  if (ws.modal === 'conflict' && doc.conflict) return <Conflict doc={doc} />
-  if (ws.modal === 'images') return <ImageLibrary doc={doc} />
-  if (ws.modal === 'takeover') return <Panel title={<><FileText size={18} /> 接管编辑权</>}>
-    <div className="dialog-content">其他标签将转为只读。接管后会重新核对磁盘内容，未保存的草稿可单独恢复。</div>
-    <footer><button className="plain push" onClick={dismiss}>取消</button><button className="primary" onClick={() => { dismiss(); void doc.acquire(true) }}>确认接管</button></footer>
-  </Panel>
-  if (ws.modal === 'close') return <Panel title={<><FileText size={18} /> 关闭文档</>}>
-    <div className="dialog-content">
-      <p>“{nameOf(doc.file)}”的修改尚未写入原文件。</p>
-      {doc.draftError && <p className="bad">{doc.draftError}</p>}
-      {doc.error && <p className="bad">{doc.error}</p>}
-    </div>
-    <footer>
-      <button className="plain" onClick={dismiss}>取消</button>
-      <button className="plain push" disabled={doc.saving} onClick={async () => {
+function CloseDocument({ doc }: { doc: BufferDoc }) {
+  const [pending, setPending] = useState<'draft' | 'save'>()
+  const [error, setError] = useState('')
+  const busy = !!pending || doc.saving
+  async function close(mode: 'draft' | 'save') {
+    if (busy) return
+    setError(''); setPending(mode)
+    try {
+      if (mode === 'draft') {
         if (await doc.flush() && doc.draftSeq === doc.seq) ws.close(doc, true)
-      }}>保留草稿并关闭</button>
-      <button className="primary" disabled={!doc.editable || doc.saving} onClick={async () => {
-        if (await doc.save() && !doc.dirty) ws.close(doc, true)
-      }}>保存并关闭</button>
-    </footer>
+      } else if (await doc.save() && !doc.dirty) ws.close(doc, true)
+    } catch (e) { setError(message(e)) }
+    finally { setPending(undefined) }
+  }
+  return <Panel title={<><FileText size={18} /> 关闭文档</>} subtitle={doc.label} onDismiss={() => { if (!busy) dismiss() }}
+    context="编辑区的修改尚未写入原文件。">
+    <div className="dialog-content">
+      <dl className="panel-details close-details">
+        <dt>保留草稿</dt><dd>只保存到 LocalMD 草稿；原文件不变。</dd>
+        <dt>保存原文件</dt><dd>{doc.editable ? '先写入原文件，成功后再关闭。' : '当前不能写入原文件，可返回处理或保留草稿。'}</dd>
+      </dl>
+      {(error || doc.draftError || doc.error) && <p className="panel-callout panel-error" role="alert">{error || doc.draftError || doc.error}</p>}
+    </div>
+    <PanelActions detail={pending ? <Busy>{pending === 'draft' ? '正在保留草稿…' : '正在保存原文件…'}</Busy> : undefined}
+      secondary={<button className="plain" disabled={busy} onClick={dismiss}>取消</button>}>
+      <button className={doc.editable ? 'plain' : 'primary'} disabled={busy} onClick={() => void close('draft')}>保留草稿并关闭</button>
+      {doc.editable && <button className="primary" disabled={busy} onClick={() => void close('save')}>保存并关闭</button>}
+    </PanelActions>
   </Panel>
+}
+
+export default function Dialogs({ preferences }: { preferences?: ReactNode } = {}) {
+  const doc = ws.active
+  if (ws.modal === 'settings') return <Settings preferences={preferences} />
+  if (!doc || !ws.modal) return null
+  if (ws.modal === 'history' || ws.modal === 'drafts') return <History key={doc.id + ws.modal} doc={doc} drafts={ws.modal === 'drafts'} />
+  if (ws.modal === 'conflict' && doc.conflict) return <Conflict key={doc.id} doc={doc} />
+  if (ws.modal === 'images') return <ImageLibrary key={doc.id} doc={doc} />
+  if (ws.modal === 'takeover') return <Panel title={<><FileText size={18} /> 接管编辑权</>} subtitle={doc.label}
+    context="其他标签页会转为只读。">
+    <div className="dialog-content"><p>接管后会重新核对磁盘内容。其他标签页中尚未保存的草稿可以单独恢复。</p></div>
+    <PanelActions><button className="plain" onClick={dismiss}>取消</button><button className="primary" onClick={() => { dismiss(); void doc.acquire(true) }}>确认接管</button></PanelActions>
+  </Panel>
+  if (ws.modal === 'close') return <CloseDocument key={doc.id} doc={doc} />
   return null
 }
 
 export function Copy({ doc }: { doc: BufferDoc }) {
   return <button className="text-button" onClick={() => void navigator.clipboard.writeText(doc.text).then(() => ws.notify('已复制正文')).catch(() => ws.notify('无法访问剪贴板', true))}><CopyIcon size={14} /> 复制正文</button>
+}
+
+export function DocumentInfo({ doc, onDismiss }: { doc: BufferDoc; onDismiss: () => void }) {
+  const format = doc.disk.format
+  const root = ws.catalog.roots.find(entry => entry.id === doc.file.rootId)
+  const separator = root?.path.includes('\\') ? '\\' : '/'
+  const path = root ? root.path.replace(/[\\/]+$/, '') + separator + doc.file.path.replaceAll('/', separator) : doc.label
+  return <Panel title={<><FileText size={18} /> 文档信息</>} onDismiss={onDismiss} lightDismiss>
+    <div className="dialog-content"><dl className="panel-details">
+      <dt>文件名</dt><dd>{nameOf(doc.file)}</dd>
+      <dt>文件路径</dt><dd><code>{path}</code></dd>
+      <dt>磁盘大小</dt><dd>{sizeOf(doc.file.size)}</dd>
+      <dt>最后修改</dt><dd>{dateTime(timestamp(doc.file.mtimeNs))}</dd>
+      <dt>编码 / 换行</dt><dd>{format ? (format.bom ? 'UTF-8 BOM' : 'UTF-8') + ' · ' + (format.eol === '\r\n' ? 'CRLF' : format.eol === '\r' ? 'CR' : 'LF') : '不可用'}</dd>
+      <dt>编辑权限</dt><dd>{doc.editable ? '可编辑' : '只读'}</dd>
+      <dt>保存方式</dt><dd>{ws.session.save.mode === 'auto' ? '自动保存到原文件' : '手动保存到原文件'}</dd>
+    </dl></div>
+    <PanelActions><button className="primary" onClick={onDismiss}>完成</button></PanelActions>
+  </Panel>
+}
+
+export function Shortcuts({ onDismiss }: { onDismiss: () => void }) {
+  return <Panel title="快捷键说明" onDismiss={onDismiss} lightDismiss>
+    <div className="dialog-content"><dl className="panel-details shortcuts">
+      <dt>搜索文件</dt><dd><kbd>Ctrl</kbd> + <kbd>K</kbd></dd>
+      <dt>保存原文件</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd>
+      <dt>选择搜索结果</dt><dd><kbd>↑</kbd> / <kbd>↓</kbd></dd>
+      <dt>打开选中的结果</dt><dd><kbd>Enter</kbd></dd>
+      <dt>关闭当前文档（主界面）</dt><dd><kbd>Alt</kbd> + <kbd>W</kbd></dd>
+      <dt>关闭一个标签</dt><dd>鼠标中键点击标签</dd>
+      <dt>关闭菜单或对话框</dt><dd><kbd>Esc</kbd></dd>
+      <dt>切换控件焦点</dt><dd><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd></dd>
+    </dl></div><PanelActions><button className="primary" onClick={onDismiss}>完成</button></PanelActions>
+  </Panel>
 }

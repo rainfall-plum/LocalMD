@@ -1,0 +1,58 @@
+:root {
+  color-scheme: light;
+  --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --control-radius: 5px;
+  --bg-primary: #fff;
+  --bg-sidebar: #f7f6f3;
+  --bg-hover: #efeeeb;
+  --bg-active: #e9e7e3;
+  --bg-code: #f4f3f0;
+  --bg-tooltip: #302f2d;
+  --text-on-tooltip: #fff;
+  --text-primary: #2f2d2a;
+  --text-secondary: #53514d;
+  --text-muted: #696660;
+  --border-subtle: #e8e6e1;
+  --border-divider: #dedbd4;
+  --accent: #326457;
+  --accent-hover: #264d44;
+  --focus: #48796b;
+  --danger: #9d422c;
+  --success: #2e694f;
+  --warning-text: #835218;
+  --warning-bg: #fff3d9;
+  --positive-bg: #e4f2e9;
+  --negative-bg: #f9e7e2;
+  --shadow-popup: 0 8px 26px #29231520;
+  --overlay-bg: #22201c55;
+  --muted: var(--text-muted);
+  --side: var(--bg-sidebar);
+  --line: var(--border-subtle);
+  --blue-bg: var(--bg-active);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-primary: #20201e;
+  --bg-sidebar: #262623;
+  --bg-hover: #2e2e2a;
+  --bg-active: #393932;
+  --bg-code: #2b2b28;
+  --bg-tooltip: #e2e0da;
+  --text-on-tooltip: #242321;
+  --text-primary: #e9e7e1;
+  --text-secondary: #cdcbc3;
+  --text-muted: #aaa79e;
+  --border-subtle: #373630;
+  --border-divider: #4a4840;
+  --accent: #a1cbbb;
+  --accent-hover: #b6dfcd;
+  --focus: #a1cbbb;
+  --danger: #f0ad99;
+  --success: #9ec9aa;
+  --warning-text: #f0cb93;
+  --warning-bg: #3d3121;
+  --positive-bg: #22362d;
+  --negative-bg: #482d28;
+  --shadow-popup: 0 8px 26px #0006;
+  --overlay-bg: #0008;
+}

@@ -1,30 +1,76 @@
 import Vditor from 'vditor'
 import DOMPurify from 'dompurify'
+import { annotateContextPanel, installNativePopovers } from './native-popovers'
+import { createPresentation } from './presentation'
 import type { Mode } from './Editor'
 
 type State = { mode: Mode; readOnly: boolean; value?: string }
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string>
 const bridge = window as Window & typeof globalThis & {
+  localContextPanel?: typeof annotateContextPanel
   localLute?: (lute: LuteMethods) => LuteMethods
   localDiagram?: (root: HTMLElement) => void
+  localHighlight?: (root: HTMLElement | Document) => void
+  localMath?: (root: HTMLElement | Document) => void
+  katex?: {
+    renderToString: (source: string, config: {
+      output: 'mathml'; trust: false; displayMode: boolean; throwOnError: true;
+      strict: 'error'; maxSize: number; maxExpand: number;
+    }) => string
+  }
+  hljs?: { getLanguage: (language: string) => unknown; highlight: (source: string, options: { language: string; ignoreIllegals: boolean }) => { value: string } }
 }
 const guard = document.getElementById('guard')!
 const root = document.getElementById('editor')!
+bridge.localContextPanel = annotateContextPanel
+const nativePopovers = installNativePopovers(root)
 let channel: MessagePort
 let editor: Vditor | undefined
 let source = ''
+let reading = false
+// Keep the live editor, its source, selection and undo stack. Use the same
+// sanitized offline preview as split view, rather than remounting Vditor.
+function syncReader(){
+  if(!editor || loading)return
+  const v=editor.vditor, preview=v.preview
+  if(!preview)return
+  if(reading){preview.element.style.display='block';preview.render(v)}
+  else if(mode!=='sv')preview.element.style.display='none'
+}
 let mode: Mode = 'wysiwyg'
+const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data))
 let blocked = false
 let readOnly = true
 let composing = false
+let compositionEpoch = 0
 let loading = false
 let epoch = 0
 let serial = 0
 let tableLayout: { original: string; aligned: string }[] = []
 let latestState: State | undefined
 const pending = new Map<number, {resolve:(value: Reply) => void; reject:(error:Error) => void}>()
-const urls = new Map<string, Promise<string>>()
+type ResourceEntry = { promise: Promise<string>; url?: string }
+const urls = new Map<string, ResourceEntry>()
+const maxCachedResources = 64
+let cleanupTimer: number | undefined
+
+function cleanupResources() {
+  if (urls.size <= maxCachedResources) return
+  // Chromium can still resolve a detached image during a Vditor remount.
+  // Wait for a quiet interval and keep all resources used by the current DOM.
+  clearTimeout(cleanupTimer)
+  cleanupTimer = window.setTimeout(() => {
+    cleanupTimer = undefined
+    const visible = new Set(Array.from(root.querySelectorAll<HTMLImageElement>('img[src^="blob:"]'), img => img.src))
+    for (const [key, entry] of urls) {
+      if (urls.size <= maxCachedResources) break
+      if (!entry.url || visible.has(entry.url)) continue
+      urls.delete(key)
+      URL.revokeObjectURL(entry.url)
+    }
+  }, 750)
+}
 const report = (e: unknown) => channel.postMessage({type:'error', message: e instanceof Error ? e.message : String(e)})
 function request(kind: 'image' | 'diagram' | 'upload', input: string | File): Promise<Reply> {
   const id = ++serial
@@ -38,26 +84,45 @@ function request(kind: 'image' | 'diagram' | 'upload', input: string | File): Pr
 }
 function resource(kind: 'image' | 'diagram', input: string) {
   const key = kind + ':' + input
-  let result = urls.get(key)
-  if (!result) {
-    result = request(kind, input).then(blob => {
-      if (!(blob instanceof Blob) || !/^image\/(png|gif|jpeg|webp)$/i.test(blob.type)) throw new Error('图像格式无效')
-      return URL.createObjectURL(blob)
-    })
-    urls.set(key, result)
-    result.catch(() => urls.delete(key))
+  const existing = urls.get(key)
+  if (existing) {
+    urls.delete(key)
+    urls.set(key, existing)
+    return existing.promise
   }
-  return result
+  const entry: ResourceEntry = {
+    promise: request(kind, input).then(blob => {
+      if (!(blob instanceof Blob) || !/^image\/(png|gif|jpeg|webp)$/i.test(blob.type)) throw new Error('图像格式无效')
+      entry.url = URL.createObjectURL(blob)
+      cleanupResources()
+      return entry.url
+    }),
+  }
+  urls.set(key, entry)
+  entry.promise.catch(() => { if (urls.get(key) === entry) urls.delete(key) })
+  return entry.promise
 }
 
 // Keep original image references in an inert attribute while the sandbox displays blob URLs.
 function restore(markup: string) {
-  if (!markup.includes('data-lmd-src')) return markup
+  if (!markup.includes('data-lmd-src') && !markup.includes('data-localmd-code-view') &&
+      !markup.includes('data-localmd-math-source')) return markup
   const t = document.createElement('template')
   t.innerHTML = markup
   for (const img of t.content.querySelectorAll('img[data-lmd-src]')) {
     img.setAttribute('src', img.getAttribute('data-lmd-src')!)
     img.removeAttribute('data-lmd-src')
+  }
+  for (const code of t.content.querySelectorAll('code[data-localmd-code-view]')) {
+    code.textContent = code.textContent
+    code.classList.remove('hljs')
+    code.removeAttribute('data-localmd-code-view')
+    code.removeAttribute('data-localmd-language')
+  }
+  for (const math of t.content.querySelectorAll('[data-localmd-math-source]')) {
+    math.textContent = math.getAttribute('data-localmd-math-source')
+    math.removeAttribute('data-localmd-math-source')
+    math.removeAttribute('data-math')
   }
   return t.innerHTML
 }
@@ -80,7 +145,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: ['style','form','srcset','target','id','name','contenteditable','autofocus'],
+    FORBID_ATTR: ['style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')
@@ -103,6 +168,69 @@ bridge.localLute = lute => {
   return lute
 }
 
+const renderedCode = new WeakMap<HTMLElement, string>()
+const previewContainers = '.vditor-preview,.vditor-ir__preview,.vditor-wysiwyg__preview'
+const skippedLanguages = new Set(['abc','echarts','flowchart','graphviz','markmap','math','mermaid','mindmap','plantuml','puml','smiles','wavedrom'])
+bridge.localHighlight = pane => {
+  if (!bridge.hljs) return
+  for (const code of pane.querySelectorAll<HTMLElement>('pre > code[class*="language-"]')) {
+    if (!code.closest(previewContainers)) continue
+    const source = code.textContent || ''
+    if (!source || source.length > 65536 || renderedCode.get(code) === source) continue
+    const language = [...code.classList].find(c => c.startsWith('language-'))?.slice('language-'.length).toLowerCase()
+    if (!language || !/^[a-z0-9_+-]{1,24}$/.test(language) || skippedLanguages.has(language) || !bridge.hljs.getLanguage(language)) continue
+    try {
+      const colored = bridge.hljs.highlight(source, {language, ignoreIllegals:true}).value
+      const fragment = DOMPurify.sanitize(colored, {ALLOWED_TAGS:['span'], ALLOWED_ATTR:['class'],
+        ALLOW_DATA_ATTR:false, ALLOW_ARIA_ATTR:false, RETURN_DOM_FRAGMENT:true})
+      if (!fragment || fragment.textContent !== source) continue
+      code.replaceChildren(fragment)
+      code.setAttribute('data-localmd-code-view','1')
+      code.setAttribute('data-localmd-language',language)
+      code.classList.add('hljs')
+      renderedCode.set(code, source)
+    } catch {
+      // Keep the ordinary preview if a grammar cannot process this snippet.
+    }
+  }
+}
+
+const renderedMath = new WeakSet<HTMLElement>()
+bridge.localMath = pane => {
+  if (!bridge.katex) return
+  for (const math of pane.querySelectorAll<HTMLElement>('.language-math')) {
+    if (!math.closest(previewContainers) || renderedMath.has(math) ||
+        math.closest('.vditor-wysiwyg__pre,.vditor-ir__marker--pre')) continue
+    const original = math.textContent || ''
+    const source = original.replaceAll('\u00a0',' ').trim()
+    if (!source || source.length > 4096) continue
+    renderedMath.add(math)
+    try {
+      const markup = bridge.katex.renderToString(source, {
+        output:'mathml', trust:false, displayMode:math.tagName === 'DIV', throwOnError:true,
+        strict:'error', maxSize:20, maxExpand:250,
+      })
+      const inert = document.createElement('template')
+      inert.innerHTML = markup
+      // KaTeX's annotation contains the raw source. Drop it with its text
+      // before sanitizing so it cannot be duplicated as visible math content.
+      for (const annotation of inert.content.querySelectorAll('annotation,annotation-xml')) annotation.remove()
+      const fragment = DOMPurify.sanitize(inert.innerHTML, {USE_PROFILES:{mathMl:true},
+        FORBID_TAGS:['annotation','annotation-xml','a','mglyph','img'],
+        FORBID_ATTR:['href','xlink:href','src','style','id','name','actiontype'],
+        ALLOW_DATA_ATTR:false, ALLOW_ARIA_ATTR:false, RETURN_DOM_FRAGMENT:true})
+      if (fragment?.querySelector('math')?.namespaceURI !== 'http://www.w3.org/1998/Math/MathML') continue
+      // Vditor expects data-math for its own copy/preview logic. The second
+      // marker lets the Lute adapter remove visual MathML when serializing.
+      math.setAttribute('data-math', original)
+      math.setAttribute('data-localmd-math-source', original)
+      math.replaceChildren(fragment)
+    } catch {
+      math.title = '该公式不能离线排版，已保留源码'
+    }
+  }
+}
+
 const resolving = new WeakMap<HTMLImageElement, string>()
 function populateImages() {
   for (const img of root.querySelectorAll<HTMLImageElement>('img[data-lmd-src]')) {
@@ -118,7 +246,10 @@ function populateImages() {
     }).catch(e => { img.title = e.message })
   }
 }
-new MutationObserver(populateImages).observe(root, {subtree:true, childList:true, attributes:true, attributeFilter:['data-lmd-src']})
+new MutationObserver(() => {
+  populateImages()
+  cleanupResources()
+}).observe(root, {subtree:true, childList:true, attributes:true, attributeFilter:['data-lmd-src']})
 
 bridge.localDiagram = pane => {
   for (const block of pane.querySelectorAll<HTMLElement>('.language-plantuml,.language-puml')) {
@@ -228,7 +359,12 @@ async function upload(files: File[]) {
 }
 
 function mount(state: State) {
-  if (composing || loading) { latestState = state; return }
+  if (composing || loading) {
+    // State messages omit value when only mode or permissions changed. Keep
+    // the most recent explicit document value until the queued state applies.
+    latestState = { ...state, value: state.value ?? latestState?.value }
+    return
+  }
   if (editor && state.mode === mode && (state.value === undefined || state.value === source)) {
     if (readOnly !== state.readOnly) { readOnly = state.readOnly; permissions() }
     return
@@ -240,7 +376,9 @@ function mount(state: State) {
   const localEpoch = ++epoch
   source = state.value ?? source
   mode = state.mode
+  document.documentElement.dataset.mode=mode
   readOnly = state.readOnly
+  presentation.resetHeadings()
   editor?.destroy()
   editor = new Vditor('editor', {
     mode, value: source, lang: 'zh_CN', i18n: window.VditorI18n, height: '100%', width: '100%', cache:{enable:false},
@@ -248,7 +386,7 @@ function mount(state: State) {
     toolbar: ['undo','redo','|','headings','bold','italic','strike','|','list','ordered-list','check','quote',
       '|','inline-code','code','link','upload','table','line'],
     toolbarConfig: {pin:true}, resize:{enable:false}, upload:{handler: files => upload(Array.from(files)), accept:'image/png,image/jpeg,image/gif,image/webp'},
-    preview:{maxWidth:850, mode:'both', delay:130, actions:[], hljs:{enable:false},
+    preview:{maxWidth:850, mode:'both', delay:130, actions:[], hljs:{enable:true},
       markdown:{sanitize:true}, render:{media:{enable:false}}},
     after: () => {
       if (!editor || localEpoch !== epoch) return
@@ -259,6 +397,9 @@ function mount(state: State) {
         const current = editor.vditor[mode]!.element
         current.scrollTop = ratio * Math.max(0, current.scrollHeight - current.clientHeight)
         loading = false
+        if(reading)syncReader()
+        presentation.ready()
+        nativePopovers.decorate()
         channel.postMessage({type:'ready'})
         if (latestState) { const next = latestState; latestState = undefined; mount(next) }
       } catch (e) { report(e); channel.postMessage({type:'failed'}) }
@@ -273,6 +414,11 @@ window.addEventListener('message', e => {
   channel.onmessage = ({data}) => {
     if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }
+    } else if (data.type === 'appearance') {
+      const changed=reading!==!!data.reading
+      reading=!!data.reading
+      presentation.apply(data)
+      if(changed)syncReader()
     } else if (data.type === 'reply') {
       const item = pending.get(data.id)
       pending.delete(data.id)
@@ -291,16 +437,23 @@ window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
     e.stopImmediatePropagation()
-    if (!composing && !readOnly && !blocked) { flush(); channel.postMessage({type:'save'}) }
+    if (!composing && !e.isComposing && !loading && !readOnly && !blocked) { flush(); channel.postMessage({type:'save'}) }
   }
 }, true)
 window.addEventListener('compositionstart', () => {
+  compositionEpoch++
+  if (composing) return
   composing = true
   channel.postMessage({type:'composing',active:true})
 }, true)
 window.addEventListener('compositionend', () => {
-  composing = false
+  if (!composing) return
+  const ended = compositionEpoch
   setTimeout(() => {
+    // Allow the final input event to settle. A newer composition must not
+    // be unpaused by the older composition's scheduled completion.
+    if (compositionEpoch !== ended) return
+    composing = false
     flush()
     channel.postMessage({type:'composing',active:false})
     if (latestState) { const next = latestState; latestState = undefined; mount(next) }
@@ -333,6 +486,7 @@ for (const name of ['paste', 'drop'] as const) {
   }, true)
 }
 window.addEventListener('pagehide', () => {
-  for (const url of urls.values()) void url.then(value => URL.revokeObjectURL(value), () => {})
+  clearTimeout(cleanupTimer)
+  for (const entry of urls.values()) void entry.promise.then(value => URL.revokeObjectURL(value), () => {})
   urls.clear()
 })

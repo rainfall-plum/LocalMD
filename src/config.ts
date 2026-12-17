@@ -23,7 +23,7 @@ function parse(file:string) {
   const raw=readFileSync(file,'utf8')
   if (Buffer.byteLength(raw)>262144) throw Error('配置文件超过 256 KiB')
   const doc=parseDocument(raw,{uniqueKeys:true})
-  if(doc.errors.length || doc.warnings.length) throw Error([...doc.errors,...doc.warnings].join('\n'))
+  if(doc.errors.length || doc.warnings.length) throw Error('YAML 配置无法读取，请检查缩进、重复字段及路径引号：\n'+[...doc.errors,...doc.warnings].join('\n'))
   const obj=doc.toJS({maxAliasCount:0})
   if(!obj||typeof obj!=='object'||Array.isArray(obj)) throw Error('配置应为 YAML 对象')
   return obj
@@ -36,7 +36,21 @@ export function loadConfig(file=path.join(project,'localmd.yaml')):Config {
     if(input[key] && typeof input[key]==='object' && !Array.isArray(input[key]) && key!=='roots')
       merged[key]={...defaults[key],...input[key]}
   }
-  const cfg=schema.parse(merged)
+  const validated=schema.safeParse(merged)
+  if(!validated.success){
+    const reasons=validated.error.issues.map(issue=>{
+      const field=issue.path.map(String).join('.')||'根配置'
+      switch(issue.code){
+        case 'unrecognized_keys': return field+'：未知字段 '+issue.keys.join('、')
+        case 'invalid_type': return field+'：字段缺失或类型不正确'
+        case 'too_small': return field+'：为空或小于允许范围'
+        case 'too_big': return field+'：大于允许范围'
+        default: return field+'：值不受支持，请对照 localmd.example.yaml'
+      }
+    })
+    throw Error('LocalMD 配置有误：\n'+reasons.join('\n'))
+  }
+  const cfg=validated.data
   if(cfg.lease.ttlSeconds<3*cfg.lease.heartbeatSeconds || cfg.save.draftDelayMs>cfg.save.draftMaxWaitMs) throw Error('请检查租约或草稿时间设置')
   // Packaged Windows shells may virtualize LocalAppData without a junction.
   // Keep component-by-component symlink checks even for the private state directory.

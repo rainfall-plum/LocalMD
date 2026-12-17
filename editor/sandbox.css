@@ -1,43 +1,278 @@
-html, body { height: 100%; margin: 0; overflow: hidden; font-family: "Segoe UI","Microsoft YaHei UI",sans-serif; background: #fff; color: #1f2937 }
-body { display: flex; flex-direction: column }
-#editor { flex: 1; min-height: 0; border: 0; border-radius: 0; --toolbar-background-color: #fff; --toolbar-icon-color: #586374; --toolbar-icon-hover-color: #315ddb; --toolbar-height: 45px; --border-color: #e5e8ee; --second-color: #7b8798; --panel-background-color: #fff; --textarea-background-color: #fff; --textarea-text-color: #1f2937; --heading-border-color: #e5e8ee }
-#editor .vditor-toolbar { padding: 5px 16px !important; border-bottom: 1px solid #e5e8ee; background: #fff; display: flex; align-items: center; min-height: 35px }
-#editor .vditor-toolbar__item { padding: 0 1px }
-#editor .vditor-toolbar__item > button { border-radius: 6px; height: 30px; width: 30px; display: grid; place-items: center; padding: 0 }
-#editor .vditor-toolbar__item > button:not(.vditor-menu--disabled):hover,
-#editor .vditor-toolbar__item > .vditor-menu--current { color: #315ddb; background: #eef3ff }
-#editor .vditor-toolbar__item > button > svg { width: 15px; height: 15px }
-#editor .vditor-toolbar__divider { margin: 0 8px; border-color: #e2e6ed; height: 17px }
-#editor .vditor-reset { font-family: "Segoe UI","Microsoft YaHei UI",sans-serif; font-size: 16px; color: #1f2937; line-height: 1.88; text-rendering: optimizeLegibility; caret-color: #315ddb; padding-top: 30px !important; padding-bottom: 18vh !important }
-#editor .vditor-reset h1, #editor .vditor-reset h2, #editor .vditor-reset h3 { color: #182332; font-weight: 650; border: 0; letter-spacing: -.02em; line-height: 1.45; padding-bottom: 0 }
-#editor .vditor-reset h1 { font-size: 32px; margin-bottom: 22px }
-#editor .vditor-reset h2 { font-size: 24px; margin-top: 1.5em }
-#editor .vditor-reset h3 { font-size: 19px }
-#editor .vditor-reset > :first-child { margin-top: 0 }
-#editor .vditor-reset a { color: #315ddb }
-#editor .vditor-reset blockquote { padding: .5em 1em; border-left: 3px solid #aabcfa; color: #536078; background: #f6f8fd }
-#editor .vditor-reset pre > code { color: #344256; background: #f5f7fa; border-radius: 8px; padding: 15px 18px }
-#editor .vditor-reset pre > code.language-plantuml:has(img), #editor .vditor-reset pre > code.language-puml:has(img) { background: white; padding: 0 }
-#editor .vditor-reset code, #editor .vditor-sv { font-family: Consolas, "Microsoft YaHei UI", monospace; font-size: 14px; line-height: 1.8 }
-#editor .vditor-sv { padding: 26px; background: #fcfdff; min-width: 0; box-sizing: border-box }
-#editor .vditor-preview { border-left: 1px solid #e5e8ee; min-width: 0 }
-#editor .vditor-preview .vditor-reset { padding-inline: 26px !important }
-#editor .vditor-reset img { max-width: 100%; height: auto }
-#editor .vditor-wysiwyg__preview .language-plantuml img, #editor .vditor-wysiwyg__preview .language-puml img { pointer-events: none }
-#editor.locked .vditor-toolbar { pointer-events: none; opacity: .6 }
-#editor.locked .vditor-reset[contenteditable="false"], #editor.locked .vditor-sv { opacity: 1; color: #1f2937 }
-#editor .vditor-toolbar__item > [data-type="upload"] { display: grid; place-items: center; height: 30px; width: 30px; padding: 0 }
-#editor .vditor-toolbar__item > [data-type="upload"] > svg { height: 15px; width: 15px }
-#editor.locked input { pointer-events: none }
-#guard:not([hidden]) { padding: 8px 15px; background: #fff8e8; color: #78531c; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; border-bottom: 1px solid #efd8a6 }
-#guard summary { cursor: pointer }
-#guard pre { white-space: pre-wrap; word-break: break-all; max-height: 120px; overflow: auto }
-#guard button { background: white; border: 1px solid #d9ba84; border-radius: 5px; color: inherit; padding: 3px 8px; cursor: pointer }
-.diagram-error { display: block; color: #9a5126; font-family: sans-serif }
-::selection { color: inherit; background-color: #dbe6ff }
-* { scrollbar-width: thin; scrollbar-color: #cbd3df transparent }
-@media(max-width: 700px) {
-  #editor .vditor-toolbar { padding: 4px 7px !important }
-  #editor .vditor-toolbar__divider { margin: 0 4px }
-  #editor .vditor-reset { padding-inline: 18px !important; padding-top: 16px !important }
+:root {
+  color-scheme:light; --bg-primary:#ffffff; --bg-sidebar:#f7f6f3; --bg-hover:#efeeeb; --bg-active:#e9e7e3;
+  --bg-code:#f6f5f2; --text-primary:#2f2d2a; --text-secondary:#53514d; --text-muted:#696660;
+  --border-subtle:#e8e6e1; --border-divider:#dedbd4; --accent:#326457; --bg-tooltip:#373633;
+  --warning-bg:#faf5e6; --warning-fg:#6c501d; --warning-border:#ddceb0; --selected:#dce7e0;
+  --gutter:clamp(20px,4vw,52px); --control-radius:5px; --mono:Consolas,"SFMono-Regular","Microsoft YaHei UI",monospace;
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
 }
+:root[data-theme=dark] {
+  color-scheme:dark; --bg-primary:#20201e; --bg-sidebar:#252522; --bg-hover:#32322e; --bg-active:#3c3b36;
+  --bg-code:#2b2b28; --text-primary:#e6e4dd; --text-secondary:#c2bfb6; --text-muted:#a6a299;
+  --border-subtle:#363632; --border-divider:#484741; --accent:#a0c4b4; --bg-tooltip:#e5e3dc; --selected:#3b5145;
+  --warning-bg:#373021; --warning-fg:#e9cf98; --warning-border:#69573a;
+}
+html,body {height:100%;margin:0;overflow:hidden;background:var(--bg-primary);color:var(--text-primary);font-family:var(--sans)}
+body {display:flex;flex-direction:column}
+[hidden] { display:none!important }
+button:focus-visible, summary:focus-visible {outline:2px solid var(--accent)!important;outline-offset:1px}
+#editor {flex:1;min-height:0;border:0;border-radius:0;font-family:var(--sans);
+ --toolbar-background-color:var(--bg-primary);--toolbar-icon-color:var(--text-muted);--toolbar-icon-hover-color:var(--text-primary);
+ --toolbar-height:36px;--border-color:var(--border-subtle);--second-color:var(--text-muted);--panel-background-color:var(--bg-primary);
+ --textarea-background-color:var(--bg-primary);--textarea-text-color:var(--text-primary);--heading-border-color:var(--border-subtle);
+ --panel-shadow:0 4px 16px rgb(0 0 0 / 10%);--input-background-color:var(--bg-sidebar);
+ --button-background-color:var(--bg-hover);--tip-background-color:var(--bg-tooltip);--tip-shadow:none;--quote-marker-color:var(--text-muted);
+ --list-marker-color:var(--text-muted);--code-background-color:var(--bg-code);--inline-code-background-color:var(--bg-code);
+ --editor-bottom:2rem;--resize-background-color:var(--border-subtle);
+}
+#editor .vditor-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:0;padding:3px clamp(8px,2vw,22px)!important;min-height:30px;border-bottom:1px solid var(--border-subtle);background:var(--bg-primary)}
+#editor .vditor-toolbar__item{padding:0}
+#editor .vditor-toolbar__item > button,#editor .vditor-toolbar__item > [data-type=upload]{border-radius:var(--control-radius);height:29px;width:29px;display:grid;place-items:center;padding:0}
+#editor .vditor-toolbar__item > button > svg,#editor .vditor-toolbar__item > [data-type=upload]>svg{width:14px;height:14px}
+#editor .vditor-toolbar__item > button:not(.vditor-menu--disabled):hover,#editor .vditor-toolbar__item > .vditor-menu--current{color:var(--text-primary);background:var(--bg-hover)}
+#editor .vditor-toolbar__divider{margin:0 6px;border-color:var(--border-subtle);height:14px}
+#editor .lmd-more-tools{border:0;background:transparent;color:var(--text-muted);font:12px var(--sans);border-radius:var(--control-radius);padding:4px 8px;cursor:pointer}
+#editor .lmd-more-tools:hover{background:var(--bg-hover);color:var(--text-primary)}
+html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__divider,
+html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=strike],>[data-type=ordered-list],>[data-type=check],>[data-type=inline-code],>[data-type=upload],>[data-type=table],>[data-type=line]){display:none}
+html[data-toolbar=hidden] #editor .vditor-toolbar{display:none}
+#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::after{color:var(--bg-primary);background:var(--bg-tooltip)}
+/* The toolbar starts at the iframe's top edge, so its north-facing tips
+   are clipped. Keep Vditor's accessible labels; place only these tips below. */
+#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::after {
+  content: attr(aria-label); top: 100%; right: auto; bottom: auto; left: 50%;
+  margin: 5px 0 0; transform: translateX(-50%); width: max-content;
+  max-width: calc(100vw - 24px); white-space: normal;
+}
+#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::before {
+  content: ""; top: 100%; right: auto; bottom: auto; left: 50%;
+  margin: -5px 0 0 -5px; border-color: transparent transparent var(--bg-tooltip);
+}
+#editor .vditor-toolbar__item:first-child > .vditor-tooltipped[aria-label]::after {
+  left: 0; transform: none;
+}
+#editor .vditor-toolbar__item:last-child > .vditor-tooltipped[aria-label]::after {
+  right: 0; left: auto; transform: none;
+}
+
+#editor .vditor-reset {
+ color:var(--text-primary);background:var(--bg-primary);font:400 16px/1.78 var(--sans);text-rendering:optimizeLegibility;caret-color:var(--accent);
+ padding-block:clamp(24px,4vh,54px) max(18vh,100px)!important;
+}
+#editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset {padding-inline:max(var(--gutter),calc((100% - 800px)/2))!important}
+html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{padding-inline:var(--gutter)!important}
+#editor .vditor-reset :is(h1,h2,h3,h4,h5,h6){color:var(--text-primary);border:none;font-weight:640;margin-block:1.65em .55em;padding:0;line-height:1.38;letter-spacing:-.015em;scroll-margin-top:18px}
+#editor .vditor-reset h1{font-size:clamp(29px,3.4vw,38px);line-height:1.28;margin-bottom:.7em;letter-spacing:-.03em}
+#editor .vditor-reset h2{font-size:clamp(22px,2.2vw,26px)} #editor .vditor-reset h3{font-size:20px}
+#editor .vditor-reset h4{font-size:17px} #editor .vditor-reset :is(h5,h6){font-size:15px}
+#editor .vditor-reset > :first-child{margin-top:0}
+#editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset > :is(h1,h2,h3,h4,h5,h6)::before{display:none;content:none}
+#editor .vditor-reset :is(p,ul,ol,blockquote,table){margin-block:.65em}
+#editor .vditor-reset :is(ul,ol){padding-inline-start:1.65em}
+#editor .vditor-reset li{margin-block:.16em}
+#editor .vditor-reset li::marker{color:var(--text-muted)}
+#editor .vditor-reset a{color:var(--accent);text-decoration:underline;text-decoration-color:var(--border-divider);text-underline-offset:.2em}
+#editor .vditor-reset blockquote{border-left:3px solid var(--border-divider);color:var(--text-secondary);background:transparent;padding:.05em 0 .05em 1em;margin-inline:0}
+#editor .vditor-reset hr{background:var(--border-divider);border:0;height:1px}
+#editor .vditor-reset code,#editor .vditor-sv{font-family:var(--mono);font-size:14px}
+#editor .vditor-reset :not(pre)>code{color:var(--text-secondary);background:var(--bg-code);border-radius:3px;overflow-wrap:anywhere}
+#editor .vditor-reset pre{max-width:100%;box-sizing:border-box}
+#editor .vditor-reset pre>code{box-sizing:border-box;max-width:100%;display:block;overflow-x:auto;white-space:pre;
+ color:var(--text-primary);background:var(--bg-code);border-radius:var(--control-radius);padding:14px 17px;font-size:14px;line-height:1.65;tab-size:4}
+#editor .vditor-reset pre>code[data-localmd-language]::before{content:attr(data-localmd-language);display:block;color:var(--text-muted);font:500 11px/1.35 var(--sans);letter-spacing:.015em;margin:0 0 9px;user-select:none}
+#editor :is(.vditor-wysiwyg__block,.vditor-ir div[data-type=code-block])::before{content:none}
+#editor .vditor-reset pre>code:is(.language-puml,.language-plantuml):has(img){background:var(--bg-primary);padding:0;white-space:normal}
+#editor .vditor-preview{border-left:1px solid var(--border-subtle);min-width:0;scrollbar-width:thin}
+#editor .vditor-preview>.vditor-reset{box-sizing:border-box;width:100%;max-width:850px!important;padding-inline:clamp(14px,2vw,32px)!important}
+html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!important}
+#editor .vditor-sv{background:var(--bg-primary);color:var(--text-primary);padding:clamp(16px,2.4vw,34px);min-width:0;box-sizing:border-box;line-height:1.68;tab-size:4}
+#editor .vditor-reset table{display:block;width:max-content;max-width:100%;overflow-x:auto;border-collapse:collapse}
+#editor .vditor-reset :is(th,td){border:1px solid var(--border-divider);padding:.42em .78em;min-width:2.2em}
+#editor .vditor-reset tr{background:transparent;border-color:var(--border-divider)}
+#editor .vditor-reset th{background:var(--bg-sidebar);font-weight:600}
+#editor .vditor-reset img{max-width:100%;height:auto;object-fit:contain}
+#editor .vditor-preview img[src^="blob:"],#editor.locked img[src^="blob:"]{cursor:zoom-in}
+#editor .vditor-reset img[data-lmd-src]:not([src]){display:inline-block;min-width:5em;min-height:1.5em;max-width:100%;font-size:.82em;color:var(--text-muted);background:var(--bg-code)}
+#editor .vditor-reset img[data-lmd-src]:not([src])::after{content:'图片 · ' attr(alt);position:absolute;background:var(--bg-code);padding:0 .3em}
+#editor .vditor-wysiwyg__preview .language-plantuml img,#editor .vditor-wysiwyg__preview .language-puml img{pointer-events:auto}
+#editor.locked .vditor-toolbar{pointer-events:none;opacity:.55}
+#editor.locked .vditor-reset[contenteditable=false],#editor.locked .vditor-sv{opacity:1;color:var(--text-primary);cursor:text}
+#editor.locked input{pointer-events:none}
+#guard:not([hidden]){padding:8px 15px;background:var(--warning-bg);color:var(--warning-fg);display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;border-bottom:1px solid var(--warning-border)}
+#guard summary{cursor:pointer} #guard pre{white-space:pre-wrap;word-break:break-all;max-height:120px;overflow:auto}
+#guard button{border:1px solid var(--warning-border);color:inherit;background:var(--bg-primary);border-radius:var(--control-radius);padding:4px 9px;cursor:pointer}
+.diagram-error{display:block;color:var(--warning-fg);background:var(--warning-bg);font-family:var(--sans)}
+::selection{color:inherit;background-color:var(--selected)}
+*{scrollbar-width:thin;scrollbar-color:var(--border-divider) transparent}
+#lmd-outline-rail,#lmd-outline button,#lmd-code-tools button,#lmd-zoom button{color:var(--text-secondary);font:13px/1.4 var(--sans);border:0;background:transparent;border-radius:var(--control-radius);cursor:pointer}
+#lmd-outline-rail:focus-visible,#lmd-outline button:hover,#lmd-code-tools button:hover,#lmd-zoom button:hover{background:var(--bg-hover);color:var(--text-primary)}
+#lmd-outline-rail{min-width:28px;min-height:28px;position:fixed;right:12px;top:clamp(80px,16vh,152px);z-index:30;padding:8px 3px;display:grid;justify-items:end;gap:6px}
+#lmd-outline-rail i{display:block;height:2px;background:var(--border-divider);border-radius:2px}
+#lmd-outline-rail i.is-current{background:var(--text-muted)}
+#lmd-outline{position:fixed;z-index:32;top:clamp(44px,11vh,110px);right:12px;width:min(250px,calc(100vw - 32px));border:1px solid var(--border-divider);border-radius:7px;background:var(--bg-primary);box-shadow:0 5px 20px #0002;padding:8px}
+.lmd-outline-head{display:flex;align-items:center;justify-content:space-between;font-size:13px;padding:4px 5px 7px;border-bottom:1px solid var(--border-subtle)}
+#lmd-outline nav{max-height:55vh;overflow:auto;padding-top:4px}
+#lmd-outline nav p{font-size:13px;color:var(--text-muted);padding:0 6px}
+#lmd-outline nav button{display:block;width:100%;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:5px 5px 5px calc(6px + (var(--level) - 1)*10px)}
+#lmd-outline nav button[aria-current]{background:var(--bg-active);color:var(--text-primary)}
+#lmd-code-tools{display:flex;align-items:center;gap:7px;position:fixed;z-index:31;background:var(--bg-code);border-radius:4px;color:var(--text-muted);font:11px var(--mono);padding:1px 3px}
+#lmd-code-tools button{font-size:12px;padding:3px 5px}
+.lmd-copy-buffer{position:fixed;top:0;left:-10000px}
+#lmd-zoom{width:min(92vw,1150px);max-height:90vh;padding:0;color:var(--text-primary);background:var(--bg-primary);border:1px solid var(--border-divider);border-radius:8px;overflow:hidden}
+#lmd-zoom::backdrop{background:#171715a6}#lmd-zoom header{display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--border-subtle);padding:8px 12px}
+#lmd-zoom strong{font-size:13px;margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lmd-zoom button{padding:5px 8px}
+#lmd-zoom>div{display:grid;justify-items:center;align-items:center;overflow:auto;min-height:min(270px,38vh);max-height:calc(90vh - 64px);padding:12px;background:var(--bg-sidebar)}
+#lmd-zoom img{max-width:100%;max-height:calc(90vh - 90px);object-fit:contain}
+#lmd-zoom .actual{display:block;text-align:center}#lmd-zoom .actual img{max-width:none;max-height:none}
+html[data-theme=dark] #editor .hljs{color:var(--text-primary);background:var(--bg-code)}
+html[data-theme=dark] #editor :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal){color:#dbac9e}
+html[data-theme=dark] #editor :is(.hljs-string,.hljs-attr,.hljs-regexp,.hljs-doctag){color:#acc9a6}
+html[data-theme=dark] #editor :is(.hljs-number,.hljs-built_in,.hljs-symbol,.hljs-type){color:#dbc298}
+html[data-theme=dark] #editor :is(.hljs-comment,.hljs-quote){color:#aaa99f}
+html[data-theme=dark] #editor :is(.hljs-title,.hljs-name,.hljs-variable){color:#b6c6de}
+@media(max-width:1030px){#lmd-outline-rail{display:none}}
+@media(max-width:660px){:root{--gutter:17px}#editor .vditor-reset{padding-top:22px!important}#editor .vditor-toolbar__divider{margin:0 3px}#editor .vditor-reset h1{font-size:29px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* Popup system inside the opaque editor iframe. Only styling: Vditor retains
+   range handling, action order, dismissal, and the original form controls. */
+:root {
+  --text-on-tooltip:#fff;--danger:#9d422c;--negative-bg:#f9e7e2;
+  --shadow-popup:0 8px 26px #29231520;--overlay-bg:#22201c55;
+}
+:root[data-theme=dark] {
+  --text-on-tooltip:#242321;--danger:#f0ad99;--negative-bg:#482d28;
+  --shadow-popup:0 8px 26px #0006;--overlay-bg:#0008;
+}
+#editor {--panel-shadow:var(--shadow-popup);--tip-shadow:var(--shadow-popup)}
+#editor .vditor-toolbar--pin{z-index:8}
+#editor .vditor-tooltipped[aria-label]::after{
+  border-radius:var(--control-radius);background:var(--bg-tooltip);color:var(--text-on-tooltip);
+  font:12px/1.35 var(--sans);padding:5px 8px;box-shadow:var(--shadow-popup);
+}
+#editor :is(.vditor-tooltipped__n,.vditor-tooltipped__ne,.vditor-tooltipped__nw)::before{border-top-color:var(--bg-tooltip)}
+#editor :is(.vditor-tooltipped__s,.vditor-tooltipped__se,.vditor-tooltipped__sw)::before{border-bottom-color:var(--bg-tooltip)}
+#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::before{border-color:transparent transparent var(--bg-tooltip)}
+#editor .vditor-toolbar__item:has(> button[data-type=headings] + .vditor-hint[style*="display: block"]) > button::before,
+#editor .vditor-toolbar__item:has(> button[data-type=headings] + .vditor-hint[style*="display: block"]) > button::after{display:none}
+#editor .vditor-hint,#editor .vditor-panel {
+  box-sizing:border-box;border:1px solid var(--border-divider);background:var(--bg-primary);
+  color:var(--text-primary);border-radius:8px;box-shadow:var(--shadow-popup);font-family:var(--sans);
+  animation:none;
+}
+#editor .vditor-hint{padding:4px;max-width:min(300px,calc(100vw - 16px));overscroll-behavior:contain}
+#editor .vditor-hint button{min-height:31px;padding:5px 9px;color:var(--text-secondary);border-radius:var(--control-radius);font:13px/1.35 var(--sans)}
+#editor .vditor-hint button:focus-visible{outline-offset:-2px}
+#editor .vditor-hint .vditor-hint--current,#editor .vditor-hint button:not(.vditor-menu--disabled):hover{
+  background:var(--bg-hover)!important;color:var(--text-primary)!important;
+}
+#editor .vditor-toolbar__item > .vditor-hint:has(>button[data-tag=h1]){
+  width:min(194px,calc(100vw - 28px));overflow:auto;max-height:calc(100vh - 55px);
+  margin-top:5px;z-index:9;
+}
+#editor .vditor-toolbar__item > .vditor-hint:has(>button[data-tag=h1])::before{
+  content:'标题级别';display:block;position:static;width:auto;height:auto;border:0;
+  padding:4px 9px 5px;color:var(--text-muted);font:600 11px/1.4 var(--sans);
+}
+#editor .vditor-toolbar__item > .vditor-hint > button[data-tag=h1]{font-weight:650}
+#editor .vditor-toolbar__item > .vditor-hint > button[data-tag=h2]{font-weight:600}
+
+#editor .vditor-panel--none{
+  opacity:1;padding:4px;max-width:calc(100vw - 16px);min-width:0;
+  font:12px/1.4 var(--sans);white-space:normal;
+}
+#editor .vditor-panel--none[style*="display: block"]{display:flex!important;flex-wrap:wrap;align-items:center;gap:3px}
+#editor .vditor-panel .vditor-icon,#editor .vditor-panel .vditor-panel__button{
+  float:none;display:inline-flex;align-items:center;justify-content:center;
+  min-width:29px;min-height:29px;padding:4px;border:0;border-radius:var(--control-radius);
+  background:transparent;color:var(--text-secondary);cursor:pointer;
+}
+#editor .vditor-panel .vditor-icon svg{width:14px;height:14px;float:none}
+#editor .vditor-panel .vditor-icon:hover,#editor .vditor-panel .vditor-icon--current{background:var(--bg-hover);color:var(--text-primary)}
+#editor .vditor-panel .vditor-icon:is([data-type=remove],[data-type=deleteRow],[data-type=deleteColumn]){color:var(--danger)}
+#editor .vditor-panel .vditor-icon:is([data-type=remove],[data-type=deleteRow],[data-type=deleteColumn]):hover{background:var(--negative-bg)}
+#editor .vditor-panel .vditor-input{
+  min-height:30px;max-width:100%;box-sizing:border-box;padding:5px 8px;
+  border:1px solid var(--border-divider);border-radius:var(--control-radius);background:var(--bg-sidebar);
+  color:var(--text-primary);font:13px/1.4 var(--sans);
+}
+#editor .vditor-panel .vditor-input::placeholder{color:var(--text-muted)}
+#editor .vditor-panel .vditor-input:focus{outline:2px solid var(--accent);outline-offset:1px;background:var(--bg-primary)}
+
+/* Property forms and multi-control table panels must be within the iframe
+   even when their original selected block is at a scrolled viewport edge. */
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input){
+  position:fixed;top:auto!important;bottom:12px!important;left:auto!important;right:12px!important;
+  z-index:12;max-width:calc(100vw - 24px);padding:9px;gap:5px;max-height:calc(100vh - 66px);
+}
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input)::before{
+  display:block;flex-basis:100%;padding:1px 3px 5px;border-bottom:1px solid var(--border-subtle);
+  color:var(--text-primary);font:600 12px/1.35 var(--sans);content:'块属性';
+}
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span[aria-label="图片地址"])::before{content:'图片属性'}
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span[aria-label="提示文本"])::before{content:'链接属性'}
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>.vditor-icon[data-type=deleteColumn])::before{content:'表格设置'}
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input):not(:has(>.vditor-icon[data-type=deleteColumn])){
+  width:min(380px,calc(100vw - 24px));
+}
+#editor .vditor-panel--none > span.vditor-tooltipped:has(>.vditor-input){
+  display:flex;flex:auto;flex-direction:column;gap:4px;min-width:0;cursor:default;
+}
+#editor .vditor-panel--none > span.vditor-tooltipped:has(>.vditor-input)::before{
+  content:attr(aria-label);position:static;display:block;opacity:1;animation:none;width:auto;height:auto;
+  border:0;color:var(--text-muted);font:500 11px/1.2 var(--sans);white-space:normal;
+}
+#editor .vditor-panel--none > span.vditor-tooltipped:has(>.vditor-input)::after{display:none}
+#editor .vditor-panel--none > span > .vditor-input{width:100%!important;min-width:0}
+#editor .vditor-panel--none:has(>span[aria-label="图片地址"]) > span:nth-of-type(1),
+#editor .vditor-panel--none:has(>span[aria-label="提示文本"]) > span:nth-of-type(2){min-width:42%}
+#editor .vditor-panel--none:has(>[data-type=deleteColumn]) > span.vditor-tooltipped:has(>.vditor-input){flex:0 0 45px}
+#editor .vditor-panel--none:has(>[data-type=deleteColumn]) > span.vditor-tooltipped::before{text-align:center}
+#editor .vditor-panel--none > .vditor-tooltipped[aria-label]::after{
+  max-width:calc(100vw - 36px);white-space:normal;width:max-content;
+}
+#editor .vditor-panel--none > .vditor-tooltipped:first-of-type[aria-label]::after{left:0;right:auto;transform:none}
+#editor .vditor-panel--none > .vditor-tooltipped:last-of-type[aria-label]::after{right:0;left:auto;transform:none}
+
+#lmd-outline{width:min(276px,calc(100vw - 24px));padding:8px;border-radius:8px;box-shadow:var(--shadow-popup)}
+.lmd-outline-head{gap:8px;font-size:14px;padding:4px 6px 7px}
+#lmd-outline .lmd-outline-head button{min-height:32px;padding:5px 9px;color:var(--text-secondary)}
+#lmd-outline nav{max-height:min(58vh,490px)}
+#lmd-outline nav button{min-height:32px;margin-bottom:2px}
+#lmd-outline nav button[aria-current]{box-shadow:inset 2px 0 var(--accent)}
+#lmd-code-tools{gap:5px;background:var(--bg-primary);border:1px solid var(--border-divider);box-shadow:var(--shadow-popup);padding:2px 4px}
+#lmd-code-tools button{min-height:28px;padding:4px 7px;font-weight:600}
+#lmd-zoom{width:min(92vw,1150px);max-height:calc(100vh - 20px);box-shadow:var(--shadow-popup);border-radius:10px}
+#lmd-zoom::backdrop{background:var(--overlay-bg)}
+#lmd-zoom header{gap:6px;padding:8px 11px;min-height:36px}
+#lmd-zoom strong{min-width:0;font-size:14px}
+#lmd-zoom button{min-height:34px;white-space:nowrap;color:var(--text-primary)}
+#lmd-zoom button[aria-pressed=true]{background:var(--bg-active)}
+#lmd-zoom button[aria-label="关闭图片预览"]{background:var(--bg-sidebar);border:1px solid var(--border-divider)}
+#lmd-zoom button[aria-label="关闭图片预览"]:hover{background:var(--bg-hover)}
+#lmd-zoom > div{max-height:calc(100vh - 90px)}
+#lmd-zoom img{max-height:calc(100vh - 116px)}
+#guard:not([hidden]){align-items:baseline;gap:6px 12px;padding:8px 12px}
+#guard summary{font-weight:600}
+#guard button{min-height:31px}
+#guard button:hover{background:var(--bg-hover)}
+
+@media(max-width:520px){
+  #editor .vditor-hint button{min-height:36px}
+  #editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input){
+    left:8px!important;right:8px!important;bottom:8px!important;
+    width:auto;max-width:calc(100vw - 16px);max-height:calc(100vh - 92px);
+  }
+  #editor .vditor-panel .vditor-icon{min-width:33px;min-height:33px}
+  #editor .vditor-panel .vditor-input{min-height:34px}
+  #lmd-outline{top:54px;right:8px}
+  #lmd-outline nav button{min-height:36px}
+  #lmd-zoom{width:calc(100vw - 18px)}
+  #lmd-zoom header{padding:7px 8px}
+  #lmd-zoom button{min-height:36px;padding-inline:7px}
+}
+
+/* Reading reuses the offline preview; the editing pane stays mounted. */
+html[data-reading=yes] #editor :is(.vditor-sv,.vditor-wysiwyg,.vditor-ir){display:none!important}
+html[data-reading=yes] #editor .vditor-preview{flex:1 1 100%;width:100%;border:0}

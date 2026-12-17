@@ -12,7 +12,9 @@
     "start": "node dist/server/main.js",
     "test": "vitest run",
     "prepareVendor": "node scripts/vendor.mjs",
-    "test:browser": "node editor/verify.mjs && node tests/browser.mjs && node tests/browser.mjs --auto",
+    "test:browser": "node editor/verify.mjs && node tests/browser.mjs && node tests/browser.mjs --auto && node tests/navigation.browser.mjs && node tests/dialogs.browser.mjs && node tests/workspace-review.browser.mjs && node tests/feedback.browser.mjs && node tests/outline-popover.browser.mjs",
+    "test:settings": "node tests/settings.browser.mjs",
+    "test:controls": "node tests/control-audit.mjs after",
     "verify": "npm run check && npm run build && npm test && npm run test:browser"
   },
   "dependencies": {
@@ -22,6 +24,7 @@
     "diff": "^9.0.0",
     "dompurify": "^3.5.1",
     "fastify": "^5.12.10",
+    "katex": "0.19.1",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

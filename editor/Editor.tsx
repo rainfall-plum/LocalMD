@@ -2,7 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import './frame.css'
 
 export type Mode = 'wysiwyg' | 'ir' | 'sv'
-export interface EditorProps {
+export type ToolbarMode = 'compact' | 'full' | 'hidden'
+export interface EditorAppearance {
+  resolvedTheme?: 'light' | 'dark'
+  reading?: boolean
+  fullWidth?: boolean
+  toolbar?: ToolbarMode
+  outlineOpen?: boolean
+}
+export interface EditorProps extends EditorAppearance {
+  onOutlineToggle?: (open: boolean) => void
+  onSearch?: () => void
   docId: string
   value: string
   mode: Mode
@@ -26,6 +36,7 @@ function IsolatedEditor(props: EditorProps) {
   latest.current = props
   const port = useRef<MessagePort | null>(null)
   const last = useRef(props.value)
+  const launcher = useRef<HTMLElement | null>(null)
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
 
@@ -51,6 +62,27 @@ function IsolatedEditor(props: EditorProps) {
     port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, value })
   }, [props.mode, props.readOnly, props.value])
 
+  function appearance(p: EditorProps) {
+    return {type:'appearance', reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,
+      toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch}
+  }
+  useEffect(() => {
+    port.current?.postMessage(appearance(latest.current))
+  }, [props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch])
+
+  // A sandbox document's clicks do not bubble to its host. While its outline
+  // is open, dismiss on a real host click without eating the click or focus.
+  useEffect(() => {
+    if (!props.outlineOpen) return
+    const active=document.activeElement
+    launcher.current=active instanceof HTMLElement && active!==document.body && active.tagName!=='IFRAME' ? active : null
+    const outside=(e:MouseEvent)=>{if(e.button===0)latest.current.onOutlineToggle?.(false)}
+    const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing)latest.current.onOutlineToggle?.(false)}
+    document.addEventListener('click',outside,true)
+    document.addEventListener('keydown',escape)
+    return ()=>{document.removeEventListener('click',outside,true);document.removeEventListener('keydown',escape)}
+  },[props.outlineOpen])
+
   function connect(target: Window | null) {
     if (!target) return
     port.current?.close()
@@ -62,12 +94,21 @@ function IsolatedEditor(props: EditorProps) {
       const current = latest.current
       if (data?.type === 'hello' && data.challenge === challenge) {
         port.current = client
+        client.postMessage(appearance(current))
         last.current = current.value
         client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly})
         return
       }
       if (port.current !== client) return
       switch (data?.type) {
+        case 'outlineToggle':
+          if(typeof data.open==='boolean'){
+            current.onOutlineToggle?.(data.open)
+            if(!data.open && data.returnToHost===true && launcher.current?.isConnected && document.activeElement?.tagName==='IFRAME')
+              launcher.current.focus({preventScroll:true})
+          }
+          return
+        case 'search': current.onSearch?.(); return
         case 'ready': setReady(true); return
         case 'failed': current.onError('富文本编辑器初始化失败，已进入源码保护模式'); setFailed(true); return
         case 'error': if (typeof data.message === 'string') current.onError(data.message.slice(0, 240)); return
@@ -101,7 +142,12 @@ function IsolatedEditor(props: EditorProps) {
   }
   if (failed) return <textarea aria-label="源码保护模式" className="lmd-source" readOnly={props.readOnly}
     value={props.value} onChange={e => props.onChange(e.currentTarget.value)}
-    onKeyDown={e => {if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    onCompositionStart={() => props.onComposing?.(true)}
+    onCompositionEnd={e => {
+      if (!props.readOnly) props.onChange(e.currentTarget.value)
+      props.onComposing?.(false)
+    }}
+    onKeyDown={e => {if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
       if (!props.readOnly) props.onSave()
     }}} />

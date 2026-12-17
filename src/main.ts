@@ -9,8 +9,13 @@ import { loadConfig } from './config.js'
 import { secret } from './leases.js'
 
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex')
-const pipe='\\\\.\\pipe\\localmd-'+hash(userInfo().homedir.toLowerCase()).slice(0,24)
-const controlDir=path.join(process.env.LOCALAPPDATA!,'LocalMD','runtime')
+const configFile=process.env.LOCALMD_CONFIG
+  ? path.resolve(process.env.LOCALMD_CONFIG)
+  : path.resolve('localmd.yaml')
+const customConfig=process.env.LOCALMD_CONFIG && configFile.toLowerCase()!==path.resolve('localmd.yaml').toLowerCase()
+const profile=customConfig ? '-'+hash(configFile.toLowerCase()).slice(0,20) : ''
+const pipe='\\\\.\\pipe\\localmd-'+hash(userInfo().homedir.toLowerCase()).slice(0,24)+profile
+const controlDir=path.join(process.env.LOCALAPPDATA!,'LocalMD','runtime'+profile)
 const windows=path.join(process.env.SystemRoot!,'System32')
 function privateDir(dir:string){
   mkdirSync(dir,{recursive:true})
@@ -32,7 +37,7 @@ async function main(){
   const previous=existsSync(keyfile)?readFileSync(keyfile,'utf8'):''
   if(previous&&await remote(stop?'stop':'open',previous)){console.log(stop?'已通知 LocalMD 停止':'已在原服务打开新窗口');return}
   if(stop){console.log('LocalMD 未运行');return}
-  const cfg=loadConfig()
+  const cfg=loadConfig(configFile)
   if(!existsSync(path.dirname(controlDir)))privateDir(path.dirname(controlDir))
   privateDir(controlDir)
   for(const dir of [cfg.storage.stateDir,cfg.storage.imageDir]){

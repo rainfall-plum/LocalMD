@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { ChevronsDownUp, ChevronDown, ChevronRight, Clock3, FileText, Folder, FolderOpen, ListTree, LockKeyhole, PanelLeftClose, Search, Settings2, X } from 'lucide-react'
 import { clock, dateTime, fullPath, nameOf, timestamp, type Catalog, type Entry } from './api'
 import { workspace as ws } from './workspace'
-const mark = '/mark.svg'
+import { BookOpen } from 'lucide-react'
+import { readPref, writePref, asBool } from './navPrefs'
 
 type Tree = { key: string; label: string; online: boolean; children: Map<string, Tree>; docs: Entry[] }
 type Row = { depth: number; key: string } & ({ file: Entry } | { dir: Tree; expanded: boolean })
@@ -45,22 +46,27 @@ function relative(ns: string) {
   return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
 }
 
-function FileRow({ file, recent, onOpen }: { file: Entry; recent?: boolean; onOpen: () => void }) {
+function FileRow({ file, recent, onOpen, option }: { file: Entry; recent?: boolean; onOpen: () => void; option?: { index: number; highlighted: boolean; total:number } }) {
   const selected = ws.active?.id === file.docId
-  return <button type="button" className={'file-row' + (selected ? ' selected' : '')} aria-current={selected || undefined}
-    onClick={() => { void ws.open(file); onOpen() }} title={fullPath(file) + ' · ' + dateTime(timestamp(file.mtimeNs))}>
-    <FileText size={15} /><span className="truncate">{nameOf(file)}</span>
+  return <button type="button" className={'file-row' + (selected && !recent ? ' selected' : '') + (option?.highlighted ? ' highlighted' : '')} aria-current={selected || undefined}
+    id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
+    aria-posinset={option ? option.index+1 : undefined} aria-setsize={option?.total}
+    onMouseDown={option ? e=>e.preventDefault() : undefined}
+    onClick={() => { void ws.open(file).then(opened => { if(opened) onOpen() }) }} title={fullPath(file) + ' · ' + dateTime(timestamp(file.mtimeNs))}>
+    <FileText size={15} /><span className={option ? "result-text" : "truncate"}><span>{nameOf(file)}</span>{option && <small className="truncate">{fullPath(file)}</small>}</span>
     {file.access === 'read' && <LockKeyhole size={12} />}
     {recent && <time>{relative(file.mtimeNs)}</time>}
   </button>
 }
 
 const rowHeight = 33
-function FileTree({ rows, toggle, onOpen }: { rows: Row[]; toggle: (key: string) => void; onOpen: () => void }) {
+function FileTree({ rows, toggle, onOpen, cursor, hidden }: { rows: Row[]; toggle: (key: string) => void; onOpen: () => void; cursor?: number; hidden?:boolean }) {
   const viewport = useRef<HTMLDivElement>(null)
   const [offset, setOffset] = useState(0)
   const [height, setHeight] = useState(600)
   const id = ws.active?.id
+  const anchored = useRef<string | undefined>(undefined)
+  const heightPerRow = cursor === undefined ? rowHeight : 48
   useLayoutEffect(() => {
     const el = viewport.current!
     const resize = new ResizeObserver(() => setHeight(el.clientHeight))
@@ -69,16 +75,18 @@ function FileTree({ rows, toggle, onOpen }: { rows: Row[]; toggle: (key: string)
   }, [])
   useEffect(() => {
     const el = viewport.current!
-    const i = rows.findIndex(row => 'file' in row && row.file.docId === id)
-    if (i >= 0 && (i * rowHeight < el.scrollTop || (i + 1) * rowHeight > el.scrollTop + el.clientHeight)) {
-      el.scrollTop = Math.max(0, i * rowHeight - el.clientHeight / 2)
+    if (hidden || (cursor === undefined && anchored.current === id)) return
+    const i = cursor ?? rows.findIndex(row => 'file' in row && row.file.docId === id)
+    if (i >= 0 && cursor === undefined) anchored.current = id
+    if (i >= 0 && (i * heightPerRow < el.scrollTop || (i + 1) * heightPerRow > el.scrollTop + el.clientHeight)) {
+      el.scrollTop = Math.max(0, i * heightPerRow - el.clientHeight / 2)
     }
-  }, [id])
-  const start = Math.max(0, Math.min(rows.length - 1, Math.floor(offset / rowHeight)) - 10)
-  const end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 20)
-  return <div className="tree-body" ref={viewport} onScroll={e => setOffset(e.currentTarget.scrollTop)}>
-    <div style={{ height: start * rowHeight }} />
-    {rows.slice(start, end).map(row => <div key={row.key} className="tree-row" style={{ paddingLeft: Math.min(8, row.depth) * 13 }}>
+  }, [id, cursor, heightPerRow, rows.length,hidden])
+  const start = Math.max(0, Math.min(rows.length - 1, Math.floor(offset / heightPerRow)) - 10)
+  const end = Math.min(rows.length, start + Math.ceil(height / heightPerRow) + 20)
+  return <div className="tree-body" hidden={hidden} ref={viewport} role={cursor === undefined ? undefined : "listbox"} aria-label={cursor === undefined ? undefined : "搜索结果"} id={cursor === undefined ? undefined : "quick-results"} onScroll={e => setOffset(e.currentTarget.scrollTop)}>
+    <div style={{ height: start * heightPerRow }} />
+    {rows.slice(start, end).map((row, n) => <div key={row.key} className="tree-row" style={{ height: heightPerRow, paddingLeft: Math.min(8, row.depth) * 13 }}>
       {'dir' in row
         ? <button type="button" className={'folder-row' + (row.depth ? '' : ' root-row')} onClick={() => toggle(row.key)} aria-expanded={row.expanded}
             title={row.depth ? row.key : ws.catalog.roots.find(root => root.id === row.key)?.path}>
@@ -87,27 +95,63 @@ function FileTree({ rows, toggle, onOpen }: { rows: Row[]; toggle: (key: string)
             <span className="truncate">{row.dir.label}</span>
             {!row.dir.online && <small className="bad">离线</small>}
           </button>
-        : <FileRow file={row.file} onOpen={onOpen} />}
+        : <FileRow file={row.file} onOpen={onOpen} option={cursor === undefined ? undefined : { index: start+n, highlighted: cursor === start+n, total:rows.length }} />}
     </div>)}
-    <div style={{ height: Math.max(0, rows.length - end) * rowHeight }} />
+    <div style={{ height: Math.max(0, rows.length - end) * heightPerRow }} />
   </div>
 }
 
-type SidebarProps = { input: RefObject<HTMLInputElement | null>; close: () => void; onOpen: () => void }
-export default function Sidebar({ input, close, onOpen }: SidebarProps) {
+type SidebarProps = { request?: { term:string }; input: RefObject<HTMLInputElement | null>; close: () => void; onOpen: () => void }
+export default function Sidebar({ request, input, close, onOpen }: SidebarProps) {
   const [query, setQuery] = useState('')
-  const [closed, setClosed] = useState(new Set<string>())
-  const [recentOpen, setRecentOpen] = useState(true)
+  const [closed, setClosed] = useState(() => new Set(readPref<string[]>('closedFolders', [], v => Array.isArray(v) && v.length <= 20000 && v.every(s => typeof s === 'string'))))
+  const [cursor, setCursor] = useState(0)
+  const [searching,setSearching] = useState(false)
+  const searchBox=useRef<HTMLDivElement>(null)
+  const resultsBox=useRef<HTMLElement>(null)
+  const suppressFocus=useRef(false)
+  const [recentOpen, setRecentOpen] = useState(() => readPref('recentOpen',true,asBool))
   const [allRecent, setAllRecent] = useState(false)
   const { catalog, active } = ws
+  useEffect(()=>{if(request){setSearching(true);setQuery(request.term);setCursor(0);input.current?.focus()}},[request,input])
   const filter = query.trim().toLowerCase()
   const trees = useMemo(() => buildTree(catalog), [catalog])
-  const rows = useMemo<Row[]>(() => filter
-    ? catalog.docs.filter(f => fullPath(f).toLowerCase().includes(filter)).map(file => ({ file, depth: 0, key: file.docId }))
-    : rowsOf(trees, closed), [filter, catalog, trees, closed])
+  const treeRows=useMemo(()=>rowsOf(trees,closed),[trees,closed])
+  const rows=useMemo<Row[]>(()=>searching
+    ? catalog.docs.filter(f=>fullPath(f).toLowerCase().includes(filter)).map(file=>({file,depth:0,key:file.docId}))
+    : [],[searching,filter,catalog.docs])
   useEffect(() => {
-    if (active) setClosed(old => new Set([...old].filter(key => !active.label.startsWith(key + '/'))))
+    if (active) setClosed(old => { const next=[...old].filter(key => !active.label.startsWith(key + '/'));return next.length === old.size ? old : new Set(next) })
   }, [active])
+  useEffect(() => writePref('closedFolders',[...closed]),[closed])
+  useEffect(() => writePref('recentOpen',recentOpen),[recentOpen])
+  const current = Math.min(cursor, Math.max(0,rows.length-1))
+  function dismissSearch(keepFocus=false) {
+    setQuery('');setCursor(0);setSearching(false)
+    if(keepFocus){
+      suppressFocus.current=true
+      input.current?.focus({preventScroll:true})
+      suppressFocus.current=false
+    }
+  }
+  useEffect(()=>{
+    if(!searching)return
+    const outside=(e:PointerEvent)=>{
+      const target=e.target as Node
+      if(!searchBox.current?.contains(target)&&!resultsBox.current?.contains(target))dismissSearch()
+    }
+    const blur=()=>{if(document.activeElement?.tagName==='IFRAME')dismissSearch()}
+    document.addEventListener('pointerdown',outside,true)
+    window.addEventListener('blur',blur)
+    return ()=>{document.removeEventListener('pointerdown',outside,true);window.removeEventListener('blur',blur)}
+  },[searching])
+  function accept() { dismissSearch(); input.current?.blur(); onOpen() }
+  function searchKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return
+    if(e.key==='Escape'&&searching){e.preventDefault();dismissSearch(true);return}
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault();setSearching(true);setCursor(Math.max(0, Math.min(rows.length-1,current + (e.key==='ArrowDown' ? 1 : -1))));return }
+    if (e.key === 'Enter' && rows[current] && 'file' in rows[current]) {e.preventDefault();void ws.open(rows[current].file).then(ok=>{if(ok)accept()})}
+  }
   function toggle(key: string) {
     setClosed(old => {
       const next = new Set(old)
@@ -117,18 +161,15 @@ export default function Sidebar({ input, close, onOpen }: SidebarProps) {
     })
   }
   const allClosed = [...trees.keys()].every(key => closed.has(key))
-  return <aside className="sidebar">
-    <header className="brand"><img src={mark} alt="" width={30} height={30} /><strong>LocalMD</strong>
+  return <aside className="sidebar" aria-label="文件导航">
+    <header className="brand"><BookOpen size={21} strokeWidth={1.7} aria-hidden="true" /><strong>LocalMD</strong>
       <button className="icon push" title="收起侧栏" onClick={close}><PanelLeftClose /></button>
     </header>
-    <div className="search"><Search size={16} /><input ref={input} aria-label="搜索文件" placeholder="搜索文件" value={query}
-      onChange={e => setQuery(e.target.value)} onKeyDown={e => {
-        if (e.key === 'Escape') { setQuery(''); input.current?.blur() }
-        if (e.key === 'Enter' && filter && rows[0] && 'file' in rows[0]) { void ws.open(rows[0].file); onOpen() }
-      }} />
-      {query ? <button className="icon" title="清空搜索" onClick={() => setQuery('')}><X /></button> : <kbd>Ctrl K</kbd>}
+    <div className="search" ref={searchBox}><Search size={16} aria-hidden="true" /><input ref={input} type="text" autoComplete="off" role="combobox" aria-autocomplete="list" aria-controls={searching ? 'quick-results' : undefined} aria-describedby={searching && !rows.length ? 'quick-empty-description' : undefined} aria-expanded={searching} aria-activedescendant={searching && rows.length ? 'quick-result-'+current : undefined} aria-label="搜索文件" placeholder={searching?"文件名或路径":"搜索"} value={query}
+      onFocus={()=>{if(!suppressFocus.current)setSearching(true)}} onPointerDown={()=>setSearching(true)} onChange={e => {setSearching(true);setQuery(e.target.value);setCursor(0)}} onKeyDown={searchKey} />
+      {searching ? <button className="icon search-close" type="button" title="关闭搜索 (Esc)" aria-label="关闭搜索" onMouseDown={e=>e.preventDefault()} onClick={()=>dismissSearch(true)}><X /></button> : <kbd>Ctrl K</kbd>}
     </div>
-    {!filter && <section className="recent">
+    <section className="recent" hidden={searching}>
       <div className="section-heading">
         <button className="heading-label" onClick={() => setRecentOpen(!recentOpen)} aria-expanded={recentOpen}>
           <Clock3 size={15} />最近修改{recentOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -141,15 +182,20 @@ export default function Sidebar({ input, close, onOpen }: SidebarProps) {
           : catalog.docs.slice(0, 5).map(file => <FileRow key={file.docId} file={file} recent onOpen={onOpen} />)}
         {!catalog.docs.length && <p className="muted empty-small">暂无文档</p>}
       </div>}
-    </section>}
-    <div className="section-heading">
-      <span className="heading-label"><ListTree size={16} />{filter ? '搜索结果' : '目录树'}<span className="count">{filter ? rows.length : catalog.docs.length}</span></span>
-      {!filter && <button className="icon push" title={allClosed ? '展开目录' : '折叠目录'} onClick={() => setClosed(new Set(allClosed ? [] : trees.keys()))}><ChevronsDownUp /></button>}
+    </section>
+    <div className="section-heading" hidden={searching}>
+      <span className="heading-label"><ListTree size={16} />文件<span className="count">{catalog.docs.length}</span></span>
+      <button className="icon push" title={allClosed ? '展开目录' : '折叠目录'} onClick={() => setClosed(new Set(allClosed ? [] : trees.keys()))}><ChevronsDownUp /></button>
     </div>
-    {rows.length ? <FileTree key={filter ? 'search' : 'tree'} rows={rows} toggle={toggle} onOpen={onOpen} />
-      : <p className="muted empty-small">{filter ? '没有匹配的文件' : '暂无目录'}</p>}
-    <footer className="side-bottom"><span className={'dot' + (ws.online ? '' : ' disconnected')} />
-      {ws.online ? '本机监听中' : '正在重连'}<button className="icon push" title="查看配置" onClick={() => ws.dialog('settings')}><Settings2 /></button>
+    {treeRows.length ? <FileTree rows={treeRows} toggle={toggle} onOpen={onOpen} hidden={searching} />
+      : <p className="muted empty-small" hidden={searching}>暂无目录</p>}
+    {searching&&<section className="search-results" ref={resultsBox} aria-label="快速搜索">
+      <div className="search-heading"><span>{filter?'搜索结果':'最近修改'}</span><span aria-live="polite">{rows.length} 个</span></div>
+      {rows.length ? <FileTree rows={rows} toggle={toggle} onOpen={accept} cursor={current} />
+        : <div className="search-empty"><div id="quick-results" role="listbox" aria-label="搜索结果"/><div id="quick-empty-description"><p>没有匹配的文件</p><p className="muted">{filter?'试试简短的文件名或目录名。':'当前没有可搜索的文件。'}</p></div></div>}
+      <div className="search-hints" aria-hidden="true"><span><kbd>↑ ↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+    </section>}
+    <footer className="side-bottom"><button className="nav-settings" title="设置" onClick={() => ws.dialog('settings')}><Settings2 size={16} />设置</button>
     </footer>
   </aside>
 }

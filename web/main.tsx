@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  AlertTriangle, Check, ChevronRight, Columns2, FileText, FolderOpen, History, Images,
+  AlertTriangle, BookOpen, Check, ChevronRight, Columns2, FileText, FolderOpen, History,
   LoaderCircle, LockKeyhole, PanelLeftOpen, PenLine, RefreshCcw, Save, SquarePen, X,
 } from 'lucide-react'
 import Editor from '../editor/Editor'
-import { clock, dateTime, diagram, image, nameOf, sizeOf, timestamp } from './api'
+import { clock, diagram, image, nameOf } from './api'
 import { workspace as ws, type BufferDoc } from './workspace'
 import Sidebar from './Sidebar'
 import Dialogs, { Copy } from './Dialogs'
+import { LayoutMenu } from './LayoutMenu'
+import { readPref, writePref, asBool, asToolbar, type ToolbarMode } from './navPrefs'
+import { useTheme, type ThemePreference } from './theme'
 import './styles.css'
+import './layout.css'
 
 const modes = [
   ['wysiwyg', '所见即所得', SquarePen],
@@ -17,41 +21,33 @@ const modes = [
   ['sv', '分屏预览', Columns2],
 ] as const
 
-function Tabs({ show, expand }: { show: boolean; expand: () => void }) {
-  const active = useRef<HTMLDivElement>(null)
-  useEffect(() => active.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [ws.active])
-  return <header className="tab-bar">
-    {!show && <button className="icon expand" onClick={expand} title="展开侧栏"><PanelLeftOpen /></button>}
-    <div className="tabs">
-      {ws.tabs.map(doc => <div key={doc.id} className={'tab' + (ws.active === doc ? ' current' : '')} ref={ws.active === doc ? active : undefined}>
-        <button className="tab-name" title={doc.label} onClick={() => void ws.open(doc.file)}>
-          <FileText size={15} /><span className="truncate">{nameOf(doc.file)}</span>
-          {doc.conflict ? <AlertTriangle className="bad" size={13} /> : doc.dirty ? <i /> : !doc.writable && !doc.acquiring && <LockKeyhole size={12} />}
-        </button>
-        <button className="icon" title={'关闭 ' + nameOf(doc.file)} onClick={() => ws.close(doc)}><X /></button>
-      </div>)}
-      {ws.opening && !ws.tabs.some(d => d.id === ws.opening) && <LoaderCircle size={16} className="spin" />}
-    </div>
-    {ws.active && <div className="actions">
-      <button className="icon" title="文档图片" onClick={() => ws.dialog('images')}><Images /></button>
-      <button className="icon" title="版本历史" onClick={() => ws.dialog('history')}><History /></button>
-      <button className="primary save" title="保存原文件 (Ctrl + S)" disabled={!ws.active.editable || ws.active.saving || !!ws.active.uploading}
-        onClick={() => void ws.active?.save()}>{ws.active.saving ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}保存</button>
-    </div>}
-  </header>
+function Tabs() {
+  const active=useRef<HTMLDivElement>(null)
+  useEffect(()=>{active.current?.scrollIntoView({block:'nearest',inline:'nearest'})},[ws.active,ws.tabs.length])
+  if(ws.tabs.length<2)return null
+  return <nav className="tab-bar" aria-label="打开的文档"><div className="tabs">
+    {ws.tabs.map(doc=><div key={doc.id} ref={ws.active===doc?active:undefined} className={'tab'+(ws.active===doc?' current':'')}
+      onAuxClick={e=>{if(e.button===1){e.preventDefault();ws.close(doc)}}} onMouseDown={e=>{if(e.button===1)e.preventDefault()}}>
+      <button className="tab-name" title={doc.label} aria-current={ws.active===doc?'page':undefined} onClick={()=>void ws.open(doc.file)}>
+        <span className="truncate">{nameOf(doc.file)}</span>
+        {doc.conflict?<AlertTriangle className="bad" size={12}/>:doc.dirty?<i aria-label="未保存"/>:!doc.writable&&!doc.acquiring&&<LockKeyhole size={12}/>}
+      </button>
+      <button className="icon" disabled={doc.saving || !!doc.uploading || doc.acquiring || doc.composing} aria-label={'关闭 '+nameOf(doc.file)} onClick={()=>ws.close(doc)}><X/></button>
+    </div>)}
+  </div></nav>
 }
 
 function Notices({ doc }: { doc: BufferDoc }) {
   return <>
     {doc.missing
-      ? <section className="banner warn"><AlertTriangle />文件已移除或暂时不可访问。<Copy doc={doc} /><button onClick={() => void doc.check()}>重试</button></section>
+      ? <section role="alert" className="banner warn"><AlertTriangle />文件已移除或暂时不可访问。<Copy doc={doc} /><button onClick={() => void doc.check()}>重试</button></section>
       : doc.disk.access !== 'edit'
         ? <section className="banner"><LockKeyhole />{doc.disk.warning || '当前文档只读'}</section>
         : !doc.lease && !doc.acquiring && <section className="banner"><LockKeyhole />当前标签只读，其他标签可能正在编辑。
           {doc.dirty && <Copy doc={doc} />}<button onClick={() => ws.dialog('takeover')}>接管编辑</button></section>}
-    {doc.conflict && <section className="banner warn"><AlertTriangle />检测到外部修改，已保留双方内容。<button onClick={() => ws.dialog('conflict')}>查看差异</button></section>}
+    {doc.conflict && <section role="alert" className="banner warn"><AlertTriangle />检测到外部修改，已保留双方内容。<button onClick={() => ws.dialog('conflict')}>查看差异</button></section>}
     {!!doc.drafts.length && !doc.conflict && <section className="banner"><History />发现 {doc.drafts.length} 份未提交的草稿。<button onClick={() => ws.dialog('drafts')}>查看草稿</button></section>}
-    {(doc.error || doc.draftError) && <section className="banner warn"><AlertTriangle />{doc.error || doc.draftError}
+    {(doc.error || doc.draftError) && <section role="alert" className="banner warn"><AlertTriangle />{doc.error || doc.draftError}
       <Copy doc={doc} /><button onClick={() => { doc.error = ''; void doc.flush(); void doc.check() }}>重试检查</button></section>}
   </>
 }
@@ -67,42 +63,23 @@ function status(doc: BufferDoc) {
   return doc.savedAt ? '已写入原文件 ' + clock(doc.savedAt) : '已同步'
 }
 
-function DocumentView({ doc }: { doc: BufferDoc }) {
-  const { format, warning } = doc.disk
-  const eol = format?.eol === '\r\n' ? 'CRLF' : format?.eol === '\r' ? 'CR' : 'LF'
-  const large = doc.file.size > ws.session.ui.maxFileMiB * 1048576
+type Presentation={ full:boolean; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
+function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
+  const {warning}=doc.disk
+  const large=doc.file.size>ws.session.ui.maxFileMiB*1048576
   return <>
-    <div className="document-bar">
-      <div className="breadcrumb" title={doc.label}><FolderOpen size={15} />
-        {doc.label.split('/').map((part, i) => <span key={i}>{i > 0 && <ChevronRight size={13} />}<span className="truncate">{part}</span></span>)}
-      </div>
-      {!large && <div className="selector" aria-label="编辑模式">
-        {modes.map(([mode, title, Icon]) => <button key={mode} title={title} aria-label={title} aria-pressed={doc.mode === mode}
-          disabled={doc.composing || !!doc.uploading} onClick={() => {
-            if (doc.mode === mode) return
-            void doc.flush()
-            doc.mode = mode
-            ws.update()
-          }}><Icon size={15} /><span>{title}</span></button>)}
-      </div>}
-    </div>
     <Notices doc={doc} />
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
-        <Editor docId={doc.id} value={doc.text} mode={doc.mode} readOnly={!doc.editable}
+        <Editor docId={doc.id} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
+          reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
           resolveImage={path => image(doc.id, path)} renderPlantUML={source => diagram(doc.id, source)}
-          onComposing={active => { doc.composing = active; doc.schedule(); ws.update() }}
+          onComposing={active => doc.setComposing(active)}
           onError={error => ws.notify(error, true)} />}
     </div>
-    <footer className="status">
-      <span className={doc.conflict || doc.error || doc.draftError ? 'bad' : ''}>
-        {doc.editable ? doc.dirty ? <PenLine size={13} /> : <Check size={14} /> : <LockKeyhole size={12} />}{status(doc)}
-      </span>
-      <span>{ws.session.save.mode === 'auto' ? '自动保存' : '手动保存'}</span>
+    <footer className="status"><span>{view.reading ? '阅读模式' : ws.session.save.mode==='auto'?'自动保存':'手动保存'}</span>
       <span className="push">{doc.text.length.toLocaleString('zh-CN')} 字符</span>
-      <span className="optional" title={'修改于 ' + dateTime(timestamp(doc.file.mtimeNs))}>{sizeOf(doc.file.size)}</span>
-      <span className="optional">{format?.bom ? 'UTF-8 BOM' : 'UTF-8'}</span><span className="optional">{eol}</span>
     </footer>
   </>
 }
@@ -122,40 +99,144 @@ function Empty() {
   </div>
 }
 
-function App() {
-  useSyncExternalStore(ws.subscribe, ws.snapshot)
-  const input = useRef<HTMLInputElement>(null)
-  const [show, setShow] = useState(() => window.innerWidth >= 800)
-  useEffect(() => {
-    const shortcut = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.isComposing) return
-      const key = event.key.toLowerCase()
-      if (key === 's' || key === 'k') event.preventDefault()
-      if (ws.modal) return
-      if (key === 's') void ws.active?.save()
-      if (key === 'k') { setShow(true); requestAnimationFrame(() => input.current?.focus()) }
+const minWidth=204,maxWidth=420,initialWidth=250
+function App(){
+  useSyncExternalStore(ws.subscribe,ws.snapshot)
+  const input=useRef<HTMLInputElement>(null)
+  const [narrow,setNarrow]=useState(()=>matchMedia('(max-width:799px)').matches)
+  const [desktopOpen,setDesktopOpen]=useState(()=>readPref('sidebarOpen',true,asBool))
+  const [mobileOpen,setMobileOpen]=useState(false)
+  const [width,setWidth]=useState(()=>readPref('sidebarWidth',initialWidth,v=>typeof v==='number'&&v>=minWidth&&v<=maxWidth))
+  const drag=useRef<{x:number;width:number;last:number}|null>(null)
+  const [dragging,setDragging]=useState(false)
+  const [request,setRequest]=useState<{term:string}>()
+  const [full,setFull]=useState(()=>readPref('fullWidth',false,asBool))
+  const [toolbar,setToolbar]=useState<ToolbarMode>(()=>readPref('toolbar','compact',asToolbar))
+  const [outline,setOutline]=useState(false)
+  const [reading,setReading]=useState(false)
+  const {theme,setTheme,resolvedTheme}=useTheme()
+  const show=narrow?mobileOpen:desktopOpen
+  function showSidebar(value:boolean){
+    if(narrow)setMobileOpen(value);else {setDesktopOpen(value);writePref('sidebarOpen',value)}
+    if(!value){setRequest(undefined);requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.document-bar .expand')?.focus({preventScroll:true}))}
+  }
+  function documentOpened(){
+    setRequest(undefined)
+    if(narrow){setMobileOpen(false);requestAnimationFrame(()=>document.querySelector<HTMLElement>('.document-bar .expand')?.focus({preventScroll:true}))}
+  }
+  function search(term=''){showSidebar(true);setRequest({term})}
+  function changeWidth(v:number,persist:boolean){
+    const w=Math.max(minWidth,Math.min(maxWidth,Math.round(v)));setWidth(w)
+    if(persist)writePref('sidebarWidth',w)
+    return w
+  }
+  const finishDrag=()=>{if(drag.current){changeWidth(drag.current.last,true);drag.current=null;setDragging(false)}}
+  const searchRef=useRef(search);searchRef.current=search
+  const doc=ws.active
+  useEffect(()=>{const q=matchMedia('(max-width:799px)');const update=()=>{setNarrow(q.matches);setMobileOpen(false);setRequest(undefined)}
+    q.addEventListener('change',update);return()=>q.removeEventListener('change',update)},[])
+  useEffect(()=>{
+    const shortcut=(e:KeyboardEvent)=>{
+      if(e.isComposing||ws.modal||document.querySelector('dialog[open]'))return
+      const k=e.key.toLowerCase()
+      if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&k==='w'&&ws.active){e.preventDefault();ws.close(ws.active);return}
+      if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return
+      if(k==='s'){e.preventDefault();void ws.active?.save()}
+      if(k==='k'){e.preventDefault();searchRef.current()}
     }
-    window.addEventListener('keydown', shortcut)
-    return () => window.removeEventListener('keydown', shortcut)
-  }, [])
+    window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut)
+  },[])
+  useEffect(()=>{
+    if(!narrow||!mobileOpen)return
+    const pane=document.querySelector<HTMLElement>('aside.sidebar')
+    if(!pane)return
+    if(!pane.contains(document.activeElement))pane.querySelector<HTMLButtonElement>('.brand button')?.focus()
+    const handle=(event:KeyboardEvent)=>{
+      if(event.isComposing||ws.modal||document.querySelector('dialog[open]'))return
+      if(event.key==='Escape'&&!event.defaultPrevented){event.preventDefault();setMobileOpen(false);setRequest(undefined);requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.document-bar .expand')?.focus())}
+      if(event.key==='Tab'){
+        const items=Array.from(pane.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),[tabindex="0"]')).filter(el=>el.tabIndex>=0&&el.getClientRects().length)
+        if(items.length&&event.shiftKey&&document.activeElement===items[0]){event.preventDefault();items.at(-1)?.focus()}
+        else if(items.length&&!event.shiftKey&&document.activeElement===items.at(-1)){event.preventDefault();items[0].focus()}
+      }
+    }
+    document.addEventListener('keydown',handle);return()=>document.removeEventListener('keydown',handle)
+  },[narrow,mobileOpen])
+  const prefs=<div className="settings-preferences">
+    <div className="settings-row">
+      <div><label htmlFor="localmd-pref-theme">主题</label><p id="localmd-pref-theme-note">设置工作区与编辑器的配色。</p></div>
+      <select id="localmd-pref-theme" aria-describedby="localmd-pref-theme-note" value={theme} onChange={e=>setTheme(e.currentTarget.value as ThemePreference)}>
+        <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+      </select>
+    </div>
+    <div className="settings-row">
+      <div><label htmlFor="localmd-pref-toolbar">编辑工具栏</label><p id="localmd-pref-toolbar-note">选择编辑器顶部显示的工具。</p></div>
+      <select id="localmd-pref-toolbar" aria-describedby="localmd-pref-toolbar-note" value={toolbar} onChange={e=>{
+        const value=e.currentTarget.value
+        if(asToolbar(value)){setToolbar(value);writePref('toolbar',value)}
+      }}><option value="compact">精简</option><option value="full">完整</option><option value="hidden">隐藏</option></select>
+    </div>
+  </div>
   if (ws.loading || ws.fatal) return <div className="empty">
     <img src="/mark.svg" width={44} height={44} alt="" /><h1>LocalMD</h1>
-    {ws.fatal ? <><p>{ws.fatal}</p><button className="plain" onClick={() => location.reload()}>重新连接</button></> : <p>正在读取文档目录…</p>}
+    {ws.fatal ? <><p role="alert">{ws.fatal}</p><button className="plain" onClick={() => location.reload()}>重新连接</button></> : <p role="status">正在读取文档目录…</p>}
   </div>
-  return <div className="app">
-    {show && <><button aria-label="收起侧栏" className="shade" onClick={() => setShow(false)} />
-      <Sidebar input={input} close={() => setShow(false)} onOpen={() => { if (window.innerWidth < 800) setShow(false) }} /></>}
-    <main>
-      <Tabs show={show} expand={() => setShow(true)} />
-      {ws.active ? <DocumentView doc={ws.active} /> : <Empty />}
+  return <div className={'app workspace-shell'+(dragging?' resizing':'')} style={{'--sidebar-width':width+'px'} as CSSProperties}>
+    {show&&<>
+      {narrow&&<button aria-label="关闭导航遮罩" tabIndex={-1} className="shade" onClick={()=>showSidebar(false)}/>}
+      <Sidebar input={input} request={request} close={()=>showSidebar(false)} onOpen={documentOpened}/>
+      {!narrow&&<div className="side-splitter" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={0}
+        onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();drag.current={x:e.clientX,width,last:width};e.currentTarget.setPointerCapture(e.pointerId);setDragging(true)}}
+        onPointerMove={e=>{if(drag.current)drag.current.last=changeWidth(drag.current.width+e.clientX-drag.current.x,false)}}
+        onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag} onDoubleClick={()=>changeWidth(initialWidth,true)}
+        onKeyDown={e=>{if(['Home','End','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();changeWidth(e.key==='Home'?minWidth:e.key==='End'?maxWidth:width+(e.key==='ArrowRight'?8:-8)*(e.shiftKey?4:1),true)}}}/>}
+    </>}
+    <main inert={narrow&&mobileOpen || undefined}>
+      <header className="document-bar">
+        {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
+        <nav className="breadcrumb" aria-label="当前位置" title={doc?.label}>
+          {doc ? doc.label.split('/').map((part,i,all)=><span key={i}>{i>0&&<ChevronRight size={12}/>}
+            {i===all.length-1 ? <span className="truncate" aria-current="page">{part}</span> :
+              <button className="truncate" title={'查看 '+part+' 中的文件'} onClick={()=>search(all.slice(0,i+1).join('/')+'/')}>{part}</button>}</span>) : <span>工作区</span>}
+        </nav>
+        <div className="top-controls">
+          {doc&&<>
+            <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}
+              disabled={!doc.editable||doc.saving||!!doc.uploading||doc.composing||!doc.dirty} onClick={()=>void doc.save()}>
+              {doc.saving?<LoaderCircle size={14} className="spin"/>:!doc.editable?<LockKeyhole size={13}/>:doc.dirty?<Save size={14}/>:<Check size={14}/>}<span>{status(doc)}</span>
+            </button>
+            {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" onClick={()=>{setReading(false);requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.document-bar .selector [aria-pressed=true], .more-wrap>button')?.focus({preventScroll:true}))}}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
+              {modes.map(([mode,title,Icon])=><button key={mode} title={title} aria-label={title} aria-pressed={doc.mode===mode} disabled={doc.composing||!!doc.uploading}
+                onClick={()=>{if(doc.mode===mode)return;void doc.flush();doc.mode=mode;ws.update()}}><Icon size={15}/><span>{title}</span></button>)}
+            </div>}
+            <button className="icon" aria-label="版本历史" title="版本历史" onClick={()=>ws.dialog('history')}><History/></button>
+          </>}
+          <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>{setFull(!full);writePref('fullWidth',!full)}} toggleOutline={()=>setOutline(!outline)} toggleReading={()=>{if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}setReading(!reading)}}/>
+        </div>
+      </header>
+      {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>文件变更监听暂时中断，正在重连。外部修改可能尚未显示。</span></div>}
+      <Tabs/>
+      {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar,resolvedTheme,setOutline,search}}/>:<Empty/>}
     </main>
-    <Dialogs />
-    {ws.notice && <div className="toast" role="status">
-      {ws.notice.error ? <AlertTriangle size={16} /> : <Check size={16} />}
-      <span>{ws.notice.text}</span>
-      {ws.notice.file && <button onClick={() => { if (ws.notice?.file) void ws.open(ws.notice.file); ws.notice = undefined; ws.update() }}>打开</button>}
-      <button className="icon" title="关闭提示" onClick={() => { ws.notice = undefined; ws.update() }}><X /></button>
-    </div>}
+    <Dialogs preferences={prefs}/>
+    {ws.notice&&<Toast notice={ws.notice}/>}
+  </div>
+}
+
+function Toast({notice}:{notice:NonNullable<typeof ws.notice>}){
+  const dismiss=()=>{
+    if(ws.notice!==notice)return
+    ws.notice=undefined;ws.update()
+  }
+  return <div className={'toast workspace-toast'+(notice.error?' is-error':'')}>
+    <div className="toast-message" role={notice.error?'alert':'status'}>
+      {notice.error?<AlertTriangle size={17} aria-hidden="true"/>:notice.file?<FileText size={17} aria-hidden="true"/>:<Check size={17} aria-hidden="true"/>}
+      <span>{notice.text}</span>
+    </div>
+    <div className="toast-actions">
+      {notice.file&&<button className="toast-open" onClick={()=>{const file=notice.file;dismiss();if(file)void ws.open(file)}}>打开</button>}
+      <button className="icon" title="关闭提示" aria-label="关闭提示" onClick={dismiss}><X aria-hidden="true"/></button>
+    </div>
   </div>
 }
 

@@ -1,0 +1,53 @@
+/* Only application feedback; the browser's native UI is left alone. */
+.workspace-shell .toast.workspace-toast {
+  gap: 10px;
+  padding: 8px;
+  max-width: min(372px, calc(100vw - 24px));
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-popup);
+}
+.workspace-shell .toast.workspace-toast .toast-message {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+.workspace-shell .toast.workspace-toast .toast-message > svg {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  border-radius: 50%;
+  background: var(--positive-bg);
+  color: var(--success);
+}
+.workspace-shell .toast.workspace-toast.is-error .toast-message > svg {
+  background: var(--negative-bg);
+  color: var(--danger);
+}
+.workspace-shell .toast.workspace-toast .toast-message > span {
+  align-self: center;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+  max-height: min(30dvh, 150px);
+  overflow-y: auto;
+}
+.workspace-shell .toast.workspace-toast .toast-actions {
+  align-self: start;
+}
+.workspace-shell .toast.workspace-toast .toast-open {
+  padding-inline: 9px;
+  border: 1px solid transparent;
+  background: var(--bg-sidebar);
+}
+.workspace-shell .toast.workspace-toast .toast-open:hover {
+  border-color: var(--border-subtle);
+}
+@media (max-width: 540px) {
+  .workspace-shell .toast.workspace-toast {
+    right: 8px;
+    bottom: 39px;
+    max-width: calc(100vw - 16px);
+  }
+}
