@@ -53,3 +53,13 @@
   width:44px!important;min-width:0;min-height:30px;padding-inline:4px;
   text-align:center;font-variant-numeric:tabular-nums;
 }
+
+/* Native listbox: keyboard, screen readers and narrow windows keep OS controls. */
+#editor .vditor-panel--none > span[data-lmd-language-picker] > .lmd-code-rule{
+  display:block;grid-column:1/-1;min-width:0;width:100%;max-width:100%;box-sizing:border-box;
+  font:13px/1.35 var(--sans);color:var(--text-primary);background:var(--bg-sidebar);border:1px solid var(--border-divider);
+  border-radius:var(--control-radius);min-height:32px;padding:4px 8px;
+}
+#editor .vditor-panel--none [data-lmd-language-picker] input.vditor-input[hidden]{display:none}
+#editor .vditor-panel--none [data-lmd-language-picker] > input:not([hidden]){grid-row:auto;margin-top:3px}
+#editor .vditor-panel--none .lmd-code-rule:focus-visible{outline:2px solid var(--accent);outline-offset:1px}

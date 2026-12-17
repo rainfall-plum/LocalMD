@@ -1,4 +1,5 @@
 import Vditor from 'vditor'
+import { grammarFor } from './code-languages'
 import DOMPurify from 'dompurify'
 import { annotateContextPanel, installNativePopovers } from './native-popovers'
 import { foldTemplate, foldTool, installFolds } from './folds'
@@ -174,30 +175,34 @@ bridge.localLute = lute => {
   return lute
 }
 
-const renderedCode = new WeakMap<HTMLElement, string>()
+const renderedCode = new WeakMap<HTMLElement, { source:string; grammar:string }>()
 const previewContainers = '.vditor-preview,.vditor-ir__preview,.vditor-wysiwyg__preview'
 const skippedLanguages = new Set(['abc','echarts','flowchart','graphviz','markmap','math','mermaid','mindmap','plantuml','puml','smiles','wavedrom'])
 bridge.localHighlight = pane => {
-  if (!bridge.hljs) return
-  for (const code of pane.querySelectorAll<HTMLElement>('pre > code[class*="language-"]')) {
+  const hl=bridge.hljs;if(!hl)return
+  for (const code of pane.querySelectorAll<HTMLElement>('pre > code[class*="language-"],pre > code[data-localmd-code-view]')) {
     if (!code.closest(previewContainers)) continue
-    const source = code.textContent || ''
-    if (!source || source.length > 65536 || renderedCode.get(code) === source) continue
-    const language = [...code.classList].find(c => c.startsWith('language-'))?.slice('language-'.length).toLowerCase()
-    if (!language || !/^[a-z0-9_+-]{1,24}$/.test(language) || skippedLanguages.has(language) || !bridge.hljs.getLanguage(language)) continue
-    try {
-      const colored = bridge.hljs.highlight(source, {language, ignoreIllegals:true}).value
-      const fragment = DOMPurify.sanitize(colored, {ALLOWED_TAGS:['span'], ALLOWED_ATTR:['class'],
-        ALLOW_DATA_ATTR:false, ALLOW_ARIA_ATTR:false, RETURN_DOM_FRAGMENT:true})
-      if (!fragment || fragment.textContent !== source) continue
-      code.replaceChildren(fragment)
-      code.setAttribute('data-localmd-code-view','1')
-      code.setAttribute('data-localmd-language',language)
-      code.classList.add('hljs')
-      renderedCode.set(code, source)
-    } catch {
-      // Keep the ordinary preview if a grammar cannot process this snippet.
+    const tag=[...code.classList].find(c=>c.startsWith('language-'))?.slice(9).toLowerCase()??''
+    // Never tokenize (or reset a sibling renderer's) math, diagrams or embeds.
+    if(skippedLanguages.has(tag))continue
+    const source=code.textContent||'',grammar=grammarFor(tag),unpaint=()=>{
+      if(code.hasAttribute('data-localmd-code-view')){
+        code.replaceChildren(document.createTextNode(source));code.classList.remove('hljs')
+        code.removeAttribute('data-localmd-code-view');code.removeAttribute('data-localmd-language')
+      }
+      renderedCode.delete(code)
     }
+    if(!source || source.length>65536 || !/^[a-z0-9_+#.-]{1,32}$/.test(tag) || !hl.getLanguage(grammar) || grammar==='plaintext'){unpaint();continue}
+    const prior=renderedCode.get(code)
+    if(prior?.source===source && prior.grammar===grammar && code.dataset.localmdLanguage===tag)continue
+    try {
+      const colored=hl.highlight(source,{language:grammar,ignoreIllegals:true}).value
+      const fragment=DOMPurify.sanitize(colored,{ALLOWED_TAGS:['span'],ALLOWED_ATTR:['class'],
+        ALLOW_DATA_ATTR:false,ALLOW_ARIA_ATTR:false,RETURN_DOM_FRAGMENT:true})
+      if(!fragment || fragment.textContent!==source){unpaint();continue}
+      code.replaceChildren(fragment);code.dataset.localmdCodeView='1';code.dataset.localmdLanguage=tag;code.classList.add('hljs')
+      renderedCode.set(code,{source,grammar})
+    } catch {unpaint()}
   }
 }
 

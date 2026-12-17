@@ -1,5 +1,6 @@
 // Run after npm run build. This fixture exercises only the production sandbox.
 // The server and filesystem adapters are deliberately replaced by a MessagePort peer.
+import { verifyCodeRules } from './verify-code.mjs'
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -360,9 +361,9 @@ try {
   await editor.locator('.vditor-wysiwyg__preview code.language-javascript').click()
   const codeProperties=editor.locator('.vditor-panel--none[data-lmd-title="代码块设置"]')
   await within(codeProperties,'code block properties')
-  const language=codeProperties.getByRole('textbox',{name:'代码语言'})
+  const language=codeProperties.getByRole('combobox',{name:'代码语言'})
   assert.equal(await language.inputValue(),'javascript')
-  assert.equal(await language.getAttribute('placeholder'),'例如：javascript')
+  assert.ok(await language.locator('option[value=c]').count())
   if(shotDir)await frameElement.screenshot({path:resolve(shotDir,'editor-code-properties.png')})
   // Click and read popovers never count as Markdown edits.
   assert.equal(await page.evaluate(()=>window.messages.some(m=>m.type==='change')),false)
@@ -391,6 +392,7 @@ try {
   await resizeControls.getByRole('spinbutton',{name:'列数'}).fill('3')
   await resizeTable.locator('th').nth(2).waitFor()
   assert.equal(await resizeTable.locator('th').count(),3)
+  await verifyCodeRules(page,editor,state)
   assert.deepEqual(errors,[])
   console.log('Editor sandbox passed: hash, editing, Ctrl+S, modes, table fidelity, diagrams, images, uploads, read-only and remote blocking.')
 } finally {

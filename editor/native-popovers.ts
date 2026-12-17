@@ -1,3 +1,5 @@
+import {languagePicker} from './code-languages'
+
 // Adapt only Vditor-owned chrome, never Markdown or the rendered content.
 const describe = {
   heading: {title:'标题属性', fields:[['标题锚点','例如：overview']]},
@@ -51,6 +53,10 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement) {
       if(key)wrap.dataset.lmdShortcut=key
     }
   }
+  if(kind==='code-block'){
+    const language=panel.querySelector<HTMLInputElement>(':scope > span > input.vditor-input')
+    if(language)languagePicker(language,target)
+  }
   if(kind==='table' && !panel.querySelector(':scope > .lmd-table-dimensions')){
     const rows=panel.querySelector<HTMLElement>(':scope > span[data-lmd-field="行数"]')
     const columns=panel.querySelector<HTMLElement>(':scope > span[data-lmd-field="列数"]')
@@ -96,6 +102,18 @@ export function installNativePopovers(root:HTMLElement) {
   root.addEventListener('pointerover',positionTip,true)
   root.addEventListener('focusin',positionTip,true)
 
+  // Vditor normally jumps from a code block to the text input on Alt+Enter.
+  // The compact selector is the visible control unless manual entry is active.
+  root.addEventListener('keydown',e=>{
+    if(e.key!=='Enter'||!e.altKey||e.shiftKey||e.ctrlKey||e.metaKey||e.isComposing||e.keyCode===229)return
+    if(!(e.target instanceof Element)||!e.target.closest('.vditor-wysiwyg .vditor-reset'))return
+    const selection=getSelection()?.anchorNode
+    const anchor=selection instanceof Element?selection:selection?.parentElement
+    if(!anchor?.closest('[data-type="code-block"]'))return
+    const select=root.querySelector<HTMLSelectElement>('[data-lmd-title="代码块设置"] select.lmd-code-rule')
+    if(!select||!select.getClientRects().length)return
+    e.preventDefault();e.stopImmediatePropagation();select.focus({preventScroll:true})
+  },true)
   // Bind only the toolbar dropdown; contextual input/range handling remains
   // upstream. Escape must not consume a Chinese IME's candidate dismissal.
   window.addEventListener('keydown',e=>{
