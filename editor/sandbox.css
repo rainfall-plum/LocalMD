@@ -79,6 +79,15 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
 #editor .vditor-reset pre{max-width:100%;box-sizing:border-box}
 #editor .vditor-reset pre>code{box-sizing:border-box;max-width:100%;display:block;overflow-x:auto;white-space:pre;
  color:var(--text-primary);background:var(--bg-code);border-radius:var(--control-radius);padding:14px 17px;font-size:14px;line-height:1.65;tab-size:4}
+
+/* Vditor keeps a source pre and a rendered pre for each WYSIWYG code block.
+   It already toggles the source on entry and exit; suppress only its redundant
+   plain-code rendering, not the live preview of a diagram or custom renderer. */
+#editor .vditor-wysiwyg .vditor-wysiwyg__block[data-type=code-block] >
+.vditor-wysiwyg__pre:not([style*="display: none"],[style*="display:none"],[hidden]):not(:has(> code:is(
+  .language-abc,.language-chart,.language-echarts,.language-flowchart,.language-graphviz,.language-markmap,
+  .language-math,.language-mermaid,.language-mindmap,.language-plantuml,.language-puml,.language-smiles,
+  .language-wavedrom,.language-media))) + .vditor-wysiwyg__preview{display:none}
 #editor .vditor-reset pre>code[data-localmd-language]::before{content:attr(data-localmd-language);display:block;color:var(--text-muted);font:500 11px/1.35 var(--sans);letter-spacing:.015em;margin:0 0 9px;user-select:none}
 #editor :is(.vditor-wysiwyg__block,.vditor-ir div[data-type=code-block])::before{content:none}
 #editor .vditor-reset pre>code:is(.language-puml,.language-plantuml):has(img){background:var(--bg-primary);padding:0;white-space:normal}
@@ -128,11 +137,11 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 /* The semantic groups stay distinct against LocalMD's own panel backgrounds. */
 :root {
  --syntax-keyword:#8a3555;--syntax-string:#245c41;--syntax-type:#795017;--syntax-number:#165a93;
- --syntax-comment:#64625c;--syntax-name:#644598;--syntax-meta:#654c27;
+ --syntax-comment:#596b7e;--syntax-name:#644598;--syntax-meta:#654c27;
 }
 :root[data-theme=dark] {
  --syntax-keyword:#e6abbd;--syntax-string:#a9d5ad;--syntax-type:#e9c387;--syntax-number:#a4cbf4;
- --syntax-comment:#b2b1a7;--syntax-name:#cbb6ea;--syntax-meta:#e2c69b;
+ --syntax-comment:#a6b8cc;--syntax-name:#cbb6ea;--syntax-meta:#e2c69b;
 }
 #editor .vditor-reset pre>code.hljs{color:var(--text-primary);background:var(--bg-code)}
 #editor .hljs span{color:inherit}

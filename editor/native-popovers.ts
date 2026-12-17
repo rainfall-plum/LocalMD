@@ -110,9 +110,9 @@ export function installNativePopovers(root:HTMLElement) {
     const selection=getSelection()?.anchorNode
     const anchor=selection instanceof Element?selection:selection?.parentElement
     if(!anchor?.closest('[data-type="code-block"]'))return
-    const select=root.querySelector<HTMLSelectElement>('[data-lmd-title="代码块设置"] select.lmd-code-rule')
-    if(!select||!select.getClientRects().length)return
-    e.preventDefault();e.stopImmediatePropagation();select.focus({preventScroll:true})
+    const trigger=root.querySelector<HTMLButtonElement>('[data-lmd-title="代码块设置"] button.lmd-code-rule')
+    if(!trigger||!trigger.getClientRects().length)return
+    e.preventDefault();e.stopImmediatePropagation();trigger.focus({preventScroll:true})
   },true)
   // Bind only the toolbar dropdown; contextual input/range handling remains
   // upstream. Escape must not consume a Chinese IME's candidate dismissal.

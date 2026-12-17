@@ -1,3 +1,4 @@
+import {foldedHeadingToken} from './folds'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
@@ -51,8 +52,9 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   function title(h:HTMLElement) {
     // An IR heading may carry a separate Markdown marker. Never strip leading
     // characters from ordinary heading text (literal '#' may be significant).
-    if (getMode()!=='ir') return (h.textContent||'').trim()
-    return Array.from(h.childNodes).filter(n=>!(n instanceof Element && n.classList.contains('vditor-ir__marker'))).map(n=>n.textContent).join('').trim()
+    const token=foldedHeadingToken(h)
+    if (!token && getMode()!=='ir') return (h.textContent||'').trim()
+    return Array.from(h.childNodes).filter(n=>n!==token && !(n instanceof Element && n.classList.contains('vditor-ir__marker'))).map(n=>n.textContent).join('').trim()
   }
   function mark() {
     if(!headings.length || (outline.hidden && rail.offsetParent === null)) return

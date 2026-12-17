@@ -50,8 +50,23 @@ const offline = {
       if (file === 'highlightToolbarWYSIWYG') {
         // The image popover must edit the durable reference, never a sandbox blob URL.
         const hook = 'vditor.wysiwyg.popover.setAttribute("data-top", (targetElement.offsetTop - 21).toString());'
-        if (!original.includes(hook)) throw new Error('Vditor context-popover adapter has changed')
-        return result(original.replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement);')
+        // Upstream replaces code DOM on input (including paste and IME) before
+        // its next toolbar pass. Retarget only the still-open source at the
+        // original code block's slot; never write to a detached preview.
+        const langInput = 'language.oninput = (e: InputEvent) => {'
+        const langTarget = `const codeIndex = Array.from(vditor.wysiwyg.element.querySelectorAll(".vditor-wysiwyg__block[data-type=code-block]")).indexOf(blockRenderElement);
+                ${langInput}
+                    if (!vditor.wysiwyg.element.contains(blockRenderElement)) {
+                        const live = vditor.wysiwyg.element.querySelectorAll(".vditor-wysiwyg__block[data-type=code-block]")[codeIndex] as HTMLElement;
+                        const source = live?.firstElementChild as HTMLElement;
+                        if (!source?.classList.contains("vditor-wysiwyg__pre") || getComputedStyle(source).display === "none") return;
+                        const visible = Array.from(vditor.wysiwyg.element.querySelectorAll(".vditor-wysiwyg__block[data-type=code-block] > .vditor-wysiwyg__pre")).filter(el => getComputedStyle(el).display !== "none");
+                        if (visible.length !== 1 || visible[0] !== source) return;
+                        blockRenderElement = live;
+                    }
+                    const codeElement = blockRenderElement.firstElementChild.firstElementChild;`
+        if (!original.includes(hook) || !original.includes(langInput)) throw new Error('Vditor context-popover adapter has changed')
+        return result(original.replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement);')
           .replace('imgElement.getAttribute("src")', 'imgElement.getAttribute("data-lmd-src")')
           .replace('imgElement.setAttribute("src", inputElement.value);',
             'imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value);'))

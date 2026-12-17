@@ -54,12 +54,58 @@
   text-align:center;font-variant-numeric:tabular-nums;
 }
 
-/* Native listbox: keyboard, screen readers and narrow windows keep OS controls. */
-#editor .vditor-panel--none > span[data-lmd-language-picker] > .lmd-code-rule{
-  display:block;grid-column:1/-1;min-width:0;width:100%;max-width:100%;box-sizing:border-box;
-  font:13px/1.35 var(--sans);color:var(--text-primary);background:var(--bg-sidebar);border:1px solid var(--border-divider);
-  border-radius:var(--control-radius);min-height:32px;padding:4px 8px;
+
+/* The label and compact trigger share one baseline; the long rule catalog
+   never contributes to this panel's width. */
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span[data-lmd-language-picker]):not(:has(>.vditor-icon[data-type=deleteColumn])){
+  width:max-content;max-width:calc(100vw - 24px);left:auto!important;right:12px!important;
 }
+#editor .vditor-panel--none > span.vditor-tooltipped[data-lmd-language-picker][data-lmd-field]{
+  display:flex;position:relative;flex:0 1 auto;flex-flow:row wrap;align-items:center;justify-content:flex-end;gap:6px;
+  min-width:0;max-width:100%;
+}
+#editor .vditor-panel--none > span[data-lmd-language-picker][data-lmd-field]::before{
+  flex:none;white-space:nowrap;font:500 12px/1.35 var(--sans);
+}
+#editor .vditor-panel--none > span[data-lmd-language-picker][data-lmd-shortcut]::after{display:none}
+#editor .lmd-code-rule{
+  display:inline-flex;align-items:center;justify-content:space-between;gap:8px;
+  width:138px;max-width:calc(100vw - 96px);min-height:30px;min-width:0;
+  padding:4px 8px;box-sizing:border-box;text-align:left;cursor:pointer;border:1px solid var(--border-divider);
+  border-radius:var(--control-radius);background:var(--bg-sidebar);color:var(--text-primary);font:13px/1.35 var(--sans);
+}
+#editor .lmd-code-rule > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#editor .lmd-code-rule::after{
+  content:'';width:6px;height:6px;flex:none;border:solid var(--text-muted);border-width:0 1.5px 1.5px 0;
+  transform:rotate(45deg);margin:0 2px 3px 0;
+}
+#editor .lmd-code-rule:is(:hover,[aria-expanded=true]){background:var(--bg-hover)}
+#editor :is(.lmd-code-rule,.lmd-code-search,.lmd-code-manual):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#editor .lmd-code-language-menu{
+  position:absolute;z-index:1;right:0;bottom:calc(100% + 8px);width:min(232px,calc(100vw - 36px));
+  max-height:min(320px,var(--code-menu-room,calc(100vh - 100px)));box-sizing:border-box;
+  display:flex;flex-direction:column;min-height:0;gap:5px;padding:6px;overflow:auto;
+  overscroll-behavior:contain;background:var(--bg-primary);border:1px solid var(--border-divider);
+  border-radius:8px;box-shadow:var(--shadow-popup);font:13px/1.4 var(--sans);
+}
+#editor :is(.lmd-code-language-menu,.lmd-code-language-empty)[hidden],
 #editor .vditor-panel--none [data-lmd-language-picker] input.vditor-input[hidden]{display:none}
-#editor .vditor-panel--none [data-lmd-language-picker] > input:not([hidden]){grid-row:auto;margin-top:3px}
-#editor .vditor-panel--none .lmd-code-rule:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#editor .lmd-code-search{
+  box-sizing:border-box;width:100%;flex:none;min-height:30px;padding:4px 8px;
+  color:var(--text-primary);background:var(--bg-sidebar);border:1px solid var(--border-subtle);
+  border-radius:var(--control-radius);font:13px/1.4 var(--sans);
+}
+#editor .lmd-code-search::placeholder{color:var(--text-muted)}
+#editor .lmd-code-language-list{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#editor :is(.lmd-code-language-option,.lmd-code-manual){
+  display:flex;align-items:center;justify-content:space-between;gap:5px;box-sizing:border-box;text-align:left;
+  min-height:30px;padding:4px 8px;border-radius:var(--control-radius);cursor:pointer;color:var(--text-primary);
+}
+#editor .lmd-code-language-option.active:not([aria-selected=true]),#editor .lmd-code-manual:hover{background:var(--bg-hover)}
+#editor .lmd-code-language-option[aria-selected=true]{background:var(--bg-active);color:var(--accent)}
+#editor .lmd-code-language-option[aria-selected=true]::after{content:'✓';flex:none}
+#editor .lmd-code-language-group,#editor .lmd-code-language-empty{padding:5px 8px;color:var(--text-muted);font-size:11px}
+#editor .lmd-code-manual{
+  flex:none;width:100%;border:0;border-top:1px solid var(--border-subtle);background:transparent;font:12px/1.4 var(--sans);
+}
+#editor .vditor-panel--none > span[data-lmd-language-picker] > input:not([hidden]){flex:1 0 100%}

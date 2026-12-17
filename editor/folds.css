@@ -1,5 +1,10 @@
 /* View-only: the real token and child nodes always remain in the Markdown tree. */
 #editor li[data-lmd-fold] {list-style-type:none}
+#editor .vditor-reset li[data-lmd-fold] > :is(ul,ol)[data-lmd-fold-body]{padding-inline-start:0}
+#editor .vditor-reset li[data-lmd-fold] > :is(ul,ol)[data-lmd-fold-body] > li[data-lmd-fold]{margin-inline-start:26px}
+#editor .vditor-reset li[data-lmd-fold] > [data-lmd-fold-body]{margin-inline-start:0}
+#editor .vditor-reset li[data-lmd-fold] > :is(h1,h2,h3,h4,h5,h6):first-child{margin-block-start:.45em}
+
 #editor [data-lmd-fold-token],
 #editor li[data-lmd-fold="closed"] > [data-lmd-fold-body] {display:none!important}
 #lmd-fold-controls {position:fixed;inset:0;pointer-events:none;z-index:6}

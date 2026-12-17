@@ -67,20 +67,79 @@ export async function verifyCodeRules(page,frame,state){
     }
   }
 
-  // Verify the compact real selector, manual tags and native shortcut on a touch-sized iframe.
-  await page.locator('iframe').evaluate(el=>{el.style.width='390px'})
-  await state('wysiwyg','# 语言设置\n\n'+fence+'c\n'+cases[0][1]+'\n'+fence+'\n')
+
+  // The parser may retain two nodes; the editor must never paint two copies.
+  for(const [tag,source] of [cases[0],cases[1],cases.find(([lang])=>lang==='py'),['','int value = 42;']]){
+    const original='# 语言设置\n\n'+fence+tag+'\n'+source+'\n'+fence+'\n\n编辑之外的正文。\n'
+    await state('wysiwyg',original)
+    const block=frame.locator('.vditor-wysiwyg [data-type=code-block]').first()
+    const preview=block.locator(':scope > .vditor-wysiwyg__preview'),edit=block.locator(':scope > .vditor-wysiwyg__pre')
+    await preview.waitFor()
+    assert.equal(await edit.isVisible(),false,tag+' view source hidden')
+    await preview.click()
+    await edit.waitFor()
+    assert.equal(await preview.isVisible(),false,tag+' edit preview hidden')
+    await page.keyboard.press('Escape')
+    await preview.waitFor()
+    assert.equal(await edit.isVisible(),false,tag+' source closed by Escape')
+    await preview.click()
+    await frame.getByText('编辑之外的正文。',{exact:true}).click()
+    await preview.waitFor()
+    assert.equal(await edit.isVisible(),false,tag+' source closed on leaving block')
+    assert.equal(await page.evaluate(()=>window.messages.some(m=>m.type==='change')),false)
+  }
+
+  const puml='# 图表\n\n'+fence+'plantuml\n@startuml\nAlice -> Bob\n@enduml\n'+fence+'\n'
+  await state('wysiwyg',puml)
+  const diagram=frame.locator('.vditor-wysiwyg .vditor-wysiwyg__preview img').first()
+  await diagram.waitFor()
+  const diagramPreview=diagram.locator('xpath=ancestor::*[contains(@class,"vditor-wysiwyg__preview")][1]')
+  await diagramPreview.click({position:{x:8,y:8}})
+  await frame.locator('.vditor-wysiwyg__pre').first().waitFor()
+  assert.ok(await diagram.isVisible(),'PlantUML remains a live preview during source editing')
+
+  // Check real geometry and input on a narrow iframe, not the native OS menu.
+  const frameEl=page.locator('iframe')
+  await frameEl.evaluate(el=>{el.style.width='390px';el.style.height='460px'})
+  await state('wysiwyg','# 语言设置\n\n'+fence+'c\n'+cases[0][1]+'\n'+fence+'\n\n其他正文。\n')
   const code=frame.locator('.vditor-wysiwyg__preview code').first()
   await code.click()
-  const rule=frame.getByRole('combobox',{name:'代码语言'}),panel=frame.locator('[data-lmd-title="代码块设置"]')
+  const rule=frame.getByRole('button',{name:'代码语言',exact:true}),panel=frame.locator('[data-lmd-title="代码块设置"]')
   await rule.waitFor()
-  const bounds=await panel.evaluate(el=>{const q=el.querySelector('select'),r=q.getBoundingClientRect(),p=el.getBoundingClientRect();return [r.width,r.height,r.left,p.left,p.right,innerWidth]})
-  assert.ok(bounds[0]>=120 && bounds[1]>=24 && bounds[2]>=0 && bounds[3]>=-1 && bounds[4]<=bounds[5]+1,'390px dropdown bound: '+bounds)
+  const bounds=await panel.evaluate(el=>{
+    const q=el.querySelector('.lmd-code-rule'),w=q.parentElement,r=q.getBoundingClientRect(),p=el.getBoundingClientRect(),l=w.getBoundingClientRect()
+    return {button:r.width,height:r.height,left:p.left,right:p.right,width:innerWidth,aligned:Math.abs(r.top+r.height/2-l.top-l.height/2)<1}
+  })
+  assert.ok(bounds.button<=156 && bounds.height>=24 && bounds.left>=-1 && bounds.right<=bounds.width+1 && bounds.aligned,JSON.stringify(bounds))
   await page.keyboard.press('Alt+Enter')
   assert.ok(await rule.evaluate(e=>document.activeElement===e),'Alt+Enter from code focuses the picker')
   await rule.press('Alt+Enter')
   assert.ok(await frame.locator('.vditor-wysiwyg .vditor-reset').first().evaluate(e=>document.activeElement===e),'Alt+Enter returns to code')
-  await rule.selectOption('@custom')
+  await rule.press('ArrowDown')
+  const search=frame.getByRole('combobox',{name:'搜索代码语言'}),list=frame.getByRole('listbox',{name:'语言列表'})
+  await search.waitFor()
+  assert.ok(await search.evaluate(e=>document.activeElement===e))
+  assert.ok(await list.getByRole('option').count()>180)
+  const dimensions=await list.evaluate(el=>{
+    const b=el.parentElement.getBoundingClientRect()
+    return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,width:innerWidth,height:innerHeight,list:el.clientHeight,scroll:el.scrollHeight}
+  })
+  assert.ok(dimensions.top>=-1 && dimensions.left>=-1 && dimensions.right<=dimensions.width+1 && dimensions.bottom<=dimensions.height+1 &&
+    dimensions.list<=280 && dimensions.scroll>dimensions.list,'scrollable compact catalog, '+JSON.stringify(dimensions))
+  await search.fill('C++')
+  await list.getByRole('option',{name:'C++',exact:true}).waitFor()
+  await search.press('Enter')
+  assert.equal((await rule.textContent()).trim(),'C++')
+  assert.equal(await search.isVisible(),false)
+  await rule.click()
+  await search.fill('not-a-supported-rule')
+  assert.ok(await frame.getByText('没有匹配的语言').isVisible())
+  await search.press('Escape')
+  assert.ok(await rule.evaluate(e=>document.activeElement===e),'Escape returns focus')
+  await rule.click();await frame.getByText('其他正文。',{exact:true}).click({position:{x:4,y:8}})
+  assert.equal(await search.isVisible(),false,'outside click clears the search menu')
+  await code.click();await rule.click()
+  await frame.getByRole('button',{name:'手动输入标签…'}).click()
   const manual=frame.getByRole('textbox',{name:'手动输入代码语言'})
   await manual.fill('brand-test')
   await page.keyboard.press('Escape')
@@ -89,9 +148,10 @@ export async function verifyCodeRules(page,frame,state){
   assert.equal(await frame.locator('.vditor-preview code span[class^="hljs-"]').count(),0)
   await state('wysiwyg',undefined)
   await frame.locator('.vditor-wysiwyg__preview code').first().click()
-  assert.equal(await rule.inputValue(),'brand-test')
-  await rule.selectOption('')
+  assert.equal((await rule.textContent()).trim(),'brand-test')
+  await rule.click()
+  await list.getByRole('option',{name:'纯文本',exact:true}).click()
   await state('sv',undefined)
   assert.match(await frame.locator('textarea.vditor-sv').inputValue(),/\x60{3}\nint main/)
-  console.log('28 tags + 3 fallbacks × three modes, two palettes and 390px picker/keyboard passed.')
+  console.log('28 tags and 3 fallbacks; no duplicate in 4 WYSIWYG cases; PlantUML, 390px bounded catalog, mouse/keyboard/unknown-tag passed.')
 }

@@ -2,7 +2,7 @@ import Vditor from 'vditor'
 import { grammarFor } from './code-languages'
 import DOMPurify from 'dompurify'
 import { annotateContextPanel, installNativePopovers } from './native-popovers'
-import { foldTemplate, foldTool, installFolds } from './folds'
+import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds'
 import { createPresentation } from './presentation'
 import type { Mode } from './Editor'
 
@@ -50,6 +50,7 @@ let compositionEpoch = 0
 let loading = false
 let epoch = 0
 let serial = 0
+let foldLayout:ReturnType<typeof foldSpacing>=[]
 let tableLayout: { original: string; aligned: string }[] = []
 let latestState: State | undefined
 const pending = new Map<number, {resolve:(value: Reply) => void; reject:(error:Error) => void}>()
@@ -289,7 +290,7 @@ bridge.localDiagram = pane => {
 
 // Lute pads table cells and expands the separator row. Keep the original layout
 // for untouched tables, without suppressing edits to cell text or column alignment.
-const table = /^\|[^\n]*\|[ \t]*\n\|[ \t:\-|]+\|[ \t]*(?:\n\|[^\n]*\|[ \t]*)*/gm
+const table = /^( *)\|[^\n]*\|[ \t]*\n\1\|[ \t:\-|]+\|[ \t]*(?:\n\1\|[^\n]*\|[ \t]*)*/gm
 function rememberTables(original: string, serialized: string) {
   const a = original.match(table) ?? []
   const b = serialized.match(table) ?? []
@@ -299,16 +300,23 @@ function rememberTables(original: string, serialized: string) {
     original: compact(original) === compact(b[index]) ? original : b[index], aligned: b[index],
   })) : []
 }
-function text() {
-  if (!editor) return source
-  if (mode === 'sv') return editor.vditor.sv!.element.value
-  let tableIndex = 0
-  const raw = editor.getValue().replace(table, block => {
+function restoreFormatting(serialized:string) {
+  let tableIndex=0
+  const raw=serialized.replace(table,block=>{
     const record = tableLayout[tableIndex++]
     return record?.aligned === block ? record.original : block
   })
   // Lute always appends a terminal LF. Preserve the file's actual terminal newline count.
   return raw.replace(/\n+$/, '') + (source.match(/\n+$/)?.[0] ?? '')
+}
+function preserveFold(serialized:string){
+  const normalized=restoreFormatting(serialized)
+  const preserved=restoreFoldSpacing(normalized,foldLayout)
+  return editor&&preserved!==normalized&&editor.vditor.lute.Md2HTML(preserved)===editor.vditor.lute.Md2HTML(normalized)?preserved:normalized
+}
+function text(){
+  if(!editor)return source
+  return mode==='sv'?editor.vditor.sv!.element.value:preserveFold(editor.getValue())
 }
 function flush() {
   if (loading || readOnly || blocked || composing || !editor) return
@@ -395,7 +403,10 @@ function mount(state: State) {
   editor = new Vditor('editor', {
     mode, value: source, lang: 'zh_CN', i18n: window.VditorI18n, height: '100%', width: '100%', cache:{enable:false},
     cdn:'/offline', undoDelay: 90, placeholder:'开始编辑…',
-    toolbar: ['undo','redo','|','headings','bold','italic','strike','|','list','ordered-list','check',{...foldTool,click:()=>{if(editor && !blocked && !readOnly && !reading && !composing)folds.insert(()=>editor?.insertMD(foldTemplate))}},'quote',
+    toolbar: ['undo','redo','|','headings','bold','italic','strike','|','list','ordered-list','check',{...foldTool,click:()=>{if(editor && !blocked && !readOnly && !reading && !composing)folds.insert(editor,text,markup=>{
+      const v=editor!.vditor.lute
+      return preserveFold(mode==='ir'?v.VditorIRDOM2Md(markup):v.VditorDOM2Md(markup))
+    },flush)}},'quote',
       '|','inline-code','code','link','upload','table','line'],
     toolbarConfig: {pin:true}, resize:{enable:false}, upload:{handler: files => upload(Array.from(files)), accept:'image/png,image/jpeg,image/gif,image/webp'},
     preview:{maxWidth:850, mode:'both', delay:130, actions:[], hljs:{enable:true},
@@ -404,6 +415,8 @@ function mount(state: State) {
       if (!editor || localEpoch !== epoch) return
       try {
         rememberTables(source, mode === 'sv' ? source : editor.getValue())
+        const serialized=mode==='sv'?source:restoreFormatting(editor.getValue())
+        foldLayout=foldSpacing(source,serialized)
         compareConversion(source, text())
         permissions()
         const current = editor.vditor[mode]!.element

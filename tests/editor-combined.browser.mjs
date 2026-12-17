@@ -1,0 +1,107 @@
+import {chromium} from 'playwright'
+import {createServer} from '../dist/server/server.js'
+import {loadConfig} from '../dist/server/config.js'
+import assert from 'node:assert/strict'
+import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises'
+import path from 'node:path'
+import {tmpdir} from 'node:os'
+import net from 'node:net'
+
+const project=process.cwd(),stage=process.env.LOCALMD_STAGED_ROOT
+const out=process.env.LOCALMD_COMBINED_SCREENSHOTS
+const source=await readFile(path.join(project,'tests','fixtures','editor-long-note.md'),'utf8')
+assert.ok(source.length>3000 && source.split('\n').length>300)
+const temp=await mkdtemp(path.join(tmpdir(),'LocalMD-combined-'))
+const notes=path.join(temp,'notes'),file=path.join(notes,'复合回归.md')
+let service,browser
+try{
+  await mkdir(notes);await writeFile(file,source)
+  const cfg=loadConfig('localmd.example.yaml')
+  cfg.roots=[{id:'notes',path:notes,access:'edit'}]
+  cfg.storage.stateDir=path.join(temp,'state');cfg.storage.imageDir=path.join(temp,'images')
+  cfg.save.mode='manual'
+  cfg.server.port=await new Promise((ok,fail)=>{const s=net.createServer();s.once('error',fail);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>ok(p))})})
+  if(stage)process.chdir(stage)
+  service=await createServer(cfg)
+  await service.app.listen({host:'127.0.0.1',port:cfg.server.port})
+  browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true})
+  if(out)await mkdir(out,{recursive:true})
+  for(const [width,height,theme] of [[1440,900,'light'],[1024,768,'dark'],[390,844,'light']]){
+    // Each independent case starts with the same untouched fixture and isolated browser.
+    await writeFile(file,source)
+    const ctx=await browser.newContext({viewport:{width,height},colorScheme:theme})
+    const errors=[],outside=[]
+    await ctx.route(u=>/^https?:/.test(u.href)&&u.origin!==service.origin,r=>{outside.push(r.request().url());return r.abort()})
+    const page=await ctx.newPage();page.setDefaultTimeout(11000);page.on('pageerror',e=>errors.push(e.message))
+    await page.goto(service.ticket())
+    const f=page.frameLocator('iframe.lmd-editor')
+    const btn=t=>f.getByRole('button',{name:t,exact:true})
+    const row=f.locator('.vditor-wysiwyg [data-lmd-fold]').first()
+    const heading=f.locator('.vditor-wysiwyg h2').filter({hasText:'保留层级的转换标题'})
+    await heading.waitFor()
+    assert.equal(await f.locator('#guard').isVisible(),false,'mixed fixture must remain editable: '+(await f.locator('#guard pre').allTextContents()).join(' | '))
+    const preview=row.locator('.vditor-wysiwyg__preview').filter({hasText:'联合回归注释'}).first()
+    const input=row.locator('.vditor-wysiwyg__pre').filter({hasText:'联合回归注释'}).first()
+    await preview.locator('.hljs-comment').waitFor()
+    await preview.click()
+    await input.waitFor()
+    assert.equal(await preview.isVisible(),false,'only editable source is shown while editing')
+    await page.keyboard.press('Escape')
+    await preview.waitFor()
+    assert.equal(await input.isVisible(),false,'only highlighted code is shown when inactive')
+    await row.scrollIntoViewIfNeeded()
+    await btn('折叠：交互总览').click()
+    assert.equal(await preview.isVisible(),false,'fold closes an embedded code block')
+    await btn('展开：交互总览').press('Enter')
+    await preview.waitFor()
+    const delta=await row.evaluate(el=>{
+      const token=el.querySelector('[data-lmd-fold-token]')
+      const visibleText=Array.from(token.parentNode.childNodes).find(n=>n.nodeType===3&&n.textContent.includes('交互总览'))
+      const offset=visibleText.textContent.indexOf('交')
+      const range=document.createRange();range.setStart(visibleText,offset);range.setEnd(visibleText,offset+1)
+      const p=Array.from(el.children).find(e=>e.tagName==='P'&&e.textContent.includes('折叠中的普通段落'))
+      return p.getBoundingClientRect().left-range.getBoundingClientRect().left
+    })
+    assert.ok(Math.abs(delta)<=5,'direct content starts at the fold title text: '+delta)
+    await heading.click()
+    await page.keyboard.press('End')
+    if(!await f.locator('[data-type=lmd-fold]').isVisible())await btn('更多格式').click()
+    await f.locator('[data-type=lmd-fold]').click()
+    const folded=f.locator('.vditor-wysiwyg li[data-lmd-fold] h2').filter({hasText:'保留层级的转换标题'})
+    await folded.waitFor()
+    await folded.click();await page.keyboard.press('End');await page.keyboard.type(' QA')
+    await page.keyboard.press('Control+s')
+    for(let i=0;i<75&&!(await readFile(file,'utf8')).includes('保留层级的转换标题 QA');i++)await page.waitForTimeout(100)
+    const saved=await readFile(file,'utf8')
+    assert.equal(saved.includes('保留层级的转换标题 QA'),true)
+    assert.equal(saved.match(/保留层级的转换标题/g)?.length,1)
+    for(const marker of ['转换后这段相邻正文必须保留。','联合回归注释','内层子项必须独立。','文末完整保留。'])assert.ok(saved.includes(marker),marker)
+    assert.equal(saved.split('## 附录 01')[1],source.split('## 附录 01')[1],'unedited long tail stays byte-identical')
+    await page.reload()
+    await folded.waitFor()
+    if(out)await page.screenshot({path:path.join(out,'combined-'+width+'-'+theme+'.png')})
+    await page.getByRole('button',{name:'更多',exact:true}).click()
+    await page.getByRole('menuitemcheckbox',{name:'文档大纲',exact:true}).click()
+    const outline=f.locator('#lmd-outline')
+    await outline.getByRole('button',{name:'保留层级的转换标题 QA',exact:true}).waitFor()
+    assert.equal((await outline.textContent()).includes('lmd:toggle'),false)
+    await outline.getByRole('button',{name:'关闭文档大纲',exact:true}).click()
+    for(const mode of ['即时渲染','分屏预览']){
+      await page.getByRole('button',{name:mode,exact:true}).click()
+      await f.locator('[data-lmd-fold]').first().waitFor()
+      assert.equal(await f.locator('#guard').isVisible(),false)
+    }
+    assert.equal(await f.locator('textarea.vditor-sv').inputValue(),saved)
+    await page.getByRole('button',{name:'更多',exact:true}).click()
+    await page.getByRole('menuitemcheckbox',{name:'阅读模式',exact:true}).click()
+    await f.locator('html[data-reading=yes] .vditor-preview pre > code.language-c .hljs-comment').waitFor()
+    assert.deepEqual(errors,[]);assert.deepEqual(outside,[])
+    await ctx.close()
+    console.log('PASS '+width+'x'+height+' '+theme+': single code editor, folds, indentation, heading conversion, exact long tail, save/reload, IR/SV/reader, offline.')
+  }
+}finally{
+  await browser?.close();await service?.close();process.chdir(project)
+  assert.equal(path.dirname(path.resolve(temp)),path.resolve(tmpdir()))
+  assert.ok(path.basename(temp).startsWith('LocalMD-combined-'))
+  await rm(temp,{recursive:true,force:true,maxRetries:3})
+}
