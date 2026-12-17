@@ -202,18 +202,18 @@ html[data-theme=dark] #editor :is(.hljs-title,.hljs-name,.hljs-variable){color:#
 
 /* Property forms and multi-control table panels must be within the iframe
    even when their original selected block is at a scrolled viewport edge. */
-#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input){
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions){
   position:fixed;top:auto!important;bottom:12px!important;left:auto!important;right:12px!important;
   z-index:12;max-width:calc(100vw - 24px);padding:9px;gap:5px;max-height:calc(100vh - 66px);
 }
-#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input)::before{
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions)::before{
   display:block;flex-basis:100%;padding:1px 3px 5px;border-bottom:1px solid var(--border-subtle);
   color:var(--text-primary);font:600 12px/1.35 var(--sans);content:'块属性';
 }
 #editor .vditor-wysiwyg > .vditor-panel--none:has(>span[aria-label="图片地址"])::before{content:'图片属性'}
 #editor .vditor-wysiwyg > .vditor-panel--none:has(>span[aria-label="提示文本"])::before{content:'链接属性'}
 #editor .vditor-wysiwyg > .vditor-panel--none:has(>.vditor-icon[data-type=deleteColumn])::before{content:'表格设置'}
-#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input):not(:has(>.vditor-icon[data-type=deleteColumn])){
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions):not(:has(>.vditor-icon[data-type=deleteColumn])){
   width:min(380px,calc(100vw - 24px));
 }
 #editor .vditor-panel--none > span.vditor-tooltipped:has(>.vditor-input){
@@ -260,7 +260,7 @@ html[data-theme=dark] #editor :is(.hljs-title,.hljs-name,.hljs-variable){color:#
 
 @media(max-width:520px){
   #editor .vditor-hint button{min-height:36px}
-  #editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input){
+  #editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions){
     left:8px!important;right:8px!important;bottom:8px!important;
     width:auto;max-width:calc(100vw - 16px);max-height:calc(100vh - 92px);
   }

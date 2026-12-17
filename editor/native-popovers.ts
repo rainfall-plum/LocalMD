@@ -51,6 +51,20 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement) {
       if(key)wrap.dataset.lmdShortcut=key
     }
   }
+  if(kind==='table' && !panel.querySelector(':scope > .lmd-table-dimensions')){
+    const rows=panel.querySelector<HTMLElement>(':scope > span[data-lmd-field="行数"]')
+    const columns=panel.querySelector<HTMLElement>(':scope > span[data-lmd-field="列数"]')
+    if(rows && columns){
+      // Vditor inserts a literal " x " between the fields. Keep the existing
+      // inputs (and their resize/Tab handlers) while removing only that spacer.
+      const spacer=rows.nextSibling
+      if(spacer?.nodeType===Node.TEXT_NODE && spacer.textContent?.trim()==='x')spacer.remove()
+      const group=document.createElement('div')
+      group.className='lmd-table-dimensions'
+      rows.before(group)
+      group.append(rows,columns)
+    }
+  }
   panel.querySelectorAll<HTMLElement>(':scope > button.vditor-icon').forEach(nameButton)
 }
 

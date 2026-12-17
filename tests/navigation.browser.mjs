@@ -44,6 +44,7 @@ try{
  await page.goto(service.ticket())
  const current=page.locator('.breadcrumb [aria-current=page]')
  await current.filter({hasText:'导览.md'}).waitFor()
+ assert.equal(await page.title(),'导览','browser tab shows the document name without app name or extension')
  // A host-page selection must never tint the entire iframe. Inner text must remain selectable.
  const editor=page.locator('iframe.lmd-editor')
  const heading=editor.contentFrame().locator('h1').filter({hasText:'导览'})
@@ -85,6 +86,7 @@ try{
  await search.press('ArrowDown');const result=await page.getByRole('option',{selected:true}).innerText()
  const target=result.split('\n')[0].trim()
  await search.press('Enter');await current.filter({hasText:target}).waitFor()
+ assert.equal(await page.title(),target.replace(/\.(?:md|markdown)$/i,''),'browser tab follows the selected file without extension')
  await page.getByRole('navigation',{name:'打开的文档'}).waitFor()
  await page.getByRole('button',{name:'保存原文件：已同步',exact:true}).waitFor()
  await page.locator('.tab.current').click({button:'middle'})

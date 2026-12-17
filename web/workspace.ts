@@ -144,7 +144,11 @@ class Workspace {
     if (this.active !== doc) void this.active?.flush()
     this.modal = undefined
     this.active = doc
-    document.title = doc ? nameOf(doc.file) + ' · LocalMD' : 'LocalMD'
+    if (doc) {
+      const filename = nameOf(doc.file)
+      const suffix = filename.lastIndexOf('.')
+      document.title = suffix > 0 ? filename.slice(0, suffix) : filename
+    } else document.title = 'LocalMD'
     this.update()
   }
   async open(file: Entry, silent = false) {

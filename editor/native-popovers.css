@@ -12,7 +12,6 @@
 #editor .vditor-panel--none > span[data-lmd-field][data-lmd-shortcut] > input{grid-column:1/-1;grid-row:2}
 #editor .vditor-panel--none[data-lmd-title="图片属性"] > span:nth-of-type(1),
 #editor .vditor-panel--none[data-lmd-title="链接属性"] > span:nth-of-type(2){min-width:42%}
-#editor .vditor-panel--none[data-lmd-title="表格设置"] > span[data-lmd-field]::before{text-align:center}
 
 #editor .vditor-toolbar__item .vditor-hint > button[data-tag][data-lmd-native-name]{
   display:flex;gap:6px;align-items:center;justify-content:space-between;
@@ -36,3 +35,21 @@
   max-height:min(240px,calc(100vh - 56px));overflow:auto;overscroll-behavior:contain;
 }
 #editor .vditor-hint:not(.vditor-panel--arrow) button{line-height:1.45}
+
+/* Hold both dimensions together when the panel wraps on narrow screens. */
+#editor .lmd-table-dimensions {
+  display:flex;align-items:center;gap:12px;min-width:0;max-width:100%;margin-inline-start:3px;
+}
+#editor .lmd-table-dimensions > span[data-lmd-field] {
+  display:grid;grid-template-columns:auto 44px;align-items:center;gap:6px;min-width:0;
+}
+#editor .lmd-table-dimensions > span[data-lmd-field]::before {
+  content:attr(data-lmd-field);position:static;display:block;opacity:1;animation:none;
+  width:auto;height:auto;margin:0;border:0;transform:none;color:var(--text-muted);
+  font:500 12px/1.25 var(--sans);white-space:nowrap;
+}
+#editor .lmd-table-dimensions > span[data-lmd-field]::after {display:none}
+#editor .lmd-table-dimensions input.vditor-input {
+  width:44px!important;min-width:0;min-height:30px;padding-inline:4px;
+  text-align:center;font-variant-numeric:tabular-nums;
+}
