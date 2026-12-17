@@ -1,0 +1,165 @@
+import Fastify from 'fastify'
+import cookie from '@fastify/cookie'
+import serve from '@fastify/static'
+import type {ServerResponse} from 'node:http'
+import {readFileSync} from 'node:fs'
+import path from 'node:path'
+import {z} from 'zod'
+import {Storage} from './storage.js'
+import {Leases,fail,secret} from './leases.js'
+import {Diagrams,archiveImage,inspectImage} from './media.js'
+import type {Config} from './config.js'
+
+const key=z.string().min(1).max(256)
+const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:key,editSeq:z.number().int().nonnegative(),branch:key})
+const readBody=z.object({text:z.string(),baseText:z.string(),baseRev:key,editSeq:z.number().int().nonnegative()})
+const common="default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
+const mainPolicy=common+"script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; worker-src 'self'"
+export async function createServer(cfg:Config){
+  const addr='127.0.0.1:'+cfg.server.port, origin='http://'+addr, cookieName='localmd_'+cfg.server.port
+  const app=Fastify({bodyLimit:Math.max(6*cfg.ui.maxFileMiB*2+1,cfg.storage.maxImageMiB)*1048576,logger:false})
+  const web=path.resolve('dist/web')
+  const script=readFileSync(path.join(web,'editor.sha256'),'utf8').trim()
+  if(!/^sha256-[A-Za-z0-9+/=]+$/.test(script))throw Error('编辑器哈希不完整，请重新构建')
+  const framePolicy=common+"script-src '"+script+"'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src 'none'; frame-ancestors 'self'"
+  const sessions=new Map<string,string>(), tickets=new Map<string,number>()
+  const streams=new Set<ServerResponse>(),events:string[]=[]
+  const instanceId=secret()
+  let seq=0
+  function broadcast(type:string,data:object={}){
+    const msg='id: '+(++seq)+'\ndata: '+JSON.stringify({...data,type,instanceId,seq})+'\n\n'
+    events.push(msg)
+    if(events.length>1000)events.shift()
+    for(const stream of streams)if(!stream.write(msg))stream.end()
+  }
+  const heartbeat=setInterval(()=>{for(const s of streams)s.write(': ping\n\n')},15000).unref()
+  const files=new Storage(cfg,broadcast), locks=new Leases(cfg.lease.ttlSeconds*1000,broadcast),uml=new Diagrams(cfg)
+  await app.register(cookie)
+  app.addContentTypeParser('application/octet-stream',{parseAs:'buffer',bodyLimit:cfg.storage.maxImageMiB*1048576},(_req,body,done)=>done(null,body))
+  app.setErrorHandler((error:any,req,res)=>{
+    const status=error instanceof z.ZodError?400:error.statusCode??500
+    if(status>=500)console.error('LocalMD',req.id,error.code??error.name,error.message)
+    res.code(status).send({code:error.code??'BAD_REQUEST',message:status===500?'本机服务异常，请查看控制台':error instanceof z.ZodError?'参数格式错误':error.message,requestId:req.id})
+  })
+  app.addHook('onRequest',async(req,res)=>{
+    res.header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer')
+      .header('Permissions-Policy','camera=(), microphone=(), geolocation=()')
+      .header('Content-Security-Policy',req.routeOptions.url==='/editor.html'||req.url.split('?')[0]==='/editor.html'?framePolicy:mainPolicy)
+      .header('Cache-Control','no-store')
+    if(req.headers.host!==addr || (req.headers.origin && req.headers.origin!==origin))fail(403,'ORIGIN','仅允许本机同源访问')
+    const route=req.routeOptions.url??''
+    if(!route.startsWith('/api/'))return
+    const writing=!['GET','HEAD'].includes(req.method)
+    if(writing && req.headers.origin!==origin)fail(403,'ORIGIN','缺少有效来源')
+    if(route==='/api/health'||route==='/api/session')return
+    const csrf=sessions.get(req.cookies[cookieName]??'')
+    if(!csrf)fail(401,'AUTH','请通过启动脚本打开')
+    if(writing && req.headers['x-csrf-token']!==csrf)fail(403,'CSRF','令牌无效')
+  })
+  await app.register(serve,{root:web,cacheControl:false,index:'index.html'})
+  app.get('/api/health',async()=>({ready:true}))
+  app.post('/api/session',async(req,res)=>{
+    const {ticket}=z.object({ticket:z.string().max(128).default('')}).parse(req.body)
+    let sid=req.cookies[cookieName]??''
+    if(ticket){
+      const expires=tickets.get(ticket)
+      tickets.delete(ticket)
+      if(!expires || expires<Date.now())fail(401,'EXPIRED','启动链接已失效，请重新运行启动脚本')
+      if(!sessions.has(sid)){sid=secret();sessions.set(sid,secret())}
+      res.setCookie(cookieName,sid,{httpOnly:true,sameSite:'strict',path:'/'})
+    }
+    if(!sessions.has(sid))fail(401,'AUTH','请通过启动脚本打开')
+    return {csrf:sessions.get(sid),ui:cfg.ui,save:cfg.save,lease:cfg.lease}
+  })
+  app.get('/api/events',async(req,res)=>{
+    const stream=res.raw
+    res.hijack()
+    stream.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+    stream.write(': ready\n\n')
+    const from=Number(req.headers['last-event-id']??(req.query as any).since)
+    if(Number.isSafeInteger(from)&&from>=seq-events.length&&from<=seq){
+      for(const msg of events.slice(events.length-(seq-from)))stream.write(msg)
+    }else stream.write('id: '+seq+'\ndata: '+JSON.stringify({type:'root.status',seq,instanceId})+'\n\n')
+    streams.add(stream);stream.on('close',()=>streams.delete(stream))
+  })
+  app.get('/api/catalog',async()=>({...await files.catalog(),instanceId,eventSeq:seq}))
+  app.get<{Params:{id:string}}>('/api/operations/:id',async req=>files.operation(req.params.id))
+  app.post('/api/plantuml',{bodyLimit:cfg.plantuml.maxInputKiB*6144+4096},async(req,res)=>{
+    const {docId,source}=z.object({docId:key,source:z.string()}).parse(req.body)
+    await files.pathFor(docId)
+    return res.type('image/png').send(await uml.render(source))
+  })
+  const doc='/api/docs/:id'
+  type Doc={Params:{id:string,branch:string,version:string}}
+  app.get<Doc>(doc,async req=>{
+    const id=req.params.id
+    return {...await files.read(id),drafts:await files.drafts(id)}
+  })
+  app.post<Doc>(doc+'/lease',async req=>{
+    const data=z.object({action:z.enum(['renew','acquire','release','takeover']),tabId:key,token:key.optional()}).parse(req.body)
+    const id=req.params.id
+    return locks.run(id,async()=>{
+      if(data.action!=='release')await files.pathFor(id,true)
+      return locks.update(id,req.cookies[cookieName]!,data)
+    })
+  })
+  for(const restore of [true,false]){
+    app.route<Doc>({method:restore?'POST':'PUT',url:doc+(restore?'/restore':'/content'),handler:async(req,res)=>{
+      const id=req.params.id
+      const opts=commit.parse(req.body)
+      const valid=()=>{locks.check(id,req.cookies[cookieName]!,opts.token,opts.epoch)}
+      return locks.run(id,async()=>{
+        valid()
+        const result=restore?await files.restore(id,z.object({version:key}).parse(req.body).version,opts,valid):
+          await files.save(id,{...opts,text:z.object({text:z.string()}).parse(req.body).text},valid)
+        if(result&&'pending' in result&&result.pending)res.code(202)
+        return result
+      })
+    }})
+  }
+  app.get<Doc>(doc+'/history',async req=>{await files.pathFor(req.params.id);return files.history(req.params.id)})
+  app.get<Doc>(doc+'/history/:version',async req=>{await files.pathFor(req.params.id);return files.version(req.params.id,req.params.version)})
+  app.put<Doc>(doc+'/drafts/:branch',async req=>{
+    const {id,branch}=req.params
+    const data=readBody.parse(req.body)
+    if(Math.max(Buffer.byteLength(data.text),Buffer.byteLength(data.baseText))>cfg.ui.maxFileMiB*1048576)fail(413,'TOO_LARGE','草稿超过大小限制')
+    await files.putDraft(id,key.parse(branch),data)
+    return {saved:true}
+  })
+  app.delete<Doc>(doc+'/drafts/:branch',async req=>{
+    await files.deleteDraft(req.params.id,req.params.branch);return {deleted:true}
+  })
+  app.post<Doc>(doc+'/images',async req=>{
+    const id=req.params.id
+    if(!Buffer.isBuffer(req.body))fail(400,'IMAGE','需要图片文件')
+    const body=req.body
+    return locks.run(id,async()=>{
+      locks.check(id,req.cookies[cookieName]!,req.headers['x-lease-token'])
+      return archiveImage(cfg,await files.pathFor(id,true),body)
+    })
+  })
+  app.get<Doc>(doc+'/images',async(req,res)=>{
+    const {path:src}=z.object({path:z.string().max(32768)}).parse(req.query)
+    const data=await files.readImage(req.params.id,src)
+    const ext=await inspectImage(data)
+    try{
+      const asset=await archiveImage(cfg,await files.pathFor(req.params.id),data)
+      res.header('X-LocalMD-Asset',encodeURIComponent(asset.path))
+    }catch{res.header('X-LocalMD-Archive','unavailable')}
+    return res.type('image/'+(ext==='jpg'?'jpeg':ext)).send(data)
+  })
+  await files.start()
+  return {
+    app,origin,
+    ticket(){
+      for(const [k,v] of tickets)if(v<Date.now())tickets.delete(k)
+      const t=secret();tickets.set(t,Date.now()+30000);return origin+'/#'+t
+    },
+    async close(){
+      clearInterval(heartbeat)
+      for(const s of streams)s.end()
+      await app.close()
+      await files.close()
+    }
+  }
+}

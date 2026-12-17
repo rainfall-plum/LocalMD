@@ -1,0 +1,226 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink } from 'node:fs/promises';
+import path from 'node:path';
+import type { Config } from '../config.js';
+import { decode, durableCreate, fail, hash } from './files.js';
+
+export interface Draft {
+  branch: string;
+  text: string;
+  baseText: string;
+  baseRev: string;
+  editSeq: number;
+  updatedAt: number;
+}
+
+export interface Submission {
+  requestId: string;
+  baseRev: string;
+  editSeq: number;
+  branch: string;
+}
+
+export interface Result { baseRev: string; mtimeNs: string; unchanged?: boolean }
+
+export interface Pending extends Submission {
+  doc: string;
+  fingerprint: string;
+  token: string;
+  previous: string;
+  candidate: string;
+  size: number;
+  time: number;
+}
+
+export class Journal {
+  private db: DatabaseSync;
+  private objects: string;
+  private limits: Config['history'];
+  readonly blocked = new Set<string>();
+  readonly writable: boolean;
+
+  constructor(config: Config, writable: boolean) {
+    this.objects = path.join(config.storage.stateDir, 'objects');
+    this.limits = config.history;
+    this.writable = writable;
+    const db = this.db = new DatabaseSync(writable ? path.join(config.storage.stateDir, 'state.sqlite') : ':memory:');
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA busy_timeout = 3000;
+      CREATE TABLE IF NOT EXISTS drafts (
+        doc TEXT, branch TEXT, text TEXT, baseText TEXT, baseRev TEXT,
+        editSeq INTEGER, updatedAt INTEGER, PRIMARY KEY(doc,branch)
+      );
+      CREATE TABLE IF NOT EXISTS saved_sequences (
+        doc TEXT, branch TEXT, editSeq INTEGER, updatedAt INTEGER, PRIMARY KEY(doc,branch)
+      );
+      CREATE TABLE IF NOT EXISTS versions (
+        version TEXT PRIMARY KEY, doc TEXT, object TEXT, time INTEGER, size INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS versions_document ON versions(doc, time DESC);
+      CREATE TABLE IF NOT EXISTS operations (
+        requestId TEXT PRIMARY KEY, doc TEXT, fingerprint TEXT, pending TEXT, result TEXT, time INTEGER
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS one_writer ON operations(doc) WHERE pending IS NOT NULL;
+    `);
+    db.prepare('DELETE FROM operations WHERE pending IS NULL AND time < ?').run(Date.now() - 30 * 86400000);
+    db.prepare('DELETE FROM saved_sequences WHERE updatedAt < ?').run(Date.now() - 30 * 86400000);
+    for (const item of this.pending()) this.blocked.add(item.doc);
+  }
+
+  close() { this.db.close(); }
+
+  drafts(doc: string): Draft[] {
+    return this.db.prepare('SELECT branch,text,baseText,baseRev,editSeq,updatedAt FROM drafts WHERE doc=? ORDER BY updatedAt DESC')
+      .all(doc) as unknown as Draft[];
+  }
+
+  putDraft(doc: string, branch: string, draft: Pick<Draft, 'text' | 'baseText' | 'baseRev' | 'editSeq'>) {
+    if (!this.writable) fail(507, 'READ_ONLY', '状态库无法写入，草稿未持久化');
+    const updatedAt = Date.now();
+    const saved = this.db.prepare('SELECT editSeq FROM saved_sequences WHERE doc=? AND branch=?').get(doc, branch);
+    if (saved && Number(saved.editSeq) >= draft.editSeq) return { updatedAt };
+    this.db.prepare(`
+      INSERT INTO drafts(doc,branch,text,baseText,baseRev,editSeq,updatedAt) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(doc,branch) DO UPDATE SET text=excluded.text, baseText=excluded.baseText,
+      baseRev=excluded.baseRev, editSeq=excluded.editSeq, updatedAt=excluded.updatedAt
+      WHERE excluded.editSeq > drafts.editSeq
+    `).run(doc, branch, draft.text, draft.baseText, draft.baseRev, draft.editSeq, updatedAt);
+    return { updatedAt };
+  }
+
+  deleteDraft(doc: string, branch: string) {
+    this.db.prepare('DELETE FROM drafts WHERE doc=? AND branch=?').run(doc, branch);
+  }
+
+  history(doc: string) {
+    return this.db.prepare('SELECT version,time,size FROM versions WHERE doc=? ORDER BY time DESC,rowid DESC')
+      .all(doc) as unknown as Array<{ version: string; time: number; size: number }>;
+  }
+
+  private filename(key: string) {
+    if (!/^[0-9a-f]{64}$/.test(key)) fail(500, 'BAD_OBJECT', '版本对象标识错误');
+    return path.join(this.objects, key.slice(0, 2), key);
+  }
+
+  async object(key: string) {
+    const bytes = await readFile(this.filename(key));
+    if (hash(bytes) !== key) fail(500, 'BAD_OBJECT', '版本副本校验失败，已停止操作');
+    return bytes;
+  }
+
+  async version(doc: string, version: string) {
+    const row = this.db.prepare('SELECT object FROM versions WHERE doc=? AND version=?').get(doc, version);
+    if (!row) fail(404, 'NO_VERSION', '未找到该版本');
+    const bytes = await this.object(String(row.object));
+    return { text: decode(bytes).text, bytes };
+  }
+
+  async snapshot(bytes: Buffer) {
+    const key = hash(bytes);
+    const file = this.filename(key);
+    try {
+      await this.object(key);
+      return key;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    await mkdir(path.dirname(file), { recursive: true });
+    const tmp = file + '.' + randomUUID() + '.part';
+    await durableCreate(tmp, bytes);
+    await rename(tmp, file);
+    await this.object(key);
+    return key;
+  }
+
+  operation(requestId: string, fingerprint?: string) {
+    const row = this.db.prepare('SELECT fingerprint,result,doc FROM operations WHERE requestId=?').get(requestId);
+    if (!row) return;
+    if (fingerprint && row.fingerprint !== fingerprint) fail(409, 'IDEMPOTENCY', '请求标识已用于其他内容');
+    const result = row.result ? JSON.parse(String(row.result)) as Result & { conflict?: boolean } : undefined;
+    if (result?.conflict) fail(409, 'CONFLICT', '替换时检测到外部修改，已保留版本，请查看历史');
+    return { doc: String(row.doc), result };
+  }
+
+  pending(): Pending[] {
+    return this.db.prepare('SELECT pending FROM operations WHERE pending IS NOT NULL').all()
+      .map(row => JSON.parse(String(row.pending)) as Pending);
+  }
+
+  prepare(p: Pending) {
+    this.db.prepare('INSERT INTO operations(requestId,doc,fingerprint,pending,time) VALUES(?,?,?,?,?)')
+      .run(p.requestId, p.doc, p.fingerprint, JSON.stringify(p), p.time);
+    this.blocked.add(p.doc);
+  }
+
+  cancel(p: Pending) {
+    this.db.prepare('DELETE FROM operations WHERE requestId=? AND pending IS NOT NULL').run(p.requestId);
+    this.blocked.delete(p.doc);
+  }
+
+  record(doc: string, key: string, size: number, time = Date.now()) {
+    this.db.prepare('INSERT INTO versions(version,doc,object,time,size) VALUES(?,?,?,?,?)')
+      .run(randomUUID(), doc, key, time, size);
+  }
+
+  finish(doc: string, opts: Submission, fingerprint: string, result: Result, pending?: Pending, preserveDraft = false) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (pending) {
+        this.record(doc, pending.previous, pending.size, pending.time);
+        this.db.prepare('UPDATE operations SET pending=NULL,result=? WHERE requestId=?')
+          .run(JSON.stringify(preserveDraft ? { ...result, conflict: true } : result), opts.requestId);
+      } else {
+        this.db.prepare('INSERT INTO operations(requestId,doc,fingerprint,result,time) VALUES(?,?,?,?,?)')
+          .run(opts.requestId, doc, fingerprint, JSON.stringify(result), Date.now());
+      }
+      if (!preserveDraft) {
+        this.db.prepare('DELETE FROM drafts WHERE doc=? AND branch=? AND editSeq<=?')
+          .run(doc, opts.branch, opts.editSeq);
+        this.db.prepare(`
+          INSERT INTO saved_sequences VALUES(?,?,?,?)
+          ON CONFLICT(doc,branch) DO UPDATE SET editSeq=max(editSeq,excluded.editSeq), updatedAt=excluded.updatedAt
+        `).run(doc, opts.branch, opts.editSeq, Date.now());
+      }
+      this.db.exec('COMMIT');
+      this.blocked.delete(doc);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  // Called under the same single-writer queue as prepare and finish. Keep the
+  // newest snapshot per document and every object pinned by a pending commit.
+  async prune() {
+    const { maxVersions, maxDays, maxTotalMiB } = this.limits;
+    const oldest = Date.now() - maxDays * 86400000;
+    const rows = this.db.prepare(`
+      SELECT version,object,time,size,ROW_NUMBER() OVER(PARTITION BY doc ORDER BY time DESC,rowid DESC) AS position
+      FROM versions ORDER BY time ASC,rowid ASC
+    `).all();
+    const references = new Map<string, number>();
+    let total = 0;
+    for (const row of rows) {
+      const key = String(row.object);
+      if (!references.has(key)) total += Number(row.size);
+      references.set(key, (references.get(key) ?? 0) + 1);
+    }
+    const pinned = new Set(this.pending().flatMap(p => [p.previous, p.candidate]));
+    const drop = this.db.prepare('DELETE FROM versions WHERE version=?');
+    for (const row of rows) {
+      const key = String(row.object);
+      if (row.position === 1 || pinned.has(key)) continue;
+      if (Number(row.position) <= maxVersions && Number(row.time) >= oldest && total <= maxTotalMiB * 1048576) continue;
+      drop.run(row.version!);
+      const count = references.get(key)! - 1;
+      references.set(key, count);
+      if (count === 0) {
+        total -= Number(row.size);
+        await unlink(this.filename(key)).catch(() => {});
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+vendor/
+localmd.yaml
+.localmd/
+*.log
+test-results/
+playwright-report/

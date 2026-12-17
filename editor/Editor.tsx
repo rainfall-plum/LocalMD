@@ -1,0 +1,111 @@
+import { useEffect, useRef, useState } from 'react'
+import './frame.css'
+
+export type Mode = 'wysiwyg' | 'ir' | 'sv'
+export interface EditorProps {
+  docId: string
+  value: string
+  mode: Mode
+  readOnly: boolean
+  onChange: (value: string) => void
+  onSave: () => void
+  onUpload: (file: File) => Promise<string>
+  resolveImage: (src: string) => Promise<Blob>
+  renderPlantUML: (source: string) => Promise<Blob>
+  onError: (message: string) => void
+  onComposing?: (active: boolean) => void
+}
+
+// A fresh browsing context prevents a slow response or undo stack from crossing documents.
+export default function Editor(props: EditorProps) {
+  return <IsolatedEditor key={props.docId} {...props} />
+}
+
+function IsolatedEditor(props: EditorProps) {
+  const latest = useRef(props)
+  latest.current = props
+  const port = useRef<MessagePort | null>(null)
+  const last = useRef(props.value)
+  const [failed, setFailed] = useState(false)
+  const [ready, setReady] = useState(false)
+
+  useEffect(() => {
+    if (ready || failed) return
+    const timer = setTimeout(() => {
+      latest.current.onError('编辑区响应超时，已切换到源码保护模式')
+      setFailed(true)
+    }, 20000)
+    return () => clearTimeout(timer)
+  }, [ready, failed])
+
+  useEffect(() => {
+    return () => {
+      port.current?.close()
+      port.current = null
+    }
+  }, [failed])
+
+  useEffect(() => {
+    const value = props.value === last.current ? undefined : props.value
+    last.current = props.value
+    port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, value })
+  }, [props.mode, props.readOnly, props.value])
+
+  function connect(target: Window | null) {
+    if (!target) return
+    port.current?.close()
+    port.current = null
+    const channel = new MessageChannel()
+    const challenge = crypto.randomUUID()
+    const client = channel.port1
+    client.onmessage = async ({data}) => {
+      const current = latest.current
+      if (data?.type === 'hello' && data.challenge === challenge) {
+        port.current = client
+        last.current = current.value
+        client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly})
+        return
+      }
+      if (port.current !== client) return
+      switch (data?.type) {
+        case 'ready': setReady(true); return
+        case 'failed': current.onError('富文本编辑器初始化失败，已进入源码保护模式'); setFailed(true); return
+        case 'error': if (typeof data.message === 'string') current.onError(data.message.slice(0, 240)); return
+        case 'change':
+          if (!current.readOnly && typeof data.value === 'string') {
+            last.current = data.value
+            current.onChange(data.value)
+          }
+          return
+        case 'composing': current.onComposing?.(!!data.active); return
+        case 'save': if (!current.readOnly) current.onSave(); return
+        case 'resource': {
+          const {id, kind, input} = data
+          if (!Number.isSafeInteger(id)) return
+          try {
+            let result: Blob | string
+            if (kind === 'upload' && !current.readOnly && input instanceof File) result = await current.onUpload(input)
+            else if (kind === 'image' && typeof input === 'string' && input.length <= 4096) result = await current.resolveImage(input)
+            else if (kind === 'diagram' && typeof input === 'string') result = await current.renderPlantUML(input)
+            else throw new Error('资源请求不符合权限或格式要求')
+            if (port.current === client) client.postMessage({type: 'reply', id, result})
+          } catch (e) {
+            if (port.current === client) client.postMessage({type: 'reply', id, error: e instanceof Error ? e.message : '读取资源失败'})
+          }
+        }
+      }
+    }
+    // Opaque sandbox origins cannot be addressed by URL. The channel is transferred only
+    // to this iframe's exact WindowProxy and the child must echo a fresh challenge.
+    target.postMessage({type: 'connect', challenge}, '*', [channel.port2])
+  }
+  if (failed) return <textarea aria-label="源码保护模式" className="lmd-source" readOnly={props.readOnly}
+    value={props.value} onChange={e => props.onChange(e.currentTarget.value)}
+    onKeyDown={e => {if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault()
+      if (!props.readOnly) props.onSave()
+    }}} />
+  return <iframe className="lmd-editor" title="Markdown 编辑器" sandbox="allow-scripts"
+    aria-busy={!ready} referrerPolicy="no-referrer" src="/editor.html"
+    onLoad={e => connect(e.currentTarget.contentWindow)} />
+}

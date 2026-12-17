@@ -1,0 +1,350 @@
+import { randomUUID } from 'node:crypto';
+import { access, constants, lstat, mkdir, unlink } from 'node:fs/promises';
+import path from 'node:path';
+import type { Config } from './config.js';
+import { Catalog, type Emit, type Item } from './storage/catalog.js';
+import { checkPath, decode, durableCreate, encode, fail, fileError, hash, inside, replaceExisting, stableRead, validName } from './storage/files.js';
+import { Journal, type Draft, type Pending, type Result, type Submission } from './storage/journal.js';
+
+type Options = Submission & { text: string };
+type Outcome = Result | { pending: true; requestId: string; unchanged?: never };
+type Check = () => void;
+const noop = () => {};
+const mimeExtensions = ['png', 'jpeg', 'jpg', 'gif', 'webp'];
+const exists = async (file: string) => lstat(file).then(() => true, e => {
+  if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  return false;
+});
+
+function auxiliary(item: Item, token: string) {
+  if (!/^[a-f0-9-]{36}$/.test(token)) fail(500, 'BAD_JOURNAL', '恢复记录异常');
+  const name = path.join(path.dirname(item.filename), '.localmd-' + token);
+  return { tmp: name + '.tmp', bak: name + '.bak' };
+}
+
+export class Storage {
+  private index: Catalog;
+  private journal!: Journal;
+  private maxBytes: number;
+  private periodic?: NodeJS.Timeout;
+  private recoveryTimer?: NodeJS.Timeout;
+  private activeCommit?: string;
+  private openDocs = new Map<string, string>();
+  private draftable = new Set<string>();
+  private checking = new Set<string>();
+  private queue: Promise<void> = Promise.resolve();
+  private closing = false;
+
+  constructor(private config: Config, private emit: Emit = noop) {
+    this.index = new Catalog(config, emit, id => { void this.checkOpen(id); });
+    this.maxBytes = config.ui.maxFileMiB * 1048576;
+  }
+
+  async start() {
+    try {
+      await mkdir(this.config.storage.stateDir, { recursive: true });
+      this.journal = new Journal(this.config, true);
+    } catch {
+      this.journal = new Journal(this.config, false);
+      console.warn('状态库不可写，LocalMD 将以只读模式运行');
+    }
+    await this.index.start();
+    for (const p of this.journal.pending()) await this.recover(p);
+    this.recoveryTimer = setInterval(() => {
+      if (!this.journal.blocked.size || this.closing) return;
+      this.queue = this.queue.then(async () => {
+        for (const p of this.journal.pending()) await this.recover(p);
+      }).catch(() => console.warn('未决保存暂时无法检查，已保留恢复记录'));
+    }, this.config.scan.reconcileSeconds * 1000);
+    this.periodic = setInterval(() => {
+      for (const id of this.openDocs.keys()) void this.checkOpen(id);
+    }, this.config.scan.openCheckSeconds * 1000);
+  }
+
+  async close() {
+    this.closing = true;
+    clearInterval(this.periodic);
+    clearInterval(this.recoveryTimer);
+    await this.queue;
+    await this.index.close();
+    this.journal?.close();
+  }
+
+  catalog() {
+    const data = this.index.list();
+    for (const doc of data.docs) {
+      if (!this.journal.writable || this.isPending(doc.docId)) doc.access = 'read';
+    }
+    return data;
+  }
+
+  private async current(item: Item) {
+    return stableRead(item.root.path, item.filename, this.maxBytes, item.rootIdentity);
+  }
+
+  private isPending(id: string) {
+    return this.activeCommit !== id && this.journal.blocked.has(id);
+  }
+
+  private remember(id: string, revision: string) {
+    this.openDocs.delete(id);
+    this.openDocs.set(id, revision);
+    if (this.openDocs.size > 32) this.openDocs.delete(this.openDocs.keys().next().value!);
+  }
+
+  private async checkOpen(id: string) {
+    if (this.closing || !this.openDocs.has(id) || this.checking.has(id)) return;
+    this.checking.add(id);
+    try {
+      const item = this.index.get(id);
+      if (item.meta.size > this.maxBytes || this.journal.blocked.has(id)) return;
+      const previous = this.openDocs.get(id);
+      const disk = await this.current(item);
+      if (previous === this.openDocs.get(id) && disk.baseRev !== previous && !this.closing) {
+        this.openDocs.set(id, disk.baseRev);
+        this.emit('doc.changed', { docId: id, revision: disk.baseRev });
+      }
+    } catch {
+      // Removal and unavailable roots are reported by the catalog.
+    } finally { this.checking.delete(id); }
+  }
+
+  private assertWritable(item: Item) {
+    if (!this.journal.writable) fail(507, 'STATE_READONLY', '状态库不可写，禁止修改原件');
+    if (this.journal.blocked.has(item.meta.docId)) fail(423, 'PENDING', '存在未决保存，请检查恢复文件');
+    if (item.meta.access !== 'edit') fail(403, 'READ_ONLY', '该文件只读');
+  }
+
+  async pathFor(id: string, write = false) {
+    const item = this.index.get(id);
+    try {
+      const s = await checkPath(item.root.path, item.filename, item.rootIdentity);
+      if (write) {
+        this.assertWritable(item);
+        if (!(s.mode & 0o222n)) fail(403, 'READ_ONLY', '文件只读');
+        await access(item.filename, constants.W_OK);
+      }
+      return item.filename;
+    } catch (error) { fileError(error); }
+  }
+
+  async read(id: string) {
+    const item = this.index.get(id);
+    try {
+      const disk = await this.current(item);
+      const info = decode(disk.bytes, disk.large);
+      if (this.isPending(id)) info.warning = '存在未决保存，已保留原件、临时备份与恢复记录';
+      if (!this.journal.writable) info.warning = '状态库不可写，已进入只读模式';
+      const access: 'read' | 'edit' = info.warning || !(disk.stat.mode & 0o222n) ? 'read' : item.meta.access;
+      this.remember(id, disk.baseRev);
+      if (access === 'edit') this.draftable.add(id);
+      return { ...info, access, baseRev: disk.baseRev };
+    } catch (error) { fileError(error); }
+  }
+
+  async readImage(id: string, source: string) {
+    const item = this.index.get(id);
+    await this.pathFor(id);
+    const library = this.config.storage.imageDir;
+    const max = this.config.storage.maxImageMiB * 1048576;
+    let filename: string;
+    const asset = /^localmd-asset:([0-9a-f]{64})$/.exec(source)?.[1];
+    try {
+      if (asset) {
+        const base = path.join(library, asset.slice(0, 2), asset);
+        let found: string | undefined;
+        for (const extension of mimeExtensions) {
+          if (await exists(base + '.' + extension)) { found = base + '.' + extension; break; }
+        }
+        if (!found) fail(404, 'NO_IMAGE', '未找到图片');
+        filename = found;
+      } else {
+        let decoded: string;
+        try { decoded = decodeURIComponent(source.split(/[?#]/)[0]); }
+        catch { fail(400, 'BAD_IMAGE', '无效图片路径'); }
+        if (path.isAbsolute(decoded) || decoded.split(/[\\/]/).some(p => p !== '.' && p !== '..' && !validName(p))) {
+          fail(403, 'IMAGE_PATH', '不能访问此图片路径');
+        }
+        filename = path.resolve(path.dirname(item.filename), decoded);
+      }
+      if (!mimeExtensions.includes(path.extname(filename).slice(1).toLowerCase())) fail(403, 'IMAGE_TYPE', '图片格式不支持');
+      const managed = inside(library, filename);
+      const key = path.parse(filename).name;
+      if (managed && (!/^[0-9a-f]{64}$/.test(key) || path.dirname(filename) !== path.join(library, key.slice(0, 2)))) {
+        fail(403, 'IMAGE_PATH', '仅可访问已登记的图片');
+      }
+      if (!managed && path.relative(item.root.path, filename).split(path.sep).some(p =>
+        this.config.scan.excludeDirs.some(excluded => excluded.toLowerCase() === p.toLowerCase()))) {
+        fail(403, 'EXCLUDED', '图片目录被排除');
+      }
+      const image = await stableRead(managed ? library : item.root.path, filename, max, managed ? undefined : item.rootIdentity);
+      if (image.large) fail(413, 'IMAGE_SIZE', '图片超过大小限制');
+      if (managed && hash(image.bytes) !== key) fail(422, 'IMAGE_HASH', '图片缓存校验失败');
+      return image.bytes;
+    } catch (error) { fileError(error); }
+  }
+
+  history(id: string) {
+    this.index.get(id);
+    return this.journal.history(id);
+  }
+
+  async version(id: string, version: string) {
+    await this.pathFor(id);
+    try {
+      const { text } = await this.journal.version(id, version);
+      return { text };
+    } catch (error) { fileError(error); }
+  }
+
+  drafts(id: string) {
+    this.index.get(id);
+    return this.journal.drafts(id);
+  }
+
+  putDraft(id: string, branch: string, data: Pick<Draft, 'baseText' | 'baseRev' | 'editSeq' | 'text'>) {
+    // A tab may need to flush after a move, deletion or drive disconnect.
+    // This permission only persists a recovery branch in the private store.
+    // It grants no file access and is forgotten on restart.
+    if (!this.draftable.has(id) && this.index.get(id).root.access !== 'edit') fail(403, 'READ_ONLY', '目录只读');
+    if (Buffer.byteLength(data.text) > this.maxBytes || Buffer.byteLength(data.baseText) > this.maxBytes)
+      fail(413, 'DRAFT_SIZE', '草稿超过大小限制');
+    return this.journal.putDraft(id, branch, data);
+  }
+
+  deleteDraft(id: string, branch: string) {
+    this.index.get(id);
+    this.journal.deleteDraft(id, branch);
+    return { deleted: true };
+  }
+
+  operation(requestId: string) {
+    const op = this.journal.operation(requestId);
+    if (!op) fail(404, 'UNKNOWN_OPERATION', '未找到保存记录');
+    this.index.get(op.doc);
+    return op.result ?? { pending: true };
+  }
+
+  save(id: string, opts: Options, check: Check = noop) {
+    return this.enqueue(id, opts, check, { text: opts.text });
+  }
+
+  restore(id: string, version: string, opts: Submission, check: Check = noop) {
+    return this.enqueue(id, opts, check, { version });
+  }
+
+  private enqueue(id: string, opts: Submission, check: Check, content: { text: string } | { version: string }): Promise<Outcome> {
+    if (this.closing) fail(503, 'CLOSING', '服务正在退出');
+    const task = this.queue.then(async (): Promise<Outcome> => {
+      try {
+        const item = this.index.get(id);
+        check();
+        const fingerprint = hash(JSON.stringify([id, opts.baseRev, opts.branch, opts.editSeq, content]));
+        const existing = this.journal.operation(opts.requestId, fingerprint);
+        if (existing) {
+          if (existing.result) return existing.result;
+          return { pending: true, requestId: opts.requestId };
+        }
+        this.assertWritable(item);
+        const disk = await this.current(item);
+        if (disk.baseRev !== opts.baseRev) fail(409, 'CONFLICT', '磁盘内容已更改，请对比后选择');
+        const info = decode(disk.bytes, disk.large);
+        if (info.warning) fail(422, 'UNSAFE_WRITE', info.warning);
+        if (!(disk.stat.mode & 0o222n)) fail(403, 'READ_ONLY', '文件只读');
+        const bytes = 'version' in content
+          ? (await this.journal.version(id, content.version)).bytes
+          : encode(content.text, info.format);
+        if (bytes.length > this.maxBytes) fail(413, 'TOO_LARGE', '文档超过大小限制');
+        if (bytes.equals(disk.bytes)) {
+          const result = { baseRev: disk.baseRev, mtimeNs: String(disk.stat.mtimeNs), unchanged: true };
+          check();
+          this.journal.finish(id, opts, fingerprint, result);
+          return result;
+        }
+        const previous = await this.journal.snapshot(disk.bytes);
+        const p: Pending = {
+          doc: id, fingerprint, previous, token: randomUUID(), time: Date.now(), size: disk.bytes.length,
+          candidate: hash(bytes), editSeq: opts.editSeq, requestId: opts.requestId,
+          baseRev: opts.baseRev, branch: opts.branch,
+        };
+        const { tmp, bak } = auxiliary(item, p.token);
+        this.journal.prepare(p);
+        this.activeCommit = id;
+        let replacing = false;
+        try {
+          await durableCreate(tmp, bytes);
+          const latest = await this.current(item);
+          if (latest.baseRev !== opts.baseRev) fail(409, 'CONFLICT', '保存前磁盘内容已更改');
+          check();
+          replacing = true;
+          await replaceExisting(item.filename, tmp, bak, previous);
+        } catch (error) {
+          // A failed ReplaceFileW can have moved files. Only discard a known
+          // uncommitted transaction if the original still exists and no
+          // displaced file was created.
+          if (!replacing || await exists(item.filename) && !await exists(bak)) {
+            this.journal.cancel(p);
+            await unlink(tmp).catch(noop);
+            throw error;
+          }
+          fail(423, 'PENDING', '替换结果未确认，已保留恢复记录');
+        }
+        const result = await this.complete(item, p);
+        await this.journal.prune().catch(() => console.warn('历史清理未完成，保留已有版本'));
+        return result;
+      } catch (error) {
+        if (this.activeCommit === id && this.journal.blocked.has(id)) {
+          return { pending: true, requestId: opts.requestId };
+        }
+        fileError(error);
+      } finally {
+        this.activeCommit = undefined;
+      }
+    });
+    this.queue = task.then(noop, noop);
+    return task;
+  }
+
+  private async complete(item: Item, p: Pending) {
+    const { bak } = auxiliary(item, p.token);
+    const actual = await stableRead(item.root.path, bak, this.maxBytes, item.rootIdentity);
+    if (actual.large) fail(423, 'PENDING', '实际备份超出限制，已保留现场');
+    const actualHash = await this.journal.snapshot(actual.bytes);
+    const disk = await this.current(item);
+    if (disk.large) fail(423, 'PENDING', '外部版本超出限制，已保留现场');
+    const race = actualHash !== p.previous || hash(disk.bytes) !== p.candidate;
+    if (actualHash !== p.previous) this.journal.record(p.doc, actualHash, actual.bytes.length);
+    const result = { baseRev: disk.baseRev, mtimeNs: String(disk.stat.mtimeNs) };
+    this.journal.finish(p.doc, p, p.fingerprint, result, p, race);
+    await unlink(bak).catch(noop);
+    this.remember(p.doc, disk.baseRev);
+    await this.index.touched(item);
+    this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
+    this.emit('save.resolved', { docId: p.doc, revision: disk.baseRev, requestId: p.requestId });
+    if (race) fail(409, 'CONFLICT', '替换时检测到外部修改，已保留版本，请查看历史');
+    return result;
+  }
+
+  private async recover(p: Pending) {
+    try {
+      const item = this.index.get(p.doc);
+      const { tmp, bak } = auxiliary(item, p.token);
+      const disk = await this.current(item);
+      await this.journal.object(p.previous);
+      if (await exists(bak)) {
+        if (!disk.large && hash(disk.bytes) === p.candidate) await this.complete(item, p);
+      } else if (disk.baseRev === p.baseRev) {
+        if (await exists(tmp)) {
+          const temp = await stableRead(item.root.path, tmp, this.maxBytes, item.rootIdentity);
+          if (temp.large || hash(temp.bytes) !== p.candidate) return;
+          await unlink(tmp);
+        }
+        this.journal.cancel(p);
+        this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
+      }
+    } catch {
+      // Retain evidence and keep the document read-only until the situation
+      // can be reconciled on a subsequent launch. Never recreate a missing file.
+    }
+  }
+}
