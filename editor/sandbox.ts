@@ -1,6 +1,7 @@
 import Vditor from 'vditor'
 import DOMPurify from 'dompurify'
 import { annotateContextPanel, installNativePopovers } from './native-popovers'
+import { foldTemplate, foldTool, installFolds } from './folds'
 import { createPresentation } from './presentation'
 import type { Mode } from './Editor'
 
@@ -40,6 +41,7 @@ function syncReader(){
 }
 let mode: Mode = 'wysiwyg'
 const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data))
+const folds=installFolds(root,()=>mode)
 let blocked = false
 let readOnly = true
 let composing = false
@@ -106,9 +108,13 @@ function resource(kind: 'image' | 'diagram', input: string) {
 // Keep original image references in an inert attribute while the sandbox displays blob URLs.
 function restore(markup: string) {
   if (!markup.includes('data-lmd-src') && !markup.includes('data-localmd-code-view') &&
-      !markup.includes('data-localmd-math-source')) return markup
+      !markup.includes('data-localmd-math-source') && !markup.includes('data-lmd-fold')) return markup
   const t = document.createElement('template')
   t.innerHTML = markup
+  for(const el of t.content.querySelectorAll('[data-lmd-fold],[data-lmd-fold-token],[data-lmd-fold-body]')){
+    if(el.hasAttribute('data-lmd-fold-body') && el.id.startsWith('lmd-disclosure-'))el.removeAttribute('id')
+    for(const a of ['data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body'])el.removeAttribute(a)
+  }
   for (const img of t.content.querySelectorAll('img[data-lmd-src]')) {
     img.setAttribute('src', img.getAttribute('data-lmd-src')!)
     img.removeAttribute('data-lmd-src')
@@ -145,7 +151,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: ['style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source'],
+    FORBID_ATTR: ['style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')
@@ -374,6 +380,7 @@ function mount(state: State) {
   const ratio = existing ? existing.scrollTop / Math.max(existing.scrollHeight - existing.clientHeight, 1) : 0
   loading = true
   const localEpoch = ++epoch
+  if(state.value!==undefined && state.value!==source)folds.reset()
   source = state.value ?? source
   mode = state.mode
   document.documentElement.dataset.mode=mode
@@ -383,7 +390,7 @@ function mount(state: State) {
   editor = new Vditor('editor', {
     mode, value: source, lang: 'zh_CN', i18n: window.VditorI18n, height: '100%', width: '100%', cache:{enable:false},
     cdn:'/offline', undoDelay: 90, placeholder:'开始编辑…',
-    toolbar: ['undo','redo','|','headings','bold','italic','strike','|','list','ordered-list','check','quote',
+    toolbar: ['undo','redo','|','headings','bold','italic','strike','|','list','ordered-list','check',{...foldTool,click:()=>{if(editor && !blocked && !readOnly && !reading && !composing)folds.insert(()=>editor?.insertMD(foldTemplate))}},'quote',
       '|','inline-code','code','link','upload','table','line'],
     toolbarConfig: {pin:true}, resize:{enable:false}, upload:{handler: files => upload(Array.from(files)), accept:'image/png,image/jpeg,image/gif,image/webp'},
     preview:{maxWidth:850, mode:'both', delay:130, actions:[], hljs:{enable:true},

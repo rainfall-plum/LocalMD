@@ -1,0 +1,12 @@
+/* View-only: the real token and child nodes always remain in the Markdown tree. */
+#editor li[data-lmd-fold] {list-style-type:none}
+#editor [data-lmd-fold-token],
+#editor li[data-lmd-fold="closed"] > [data-lmd-fold-body] {display:none!important}
+#lmd-fold-controls {position:fixed;inset:0;pointer-events:none;z-index:6}
+#lmd-fold-controls .lmd-disclosure {position:absolute;pointer-events:auto;width:24px;height:24px;box-sizing:border-box;display:grid;place-items:center;padding:0;border:0;border-radius:4px;background:transparent;color:var(--text-muted);cursor:pointer}
+#lmd-fold-controls .lmd-disclosure[hidden]{display:none}
+#lmd-fold-controls .lmd-disclosure::after {content:"";border:solid transparent;border-width:5px 0 5px 7px;border-left-color:currentColor}
+#lmd-fold-controls .lmd-disclosure[aria-expanded=true]::after {transform:rotate(90deg)}
+#lmd-fold-controls .lmd-disclosure:is(:hover,:focus-visible){background:var(--bg-hover);color:var(--text-primary)}
+#lmd-fold-controls .lmd-disclosure:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=lmd-fold]){display:none}

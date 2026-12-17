@@ -111,7 +111,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
       signature=next;displayed=-1
       const frag=document.createDocumentFragment(); const focused=list.contains(document.activeElement)?Array.prototype.indexOf.call(list.children,document.activeElement):-1
       descriptors.forEach(([level,text],index)=>{
-        const b=button(text||'无标题',()=>{headings[index]?.scrollIntoView({block:'start',behavior:'instant'}); mark()})
+        const b=button(text||'无标题',()=>{headings[index]?.dispatchEvent(new Event('lmd-reveal',{bubbles:true}));headings[index]?.scrollIntoView({block:'start',behavior:'instant'}); mark()})
         b.style.setProperty('--level',String(level)); b.title=text;frag.append(b)
       }); list.replaceChildren(frag)
       if(focused>=0 && !outline.hidden)(list.children[Math.min(focused,list.children.length-1)] as HTMLElement|undefined)?.focus({preventScroll:true})

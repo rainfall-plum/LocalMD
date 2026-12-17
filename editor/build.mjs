@@ -85,7 +85,7 @@ parts.push(output.outputFiles[0].text)
 const js = parts.join('\n;\n').replace(/<\/script/gi, '<\\/script').replace(/\r\n?/g, '\n')
 if (js.includes('www.plantuml.com/plantuml') || js.includes('unpkg.com/vditor@')) throw new Error('发现未修补的远程依赖')
 const hash = 'sha256-' + createHash('sha256').update(js).digest('base64')
-const css = (await Promise.all([read(root + '/dist/index.css'), read(root + '/dist/css/content-theme/light.css'), read(highlight + '/styles/github.min.css'), read('editor/sandbox.css'), read('editor/outline.css'), read('editor/native-popovers.css')])).join('\n')
+const css = (await Promise.all([read(root + '/dist/index.css'), read(root + '/dist/css/content-theme/light.css'), read(highlight + '/styles/github.min.css'), read('editor/sandbox.css'), read('editor/outline.css'), read('editor/folds.css'), read('editor/native-popovers.css')])).join('\n')
 const csp = "default-src 'none'; script-src '" + hash + "'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none'"
 const html = '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="' + csp + '"><style>' + css + '</style></head>' +
   '<body><div id="guard" hidden></div><div id="editor"></div><script>' + js + '</script></body></html>'
