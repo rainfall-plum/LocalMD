@@ -1,5 +1,7 @@
+import {serializeIrTasks} from './ir-task-spacing'
 import Vditor from 'vditor'
 import { grammarFor } from './code-languages'
+import { editableCodeColors, tokenFragment } from './code-colors'
 import DOMPurify from 'dompurify'
 import { annotateContextPanel, installNativePopovers } from './native-popovers'
 import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds'
@@ -51,7 +53,7 @@ let loading = false
 let epoch = 0
 let serial = 0
 let foldLayout:ReturnType<typeof foldSpacing>=[]
-let tableLayout: { original: string; aligned: string }[] = []
+let tableLayout: { original: string; aligned: string; gap?: { previous:string; count:number } }[] = []
 let latestState: State | undefined
 const pending = new Map<number, {resolve:(value: Reply) => void; reject:(error:Error) => void}>()
 type ResourceEntry = { promise: Promise<string>; url?: string }
@@ -172,14 +174,18 @@ bridge.localLute = lute => {
   const identity = (s: string) => s
   for (const fn of ['Md2VditorDOM','Md2VditorIRDOM','Md2HTML']) normalize(fn, identity, clean)
   for (const fn of ['SpinVditorDOM','SpinVditorIRDOM','HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
-  for (const fn of ['VditorDOM2Md','VditorIRDOM2Md']) normalize(fn, restore, identity)
+  normalize('VditorDOM2Md', restore, identity)
+  const irToMd=lute.VditorIRDOM2Md.bind(lute)
+  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>serializeIrTasks(restore(s),m=>irToMd(m,...args))
   return lute
 }
 
 const renderedCode = new WeakMap<HTMLElement, { source:string; grammar:string }>()
 const previewContainers = '.vditor-preview,.vditor-ir__preview,.vditor-wysiwyg__preview'
 const skippedLanguages = new Set(['abc','echarts','flowchart','graphviz','markmap','math','mermaid','mindmap','plantuml','puml','smiles','wavedrom'])
+const refreshCodeColors=editableCodeColors(root,()=>bridge.hljs,tag=>skippedLanguages.has(tag))
 bridge.localHighlight = pane => {
+  refreshCodeColors()
   const hl=bridge.hljs;if(!hl)return
   for (const code of pane.querySelectorAll<HTMLElement>('pre > code[class*="language-"],pre > code[data-localmd-code-view]')) {
     if (!code.closest(previewContainers)) continue
@@ -197,10 +203,8 @@ bridge.localHighlight = pane => {
     const prior=renderedCode.get(code)
     if(prior?.source===source && prior.grammar===grammar && code.dataset.localmdLanguage===tag)continue
     try {
-      const colored=hl.highlight(source,{language:grammar,ignoreIllegals:true}).value
-      const fragment=DOMPurify.sanitize(colored,{ALLOWED_TAGS:['span'],ALLOWED_ATTR:['class'],
-        ALLOW_DATA_ATTR:false,ALLOW_ARIA_ATTR:false,RETURN_DOM_FRAGMENT:true})
-      if(!fragment || fragment.textContent!==source){unpaint();continue}
+      const fragment=tokenFragment(source,grammar,hl)
+      if(!fragment){unpaint();continue}
       code.replaceChildren(fragment);code.dataset.localmdCodeView='1';code.dataset.localmdLanguage=tag;code.classList.add('hljs')
       renderedCode.set(code,{source,grammar})
     } catch {unpaint()}
@@ -292,20 +296,36 @@ bridge.localDiagram = pane => {
 // for untouched tables, without suppressing edits to cell text or column alignment.
 const table = /^( *)\|[^\n]*\|[ \t]*\n\1\|[ \t:\-|]+\|[ \t]*(?:\n\1\|[^\n]*\|[ \t]*)*/gm
 function rememberTables(original: string, serialized: string) {
-  const a = original.match(table) ?? []
-  const b = serialized.match(table) ?? []
+  const a = Array.from(original.matchAll(table)), b = Array.from(serialized.matchAll(table))
   const compact = (s: string) => s.split('\n').map((line, row) => line.split('|').map(cell =>
     row === 1 ? cell.trim().replace(/-+/g, '-') : cell.trim()).join('|')).join('\n')
-  tableLayout = a.length === b.length ? a.map((original, index) => ({
-    original: compact(original) === compact(b[index]) ? original : b[index], aligned: b[index],
-  })) : []
+  tableLayout = a.length===b.length ? a.map((left,i)=>{
+    const right=b[i],same=compact(left[0])===compact(right[0])
+    // Lute's IR serializer inserts *one extra* LF before a top-level table.
+    // Remember only identified, unchanged tables with the exact same preceding
+    // line; never normalize unrelated blank lines, nested tables, or new tables.
+    const before=original.slice(0,left.index).match(/([^\n]+)(\n{2,})$/)
+    const after=serialized.slice(0,right.index).match(/([^\n]+)(\n{3,})$/)
+    const gap=mode==='ir' && same && left[0].startsWith('|') && before && after &&
+      before[1]===after[1] && before[2].length+1===after[2].length ?
+      {previous:before[1], count:before[2].length}:undefined
+    return {original:same?left[0]:right[0],aligned:right[0],gap}
+  }):[]
 }
 function restoreFormatting(serialized:string) {
-  let tableIndex=0
-  const raw=serialized.replace(table,block=>{
-    const record = tableLayout[tableIndex++]
-    return record?.aligned === block ? record.original : block
-  })
+  const parts:string[]=[]
+  let end=0,index=0
+  for(const match of serialized.matchAll(table)){
+    let prefix=serialized.slice(end,match.index)
+    const record=tableLayout[index++],unchanged=record?.aligned===match[0]
+    const gap=unchanged?record.gap:undefined
+    if(gap){
+      const found=prefix.match(/([^\n]+)(\n{3,})$/)
+      if(found && found[1]===gap.previous && found[2].length===gap.count+1)prefix=prefix.slice(0,-1)
+    }
+    parts.push(prefix,unchanged?record.original:match[0]);end=match.index!+match[0].length
+  }
+  const raw=parts.join('')+serialized.slice(end)
   // Lute always appends a terminal LF. Preserve the file's actual terminal newline count.
   return raw.replace(/\n+$/, '') + (source.match(/\n+$/)?.[0] ?? '')
 }
@@ -443,6 +463,7 @@ window.addEventListener('message', e => {
       const changed=reading!==!!data.reading
       reading=!!data.reading
       presentation.apply(data)
+      refreshCodeColors()
       if(changed)syncReader()
     } else if (data.type === 'reply') {
       const item = pending.get(data.id)

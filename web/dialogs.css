@@ -173,6 +173,9 @@ dialog.md-panel-settings { width:min(640px,calc(100vw - 40px)); }
   .md-panel .panel-secondary,.md-panel .panel-primary { width:100%; margin-inline-start:0; }
   .md-panel .panel-secondary button { flex:0 0 auto; }
   .md-panel .panel-primary button { flex:1 1 115px; }
+  /* A single dismiss action should not look like a full-width workflow submission. */
+  .md-panel .panel-primary:only-child:has(>button:only-child) { width:auto; max-width:100%; margin-inline-start:auto; }
+  .md-panel .panel-primary:only-child >button:only-child { flex:none; min-width:min(72px,100%); }
   .md-panel .gallery { grid-template-columns:repeat(auto-fit,minmax(min(136px,100%),1fr)); }
 }
 @media(max-width:330px) {

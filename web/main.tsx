@@ -84,6 +84,21 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   </>
 }
 
+function Breadcrumb({label,search}:{label?:string;search:(term:string)=>void}) {
+  const segments=label?.split('/')??[], name=segments.at(-1), parents=segments.slice(0,-1)
+  return <nav className="breadcrumb" aria-label="当前位置" title={label}>
+    {parents.length>0&&<div className="crumb-parents">
+      {parents.map((part,i)=><div className="crumb-folder" key={i}>
+        {i>0&&<ChevronRight size={12} aria-hidden="true"/>}
+        <button className="truncate" title={'查看 '+part+' 中的文件'} onClick={()=>search(parents.slice(0,i+1).join('/')+'/')}>{part}</button>
+      </div>)}
+    </div>}
+    <div className="crumb-current">{parents.length>0&&<ChevronRight size={12} aria-hidden="true"/>}
+      <span className="truncate" aria-current={name?'page':undefined} title={name}>{name??'工作区'}</span>
+    </div>
+  </nav>
+}
+
 function Empty() {
   return <div className="empty">
     <div className="empty-icon"><FolderOpen size={34} /></div>
@@ -93,7 +108,11 @@ function Empty() {
       <button className="plain" onClick={() => void ws.open(ws.catalog.docs[0])}><FileText size={16} />打开最近修改的文档</button>
     </> : <>
       <p>将 .md 文件放入以下目录，LocalMD 会自动识别。</p>
-      {ws.catalog.roots.map(root => <code key={root.id}>{root.path}{!root.online && '（目录离线）'}</code>)}
+      {ws.catalog.roots.length>0&&<ul className="empty-roots" aria-label="监听目录">
+        {ws.catalog.roots.map(root=><li key={root.id}><FolderOpen size={15} aria-hidden="true"/><div>
+          <code>{root.path}</code>{!root.online&&<span className="root-offline">目录离线</span>}
+        </div></li>)}
+      </ul>}
       <button className="plain" onClick={() => ws.resync()}><RefreshCcw size={14} />重新检查</button>
     </>}
   </div>
@@ -202,11 +221,7 @@ function App(){
     <main inert={narrow&&mobileOpen || undefined}>
       <header className="document-bar">
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
-        <nav className="breadcrumb" aria-label="当前位置" title={doc?.label}>
-          {doc ? doc.label.split('/').map((part,i,all)=><span key={i}>{i>0&&<ChevronRight size={12}/>}
-            {i===all.length-1 ? <span className="truncate" aria-current="page">{part}</span> :
-              <button className="truncate" title={'查看 '+part+' 中的文件'} onClick={()=>search(all.slice(0,i+1).join('/')+'/')}>{part}</button>}</span>) : <span>工作区</span>}
-        </nav>
+        <Breadcrumb label={doc?.label} search={search}/>
         <div className="top-controls">
           {doc&&<>
             <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}

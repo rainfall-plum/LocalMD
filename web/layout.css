@@ -43,9 +43,11 @@
 
 .workspace-shell .document-bar {position:relative;z-index:1;min-height:47px;height:47px;flex-shrink:0;padding:0 16px;gap:8px;justify-content:flex-start;border-bottom:1px solid var(--border-subtle);background:var(--bg-primary)}
 .workspace-shell .document-bar .expand {margin:0}
-.workspace-shell .breadcrumb {color:var(--text-muted);font-size:13px;gap:4px;flex:1}
-.workspace-shell .breadcrumb>span {color:var(--text-muted);gap:4px;min-width:16px;flex-shrink:3}
-.workspace-shell .breadcrumb>span:last-child {color:var(--text-primary);flex-shrink:1}
+.workspace-shell .breadcrumb {color:var(--text-muted);font-size:13px;gap:4px;flex:1;min-width:0;overflow:visible}
+.crumb-parents,.crumb-folder,.crumb-current {display:flex;align-items:center;gap:4px;min-width:0}
+.crumb-parents {flex:0 0 auto;max-width:60%;overflow-x:auto;scrollbar-width:thin;overscroll-behavior-inline:contain}
+.crumb-folder {flex:0 1 auto;min-width:min-content}
+.crumb-current {flex:0 1 auto;color:var(--text-primary)}
 .workspace-shell .breadcrumb button {display:block;color:inherit;padding:3px 4px;border-radius:4px}
 .workspace-shell .breadcrumb button:hover {background:var(--bg-hover);color:var(--text-primary)}
 .workspace-shell .breadcrumb svg {color:var(--text-muted)}
@@ -96,8 +98,6 @@
   .workspace-shell .save-state:not(.needs-save) span {display:none}
 }
 @media(max-width:540px) {
-  .workspace-shell .breadcrumb>span:not(:last-child) {display:none}
-  .workspace-shell .breadcrumb>span:last-child>svg {display:none}
   .workspace-shell .selector button {padding:5px}
   .workspace-shell .save-state.needs-save span {max-width:60px;overflow:hidden;text-overflow:ellipsis}
   .workspace-shell .document-bar {padding:0 6px}
@@ -157,12 +157,9 @@
 .workspace-shell button.heading-label,.workspace-shell .recent .subtle { min-height:26px }
 .workspace-shell .banner button { min-height:28px; padding-inline:5px; flex:none }
 .workspace-shell .tab .icon { width:26px; height:26px }
-.workspace-shell .breadcrumb { overflow:auto; scrollbar-width:thin; overscroll-behavior-inline:contain }
-.workspace-shell .breadcrumb>span:not(:last-child) { flex:none; min-width:0; display:flex; overflow:visible }
-.workspace-shell .breadcrumb button { flex:none; min-width:28px; max-width:clamp(72px,13vw,170px); min-height:28px }
-.workspace-shell .breadcrumb>span:last-child { flex:1 0 70px; min-width:70px }
+.workspace-shell .breadcrumb button { flex:0 1 auto; min-width:28px; max-width:clamp(72px,13vw,170px); min-height:28px }
 .workspace-shell .breadcrumb button:focus-visible { outline-offset:-2px }
-@media(max-width:799px) {
+@media(max-width:575px) {
   .workspace-shell .document-bar { display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 5px; height:auto; padding-block:3px }
   .workspace-shell .document-bar .breadcrumb { grid-column:2; grid-row:1; min-width:0 }
   .workspace-shell .document-bar>.breadcrumb:first-child { grid-column:1/-1 }
@@ -180,3 +177,21 @@
   .workspace-shell .top-controls>.save-state { min-width:0; padding-inline:2px; justify-self:stretch }
   .workspace-shell .top-controls>.save-state.needs-save span { min-width:0; overflow-wrap:anywhere; line-height:1.2 }
 }
+
+/* If only the workspace menu is present, don't leave an empty second toolbar row. */
+@media(max-width:575px) {
+  .crumb-parents {max-width:50%}
+  .workspace-shell .document-bar:not(:has(.save-state)) {
+    display:flex;gap:5px;height:47px;padding-block:0;
+  }
+  .workspace-shell .document-bar:not(:has(.save-state)) .top-controls {margin-inline-start:auto}
+}
+.empty-roots {list-style:none;padding:0;margin:0;width:min(100%,36rem);text-align:start}
+.empty-roots li {display:flex;align-items:baseline;gap:9px;min-width:0;padding:8px 12px;background:var(--bg-sidebar);color:var(--text-secondary)}
+.empty-roots li:first-child {border-start-start-radius:6px;border-start-end-radius:6px}
+.empty-roots li:last-child {border-end-start-radius:6px;border-end-end-radius:6px}
+.empty-roots li+li {border-top:1px solid var(--border-subtle)}
+.empty-roots li>svg {align-self:flex-start;margin-top:3px;color:var(--text-muted)}
+.empty-roots li>div {min-width:0}
+.empty-roots code {display:block;line-height:1.6}
+.root-offline {display:block;color:var(--warning-text);font-size:12px}

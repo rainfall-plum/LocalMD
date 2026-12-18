@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import sharp from 'sharp'
 const cases = [
   ['c','int main(void) { /* audit */ const char *s="ok"; return 42; }'],
   ['c++','// text\nnamespace demo { constexpr int n = 7; }'],
@@ -15,7 +16,64 @@ const cases = [
 const plain = [['no-such-grammar','const ignored = true;'],['','int main(void) { return 42; }'],['text','const plain = true;']]
 const fence=String.fromCharCode(96).repeat(3)
 const fixture=[...cases,...plain].map(([lang,src])=>fence+lang+'\n'+src+'\n'+fence).join('\n\n')+'\n'
+// Compare actual painted glyphs in Chrome screenshots, not just classes in hidden preview DOM.
+async function verifyEditableColors(page,frame,state){
+  const sample='// Bounds and colors.\nint lookup(int value) {\n    const char *name = "reader";\n    return value + 42;\n}'
+  const md='# Colors\n\n'+fence+'cpp\n'+sample+'\n'+fence+'\n\nOutside.\n'
+  for(const mode of ['wysiwyg','ir']){
+    await state(mode,md)
+    const group=frame.locator('.vditor-'+mode+' [data-type=code-block]').first()
+    const preview=group.locator(mode==='ir'?'.vditor-ir__preview > code':'.vditor-wysiwyg__preview > code')
+    const source=group.locator(mode==='ir'?'.vditor-ir__marker--pre > code':'.vditor-wysiwyg__pre > code')
+    await preview.locator('[data-lmd-tone=keyword]').waitFor()
+    await preview.click();await source.waitFor()
+    await source.evaluate(()=>new Promise(requestAnimationFrame))
+    for(const theme of ['light','dark']){
+      await page.evaluate(theme=>window.postAppearance({theme,toolbar:'full'}),theme)
+      await frame.locator('html[data-theme="'+theme+'"]').waitFor({state:'attached'})
+      const colors=await preview.evaluate(el=>{
+        const values={}
+        for(const item of el.querySelectorAll('[data-lmd-tone]'))values[item.dataset.lmdTone]=getComputedStyle(item).color.match(/\d+/g).slice(0,3).map(Number)
+        return values
+      })
+      const map=await source.evaluate(code=>{
+        const text={}
+        for(const [k,ranges] of CSS.highlights){
+          if(!k.startsWith('lmd-code-'))continue
+          text[k.slice(9)]=[...ranges].map(r=>{
+            const range=new Range();range.setStart(r.startContainer,r.startOffset);range.setEnd(r.endContainer,r.endOffset)
+            if(!code.contains(r.startContainer)||!code.contains(r.endContainer))throw new Error('stale highlight')
+            return range.toString()
+          })
+        }
+        return text
+      })
+      const expected={comment:'// Bounds and colors.',type:'int',name:'lookup',string:'"reader"',keyword:'return',number:'42'}
+      for(const [tone,token] of Object.entries(expected))assert.ok(map[tone]?.includes(token),mode+' '+theme+' range for '+tone)
+      const png=await source.screenshot(),{data,info}=await sharp(png).raw().toBuffer({resolveWithObject:true})
+      for(const tone of Object.keys(expected)){
+        const rgb=colors[tone]
+        assert.ok(rgb,mode+' '+theme+' preview '+tone)
+        let matches=0
+        for(let i=0;i<data.length;i+=info.channels)if(rgb.every((c,k)=>Math.abs(c-data[i+k])<=12))matches++
+        assert.ok(matches>=1,mode+' '+theme+' live pixels match '+tone+': '+rgb)
+      }
+      assert.equal(await source.locator('span').count(),0,'no injected editable markup')
+      assert.equal((await source.textContent()).trimEnd(),sample)
+    }
+    // The operating system's IME candidate menu is not automated; verify the
+    // composition boundary events withdraw the decoration until composition ends.
+    await source.dispatchEvent('compositionstart',{data:''})
+    assert.equal(await source.evaluate(()=>[...CSS.highlights.keys()].some(k=>k.startsWith('lmd-code-'))),false)
+    await source.dispatchEvent('compositionend',{data:''})
+    await source.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+    assert.ok(await source.evaluate(()=>CSS.highlights.has('lmd-code-type')))
+    assert.equal(await page.evaluate(()=>window.messages.some(m=>m.type==='change')),false)
+  }
+}
+
 export async function verifyCodeRules(page,frame,state){
+  await verifyEditableColors(page,frame,state)
   for(const mode of ['wysiwyg','ir','sv']){
     await state(mode,fixture)
     const pane=mode==='sv'?'.vditor-preview':mode==='ir'?'.vditor-ir__preview':'.vditor-wysiwyg__preview'

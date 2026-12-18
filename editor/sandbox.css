@@ -73,6 +73,9 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
 #editor .vditor-reset li::marker{color:var(--text-muted)}
 #editor .vditor-reset a{color:var(--accent);text-decoration:underline;text-decoration-color:var(--border-divider);text-underline-offset:.2em}
 #editor .vditor-reset blockquote{border-left:3px solid var(--border-divider);color:var(--text-secondary);background:transparent;padding:.05em 0 .05em 1em;margin-inline:0}
+/* One rail per quotation level; Vditor also draws an inset pseudo rail.
+   Leave empty-editor placeholders and callout decoration untouched. */
+#editor .vditor-reset blockquote:not(:empty,.callout)::before{content:none}
 #editor .vditor-reset hr{background:var(--border-divider);border:0;height:1px}
 #editor .vditor-reset code,#editor .vditor-sv{font-family:var(--mono);font-size:14px}
 #editor .vditor-reset :not(pre)>code{color:var(--text-secondary);background:var(--bg-code);border-radius:3px;overflow-wrap:anywhere}
@@ -134,26 +137,41 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #lmd-zoom>div{display:grid;justify-items:center;align-items:center;overflow:auto;min-height:min(270px,38vh);max-height:calc(90vh - 64px);padding:12px;background:var(--bg-sidebar)}
 #lmd-zoom img{max-width:100%;max-height:calc(90vh - 90px);object-fit:contain}
 #lmd-zoom .actual{display:block;text-align:center}#lmd-zoom .actual img{max-width:none;max-height:none}
-/* The semantic groups stay distinct against LocalMD's own panel backgrounds. */
+/* One semantic palette for rendered code and non-mutating editor highlights.
+   Neutral punctuation and muted comments keep the stronger colors meaningful. */
 :root {
- --syntax-keyword:#8a3555;--syntax-string:#245c41;--syntax-type:#795017;--syntax-number:#165a93;
- --syntax-comment:#596b7e;--syntax-name:#644598;--syntax-meta:#654c27;
+ --syntax-keyword:#6442a1;--syntax-type:#00647e;--syntax-string:#246344;--syntax-number:#97450b;
+ --syntax-comment:#536a78;--syntax-name:#923454;--syntax-property:#285592;--syntax-meta:#76521c;
+ --syntax-deletion:#9b3440;--syntax-base:var(--text-primary);
 }
 :root[data-theme=dark] {
- --syntax-keyword:#e6abbd;--syntax-string:#a9d5ad;--syntax-type:#e9c387;--syntax-number:#a4cbf4;
- --syntax-comment:#a6b8cc;--syntax-name:#cbb6ea;--syntax-meta:#e2c69b;
+ --syntax-keyword:#c7aeff;--syntax-type:#83cfde;--syntax-string:#a8d6b0;--syntax-number:#ffb27d;
+ --syntax-comment:#a5b5c0;--syntax-name:#efacc5;--syntax-property:#9ebff4;--syntax-meta:#dcc088;
+ --syntax-deletion:#ffa7ae;
 }
 #editor .vditor-reset pre>code.hljs{color:var(--text-primary);background:var(--bg-code)}
 #editor .hljs span{color:inherit}
 #editor .hljs :is(.hljs-addition,.hljs-deletion){background:transparent}
-#editor .hljs .hljs-deletion{color:var(--syntax-keyword)}
-#editor .hljs :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal,.hljs-operator){color:var(--syntax-keyword)}
-#editor .hljs :is(.hljs-string,.hljs-regexp,.hljs-doctag,.hljs-attr,.hljs-addition){color:var(--syntax-string)}
-#editor .hljs :is(.hljs-type,.hljs-built_in,.hljs-symbol){color:var(--syntax-type)}
-#editor .hljs :is(.hljs-number,.hljs-attribute){color:var(--syntax-number)}
-#editor .hljs :is(.hljs-comment,.hljs-quote){color:var(--syntax-comment)}
-#editor .hljs :is(.hljs-name,.hljs-title,.hljs-variable,.hljs-selector-class,.hljs-selector-id){color:var(--syntax-name)}
-#editor .hljs :is(.hljs-meta,.hljs-section){color:var(--syntax-meta)}
+#editor .hljs [data-lmd-tone="keyword"]{color:var(--syntax-keyword)}
+::highlight(lmd-code-keyword){color:var(--syntax-keyword)}
+#editor .hljs [data-lmd-tone="type"]{color:var(--syntax-type)}
+::highlight(lmd-code-type){color:var(--syntax-type)}
+#editor .hljs [data-lmd-tone="string"]{color:var(--syntax-string)}
+::highlight(lmd-code-string){color:var(--syntax-string)}
+#editor .hljs [data-lmd-tone="number"]{color:var(--syntax-number)}
+::highlight(lmd-code-number){color:var(--syntax-number)}
+#editor .hljs [data-lmd-tone="comment"]{color:var(--syntax-comment)}
+::highlight(lmd-code-comment){color:var(--syntax-comment)}
+#editor .hljs [data-lmd-tone="name"]{color:var(--syntax-name)}
+::highlight(lmd-code-name){color:var(--syntax-name)}
+#editor .hljs [data-lmd-tone="property"]{color:var(--syntax-property)}
+::highlight(lmd-code-property){color:var(--syntax-property)}
+#editor .hljs [data-lmd-tone="meta"]{color:var(--syntax-meta)}
+::highlight(lmd-code-meta){color:var(--syntax-meta)}
+#editor .hljs [data-lmd-tone="deletion"]{color:var(--syntax-deletion)}
+::highlight(lmd-code-deletion){color:var(--syntax-deletion)}
+#editor .hljs [data-lmd-tone="base"]{color:var(--syntax-base)}
+::highlight(lmd-code-base){color:var(--syntax-base)}
 @media(max-width:1030px){#lmd-outline-rail{display:none}}
 @media(max-width:660px){:root{--gutter:17px}#editor .vditor-reset{padding-top:22px!important}#editor .vditor-toolbar__divider{margin:0 3px}#editor .vditor-reset h1{font-size:29px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
