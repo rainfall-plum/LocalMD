@@ -38,6 +38,12 @@ const offline = {
         return result('export const ' + file + ' = () => {}')
       }
       const original = await read(path)
+      if (file === 'index' && /[\\/]hint[\\/]index\.ts$/.test(path)) {
+        const flip = 'if (this.element.getBoundingClientRect().bottom > window.innerHeight) {\n            this.element.style.top = `${y - this.element.offsetHeight}px`;\n        }'
+        const lf = original.replace(/\r\n/g,'\n')
+        if(!lf.includes(flip))throw new Error('Vditor completion positioning has changed')
+        return result(lf.replace(flip,'window.localFitSuggestion(this.element, editorElement, y, lineHeight || 22);'))
+      }
       if (original.includes('import * as DiffMatchPatch')) {
         return result(original.replace('import * as DiffMatchPatch', 'import DiffMatchPatch'))
       }

@@ -4,7 +4,7 @@ import Vditor from 'vditor'
 import { grammarFor } from './code-languages'
 import { editableCodeColors, tokenFragment } from './code-colors'
 import DOMPurify from 'dompurify'
-import { annotateContextPanel, installNativePopovers } from './native-popovers'
+import { annotateContextPanel, fitSuggestion, installNativePopovers } from './native-popovers'
 import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds'
 import { createPresentation } from './presentation'
 import type { Mode } from './Editor'
@@ -13,6 +13,7 @@ type State = { mode: Mode; readOnly: boolean; value?: string }
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string>
 const bridge = window as Window & typeof globalThis & {
+  localFitSuggestion?: typeof fitSuggestion
   localContextPanel?: typeof annotateContextPanel
   localLute?: (lute: LuteMethods) => LuteMethods
   localDiagram?: (root: HTMLElement) => void
@@ -28,8 +29,9 @@ const bridge = window as Window & typeof globalThis & {
 }
 const guard = document.getElementById('guard')!
 const root = document.getElementById('editor')!
+bridge.localFitSuggestion = fitSuggestion
 bridge.localContextPanel = annotateContextPanel
-const nativePopovers = installNativePopovers(root)
+const nativePopovers = installNativePopovers(root,e=>Boolean(editor?.vditor.hint.select(e,editor.vditor)))
 let channel: MessagePort
 let editor: Vditor | undefined
 let source = ''

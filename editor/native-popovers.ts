@@ -27,6 +27,55 @@ function nameButton(b:HTMLElement){
   b.dataset.lmdNativeName='yes'
 }
 
+// Vditor's upstream -21px offset assumes its original, shorter action icons.
+// Position our larger button-only strip beside the block or clear of its
+// edited line. Property forms and their keyboard/range handlers stay native.
+const actionTargets=new WeakMap<HTMLElement,HTMLElement>()
+function positionActions(panel:HTMLElement,target:HTMLElement){
+  if(!panel.isConnected||panel.style.display!=='block')return
+  const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
+  if(!area)return
+  const bounds=area.getBoundingClientRect(), block=target.getBoundingClientRect(), gap=6
+  const top=Math.max(0,bounds.top)+gap, bottom=Math.min(innerHeight,bounds.bottom)-gap
+  const width=panel.offsetWidth,height=panel.offsetHeight
+  if(!width||!height)return
+  const sel=getSelection()
+  const range=sel?.rangeCount&&target.contains(sel.focusNode)?sel.getRangeAt(0):undefined
+  const point=range?.cloneRange()
+  point?.collapse(sel?.focusNode===range?.startContainer && sel?.focusOffset===range?.startOffset)
+  const caret=point?.getBoundingClientRect(), line=caret?.height?caret:block
+  const outside=line.bottom<top-gap||line.top>bottom+gap
+  panel.toggleAttribute('data-lmd-outside',outside)
+  if(outside)return
+  const maxX=innerWidth-width-gap, clamp=(n:number,a:number,b:number)=>Math.max(a,Math.min(n,b))
+  let x=maxX, y=clamp((line.top+line.bottom-height)/2,top,bottom-height)
+  if(block.right+gap<=maxX)x=block.right+gap
+  else if(block.left>=width+gap*2+32)x=block.left-width-gap-32
+  else if(line.top-height-gap>=top)y=line.top-height-gap
+  else if(line.bottom+height+gap<=bottom)y=line.bottom+gap
+  else {
+    // A tall non-text block may fill the frame: put its actions at the far
+    // edge, rather than on the editable text at the near edge.
+    x=maxX;y=clamp(line.bottom+gap,top,bottom-height)
+  }
+  panel.style.setProperty('--lmd-strip-x',clamp(x,gap,maxX)+'px')
+  panel.style.setProperty('--lmd-strip-y',y+'px')
+}
+
+// Vditor initially places a completion list below the caret. A whole-list
+// vertical flip can lose the first items above a short iframe. Size against
+// the actual scrolling edit pane, keeping the caret and pinned toolbar clear.
+export function fitSuggestion(hint:HTMLElement,editor:HTMLElement,y:number,lineHeight:number){
+  hint.scrollTop=0
+  hint.style.removeProperty('max-height')
+  const pane=editor.getBoundingClientRect(), box=hint.getBoundingClientRect(), margin=4
+  const below=Math.max(0,Math.min(innerHeight,pane.bottom)-margin-box.top)
+  const above=Math.max(0,box.top-lineHeight-Math.max(0,pane.top)-margin*2)
+  const up=box.height>below && above>below
+  hint.style.maxHeight=Math.min(box.height,Math.floor(up?above:below))+'px'
+  if(up)hint.style.top=(y-hint.offsetHeight-margin)+'px'
+}
+
 export function annotateContextPanel(panel:HTMLElement, target:HTMLElement) {
   const type=target.dataset.type||''
   const kind=target.matches('h1,h2,h3,h4,h5,h6')?'heading':target.tagName==='TABLE'?'table'
@@ -71,10 +120,48 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement) {
       group.append(rows,columns)
     }
   }
-  panel.querySelectorAll<HTMLElement>(':scope > button.vditor-icon').forEach(nameButton)
+  const actions=panel.querySelectorAll<HTMLElement>(':scope > button.vditor-icon')
+  actions.forEach(nameButton)
+  const strip=actions.length>0 && !panel.querySelector('input,select,textarea')
+  panel.toggleAttribute('data-lmd-action-strip',strip)
+  if(strip){
+    actionTargets.set(panel,target)
+    positionActions(panel,target)
+  }else {
+    actionTargets.delete(panel)
+    panel.removeAttribute('data-lmd-outside')
+  }
 }
 
-export function installNativePopovers(root:HTMLElement) {
+export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:KeyboardEvent)=>boolean) {
+  let scheduled=0
+  function refreshActions(){
+    if(scheduled)return
+    const panel=root.querySelector<HTMLElement>('.vditor-panel--none[data-lmd-action-strip]')
+    const target=panel&&actionTargets.get(panel)
+    if(!panel||!target||panel.style.display!=='block')return
+    scheduled=requestAnimationFrame(()=>{
+      scheduled=0
+      if(panel.isConnected && actionTargets.get(panel)===target)positionActions(panel,target)
+    })
+  }
+  root.addEventListener('scroll',refreshActions,{capture:true,passive:true})
+  window.addEventListener('resize',refreshActions)
+  // There is no emoji toolbar button in LocalMD, so upstream doesn't route
+  // the keys even when its own completion list is visible. Use its existing
+  // selector/fill handler; never steal modified arrows or IME candidate keys.
+  root.addEventListener('keydown',e=>{
+    if(!['ArrowDown','ArrowUp','Enter'].includes(e.key)||e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||e.isComposing||e.keyCode===229)return
+    if(!(e.target instanceof Element)||!e.target.closest('[contenteditable="true"]'))return
+    const list=root.querySelector<HTMLElement>('.vditor-hint:not(.vditor-panel--arrow):has(>button[data-value])')
+    if(!list||!list.offsetHeight||!selectSuggestion(e))return
+    e.stopImmediatePropagation()
+    const row=list.querySelector<HTMLElement>('.vditor-hint--current')
+    if(!row||!list.offsetHeight)return
+    const a=row.getBoundingClientRect(),b=list.getBoundingClientRect()
+    if(a.top<b.top+2)list.scrollTop+=a.top-b.top-2
+    else if(a.bottom>b.bottom-2)list.scrollTop+=a.bottom-b.bottom+2
+  },true)
   function decorate(){
     for(const trigger of root.querySelectorAll<HTMLElement>('.vditor-toolbar__item > [aria-label]'))nameButton(trigger)
     for(const btn of root.querySelectorAll<HTMLButtonElement>('.vditor-toolbar__item .vditor-hint > button[data-tag]')){

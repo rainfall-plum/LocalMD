@@ -1,3 +1,4 @@
+import {verifyPopoverPlacement} from './verify-popover-placement.mjs'
 // Run after npm run build. This fixture exercises only the production sandbox.
 // The server and filesystem adapters are deliberately replaced by a MessagePort peer.
 import { verifyCodeRules } from './verify-code.mjs'
@@ -395,6 +396,7 @@ try {
   await resizeTable.locator('th').nth(2).waitFor()
   assert.equal(await resizeTable.locator('th').count(),3)
   await verifyCodeRules(page,editor,state)
+  await verifyPopoverPlacement(page,editor,state,shotDir)
   assert.deepEqual(errors,[])
   console.log('Editor sandbox passed: hash, editing, Ctrl+S, modes, table fidelity, diagrams, images, uploads, read-only and remote blocking.')
 } finally {

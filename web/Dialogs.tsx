@@ -310,7 +310,7 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
     if (origin) (origin.from === 'proposal' ? proposalButtons : thumbs).current.get(origin.path)?.focus()
   }, [preview, proposal])
   const staleProposal = !!proposal && proposal.base !== doc.text
-  return <Panel wide lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : dismiss}
+  return <Panel wide={!!preview || !!proposal || paths.length > 2} lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : dismiss}
     title={<><Images size={19} /> {preview ? '图片预览' : proposal ? '确认图片引用' : '文档图片'}</>}
     subtitle={preview?.path ?? proposal?.path ?? doc.label}
     context={preview ? undefined : proposal ? '先比对引用。应用只会修改编辑区，不会直接写入原文件。' : '查看当前文档引用的图片和集中库状态。'}>
@@ -319,7 +319,7 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
       {preview ? <div className={'gallery-preview' + (actualSize ? ' original-size' : '')} tabIndex={0} role="region" aria-label="图片内容"><img src={preview.src} alt={preview.path} /></div> :
         proposal ? <Diff from={proposal.base} to={proposal.next} before="现有引用" after="集中图片库" /> :
         !paths.length ? <div className="empty-panel"><Images />当前文档未找到 Markdown 图片。可在编辑器中粘贴或拖入图片。</div> :
-        <><div className="gallery">{items.map(item => <article key={item.path}>
+        <><div className={paths.length === 1 ? 'gallery gallery-single' : 'gallery'}>{items.map(item => <article key={item.path}>
           {item.src ? <button className="image-thumb" aria-label={'预览 ' + item.path}
             ref={el => { if (el) thumbs.current.set(item.path, el); else thumbs.current.delete(item.path) }}
             onClick={() => { setActualSize(false); setPreviewPath(item.path) }}><img src={item.src} alt="" /></button> : <p className="bad">{item.error}</p>}

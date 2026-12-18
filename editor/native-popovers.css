@@ -109,3 +109,8 @@
   flex:none;width:100%;border:0;border-top:1px solid var(--border-subtle);background:transparent;font:12px/1.4 var(--sans);
 }
 #editor .vditor-panel--none > span[data-lmd-language-picker] > input:not([hidden]){flex:1 0 100%}
+
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-action-strip]{
+  position:fixed;z-index:12;left:var(--lmd-strip-x,6px)!important;top:var(--lmd-strip-y,6px)!important;
+}
+#editor .vditor-panel--none[data-lmd-action-strip][data-lmd-outside]{visibility:hidden}
