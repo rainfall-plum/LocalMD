@@ -82,7 +82,7 @@ try{
  }
  await page.getByRole('button',{name:'版本历史',exact:true}).click();await bounded(page.getByRole('dialog'));await page.keyboard.press('Escape')
  await checked('文档大纲');await frame.locator('#lmd-outline').waitFor()
- await frame.locator('#lmd-outline nav button').filter({hasText:'Steps'}).click();await frame.locator('#lmd-outline').getByRole('button',{name:'关闭文档大纲'}).click()
+ await frame.locator('#lmd-outline nav button').filter({hasText:'Steps'}).click();await page.keyboard.press('Escape');await frame.locator('#lmd-outline').waitFor({state:'hidden'})
  await page.setViewportSize({width:1280,height:800});await menu('设置');await bounded(page.getByRole('dialog'));await page.keyboard.press('Escape')
  await page.emulateMedia({colorScheme:'light'});await wait()
  assert.equal(await readFile(home,'utf8'),lines);assert.equal(await readFile(alt,'utf8'),'# Beta\n\nSecond file\n')

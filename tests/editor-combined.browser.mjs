@@ -85,7 +85,8 @@ try{
     const outline=f.locator('#lmd-outline')
     await outline.getByRole('button',{name:'保留层级的转换标题 QA',exact:true}).waitFor()
     assert.equal((await outline.textContent()).includes('lmd:toggle'),false)
-    await outline.getByRole('button',{name:'关闭文档大纲',exact:true}).click()
+    await page.keyboard.press('Escape')
+    await outline.waitFor({state:'hidden'})
     for(const mode of ['即时渲染','分屏预览']){
       await page.getByRole('button',{name:mode,exact:true}).click()
       await f.locator('[data-lmd-fold]').first().waitFor()
@@ -116,7 +117,8 @@ try{
     await outline.getByRole('button',{name:'Final nested heading',exact:true}).click()
     await endFold.locator('h3:visible').waitFor()
     if(out)await page.screenshot({path:path.join(out,'outline-revealed-'+width+'-'+theme+'.png')})
-    await outline.getByRole('button',{name:'关闭文档大纲',exact:true}).click()
+    await page.keyboard.press('Escape')
+    await outline.waitFor({state:'hidden'})
     // A second editor changes only this disposable file. Watching and reloading
     // must preserve both its appended text and the original Markdown.
     const external=saved+'\nExternal editor round trip.\n'

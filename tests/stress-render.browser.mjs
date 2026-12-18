@@ -103,7 +103,8 @@ try{
     await lastHeading.click()
     const geometry=await pane('reader').locator('h2').last().evaluate(e=>({top:e.getBoundingClientRect().top,bottom:e.getBoundingClientRect().bottom,h:innerHeight}))
     assert.ok(geometry.bottom>0&&geometry.top<geometry.h,'outline did not reveal tail')
-    await f.locator('#lmd-outline').getByRole('button',{name:'关闭文档大纲'}).click()
+    await page.keyboard.press('Escape')
+    await f.locator('#lmd-outline').waitFor({state:'hidden'})
     await page.getByRole('button',{name:'退出阅读模式',exact:true}).click()
     assert.equal(await readFile(sample.file,'utf8'),sample.source,'all display modes leave disk untouched')
   }

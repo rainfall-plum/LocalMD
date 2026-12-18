@@ -8,7 +8,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   const button=(label:string,fn:()=>void) => {
     const b=document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',fn); return b
   }
-  const outline=document.createElement('section'); outline.id='lmd-outline'; outline.hidden=true; outline.setAttribute('aria-label','文档大纲')
+  const outline=document.createElement('section'); outline.id='lmd-outline'; outline.hidden=true; outline.tabIndex=-1; outline.setAttribute('aria-label','文档大纲')
   const bar=document.createElement('div'); bar.className='lmd-outline-head'
   const label=document.createElement('strong'); label.textContent='文档大纲'; bar.append(label)
   let railOpener=false
@@ -19,8 +19,8 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     let returnToHost=false
     if(open){
       railOpener=notify;positionOutline();mark();schedule()
-      const current=list.querySelector<HTMLButtonElement>('[aria-current="location"]')
-      ;(current??close).focus({preventScroll:true})
+      const current=(list.querySelector<HTMLButtonElement>('[aria-current="location"]') ?? list.querySelector<HTMLButtonElement>('button'))
+      ;(current??outline).focus({preventScroll:true})
       if(current){
         const d=current.getBoundingClientRect(),n=list.getBoundingClientRect()
         if(d.top<n.top)list.scrollTop+=d.top-n.top
@@ -32,7 +32,6 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     }
     if(notify) emit({type:'outlineToggle',open,returnToHost})
   }
-  const close=button('关闭',()=>toggle(false,true,true)); close.setAttribute('aria-label','关闭文档大纲');bar.append(close)
   const list=document.createElement('nav'); list.setAttribute('aria-label','文档标题'); outline.append(bar,list)
   const rail=button('',()=>toggle(outline.hidden,true)); rail.id='lmd-outline-rail'; rail.hidden=true
   rail.setAttribute('aria-label','文档大纲'); rail.title='文档大纲'; rail.setAttribute('aria-controls',outline.id); rail.setAttribute('aria-expanded','false')
@@ -103,7 +102,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   // previous one while Vditor rebuilds (split preview is asynchronous).
   function resetHeadings(){
     clearTimeout(timer);timer=0;headings=[];visibleIndexes=undefined;signature='';displayed=-1
-    if(list.contains(document.activeElement))close.focus({preventScroll:true})
+    if(list.contains(document.activeElement))outline.focus({preventScroll:true})
     list.replaceChildren();const pending=document.createElement('p');pending.textContent='正在读取标题…';list.append(pending)
     rail.replaceChildren();rail.hidden=true;list.setAttribute('aria-busy','true')
   }
@@ -122,7 +121,10 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
         const b=button(text||'无标题',()=>{headings[index]?.dispatchEvent(new Event('lmd-reveal',{bubbles:true}));headings[index]?.scrollIntoView({block:'start',behavior:'instant'}); mark()})
         b.style.setProperty('--level',String(level)); b.title=text;frag.append(b)
       }); list.replaceChildren(frag)
-      if(focused>=0 && !outline.hidden)(list.children[Math.min(focused,list.children.length-1)] as HTMLElement|undefined)?.focus({preventScroll:true})
+      if(!outline.hidden && (focused>=0 || document.activeElement===outline)){
+        const next=list.children[Math.min(Math.max(0,focused),list.children.length-1)] as HTMLElement|undefined
+        ;(next??outline).focus({preventScroll:true})
+      }
       if(!headings.length){const p=document.createElement('p');p.textContent='此文档没有标题';list.append(p)}
       rail.replaceChildren(...descriptors.slice(0,12).map(([l])=>{const s=document.createElement('i');s.style.width=Math.max(8,21-2*l)+'px';return s}))
       rail.hidden=!headings.length
@@ -136,7 +138,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   window.addEventListener('scroll',()=>{if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark();hideCode()})},true)
   outline.addEventListener('keydown',e=>{
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){
-      const items=[close,...list.querySelectorAll('button')],i=items.indexOf(document.activeElement as HTMLButtonElement)
+      const items=[...list.querySelectorAll('button')],i=items.indexOf(document.activeElement as HTMLButtonElement)
       if(i>=0){e.preventDefault();items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length].focus()}
     }
   })

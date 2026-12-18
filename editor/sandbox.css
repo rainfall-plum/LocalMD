@@ -278,7 +278,6 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 
 #lmd-outline{width:min(276px,calc(100vw - 24px));padding:8px;border-radius:8px;box-shadow:var(--shadow-popup)}
 .lmd-outline-head{gap:8px;font-size:14px;padding:4px 6px 7px}
-#lmd-outline .lmd-outline-head button{min-height:32px;padding:5px 9px;color:var(--text-secondary)}
 #lmd-outline nav{max-height:min(58vh,490px)}
 #lmd-outline nav button{min-height:32px;margin-bottom:2px}
 #lmd-outline nav button[aria-current]{box-shadow:inset 2px 0 var(--accent)}

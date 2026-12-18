@@ -316,7 +316,7 @@ try {
     await page.evaluate(()=>window.postAppearance({toolbar:'full',outlineOpen:true}))
     await within(editor.locator('#lmd-outline'),'document outline')
     if(shotDir)await frameElement.screenshot({path:resolve(shotDir,'editor-outline-'+theme+'.png')})
-    await editor.locator('#lmd-outline button[aria-label="关闭文档大纲"]').focus()
+    await editor.locator('#lmd-outline nav button').first().focus()
     await page.keyboard.press('Escape')
     assert.equal(await editor.locator('#lmd-outline').isVisible(),false)
     assert.equal(await page.evaluate(()=>window.messages.some(m=>m.type==='change')),false,'popup interactions must not modify Markdown')

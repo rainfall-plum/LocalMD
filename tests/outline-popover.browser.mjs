@@ -67,8 +67,13 @@ try{
       assert.ok(b.x>=0&&b.y>=0&&b.x+b.w<=geometry.vw+1&&b.y+b.h<=geometry.vh+1)
       assert.ok(geometry.longFits&&!geometry.viewportHorizontalScroll&&geometry.longH>geometry.lineHeight*1.9&&geometry.navScrollH>geometry.navH)
       assert.equal(geometry.active,'Outline Fixture')
+      assert.ok(b.w <= 248 && b.w >= 232 && geometry.navH <= 408, JSON.stringify(geometry))
+      assert.equal(await pane.locator('.lmd-outline-head button').count(),0,'no redundant close control')
       await snapshot('outside')
-      await open(mobile);await pane.locator('.lmd-outline-head strong').click();assert.ok(await pane.isVisible())
+      await open(mobile);await links.first().focus();await page.keyboard.press('ArrowDown')
+      assert.ok(await focused(links.nth(1)),'ArrowDown skips directly to the next heading')
+      await page.keyboard.press('ArrowUp');assert.ok(await focused(links.first()))
+      await pane.locator('.lmd-outline-head strong').click();assert.ok(await pane.isVisible())
       await links.last().click();assert.equal(await links.last().getAttribute('aria-current'),'location');assert.ok(await pane.isVisible())
       await escape();await closed();assert.equal(await focused(mobile?more:rail),true)
       if(!mobile){
@@ -154,7 +159,7 @@ try{
           await last.click()
           await last.evaluate(e=>{if(e.getAttribute('aria-current')!=='location')throw new Error('Last heading is not selected')})
         }
-        await panel.getByRole('button',{name:'关闭文档大纲',exact:true}).click()
+        await page.keyboard.press('Escape')
         await panel.waitFor({state:'hidden'})
       }
     }finally{await ctx?.close();await service.close();service=undefined}
