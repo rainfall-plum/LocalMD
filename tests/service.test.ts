@@ -1,4 +1,4 @@
-import { describe,test,expect, beforeAll, afterAll } from 'vitest'
+import { describe,test,expect, beforeAll, afterAll, vi } from 'vitest'
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
@@ -71,4 +71,20 @@ describe('回环服务与权限控制',()=>{
     expect(restored.statusCode).toBe(200)
     expect(await readFile(file,'utf8')).toBe('外部修改')
   },20000)
+  test('validates an image read once without changing content or archival behavior',async()=>{
+    const png=await sharp({create:{width:8,height:8,channels:3,background:'#336699'}}).png().toBuffer()
+    await writeFile(path.join(dir,'notes','example.png'),png)
+    const decode=vi.spyOn(sharp.prototype,'toBuffer')
+    try {
+      for(let i=0;i<2;i++){
+        decode.mockClear()
+        const response=await get(doc+'/images?path=example.png')
+        expect(response.statusCode).toBe(200)
+        expect(response.headers['content-type']).toBe('image/png')
+        expect(response.headers['x-localmd-asset']).toBeTruthy()
+        expect(response.rawPayload).toEqual(png)
+        expect(decode).toHaveBeenCalledTimes(1)
+      }
+    } finally { decode.mockRestore() }
+  })
 })

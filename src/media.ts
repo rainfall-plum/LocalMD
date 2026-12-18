@@ -7,6 +7,7 @@ import {spawn} from 'node:child_process'
 import sharp from 'sharp'
 import {fail} from './leases.js'
 import type {Config} from './config.js'
+import {durableCreate} from './storage/files.js'
 const hash=(s:Buffer|string)=>createHash('sha256').update(s).digest('hex')
 export async function inspectImage(buf:Buffer){
   try{
@@ -17,16 +18,32 @@ export async function inspectImage(buf:Buffer){
     return m.format==='jpeg'?'jpg':m.format
   }catch{ return fail(422,'INVALID_IMAGE','仅支持有效的 PNG、JPEG、GIF 或 WebP，最大 4000 万像素') }
 }
-export async function archiveImage(cfg:Config,file:string,buf:Buffer){
+function checkImageSize(cfg:Config,buf:Buffer){
   if(buf.length>cfg.storage.maxImageMiB*1048576)fail(413,'LARGE','图片过大')
-  const ext=await inspectImage(buf), sha=hash(buf)
+}
+
+export async function archiveImage(cfg:Config,file:string,buf:Buffer){
+  checkImageSize(cfg,buf)
+  return archiveValidatedImage(cfg,file,buf,await inspectImage(buf))
+}
+
+export async function inspectImageForArchive(buf:Buffer){
+  const extension=await inspectImage(buf)
+  return {extension,archive:(cfg:Config,file:string)=>{
+    checkImageSize(cfg,buf)
+    return archiveValidatedImage(cfg,file,buf,extension)
+  }}
+}
+
+async function archiveValidatedImage(cfg:Config,file:string,buf:Buffer,ext:string){
+  const sha=hash(buf)
   const root=cfg.storage.imageDir, dir=path.join(root,sha.slice(0,2))
   await mkdir(dir,{recursive:true})
   if((await realpath(dir)).toLowerCase()!==dir.toLowerCase() || (await lstat(dir)).isSymbolicLink())fail(403,'INVALID_PATH','图片库包含路径重定向')
   const target=path.join(dir,sha+'.'+ext)
   const temp=path.join(dir,randomUUID()+'.tmp')
   if(!existsSync(target)){
-    await writeFile(temp,buf,{flag:'wx',flush:true})
+    await durableCreate(temp,buf)
     try{await link(temp,target)}catch(e:any){if(e.code!=='EEXIST')throw e}finally{await unlink(temp)}
   }
   const st=await lstat(target)

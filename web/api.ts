@@ -19,8 +19,9 @@ export class ApiError extends Error {
 }
 
 let csrf = ''
-async function request(url: string, method: string, body?: unknown, token?: string, keepalive = false) {
+async function request(url: string, method: string, body?: unknown, token?: string, keepalive = false, etag?: string) {
   const headers = new Headers()
+  if (etag) headers.set('If-None-Match', etag)
   if (csrf && method !== 'GET') headers.set('x-csrf-token', csrf)
   if (token) headers.set('x-lease-token', token)
   const binary = body instanceof Blob
@@ -29,7 +30,7 @@ async function request(url: string, method: string, body?: unknown, token?: stri
     method, headers, cache: 'no-store', keepalive,
     body: binary ? body : JSON.stringify(body),
   })
-  if (!response.ok) {
+  if (!response.ok && !(etag && response.status === 304)) {
     const problem = await response.json().catch(() => null)
     throw new ApiError(response.status, problem?.message || '请求失败（' + response.status + '）', problem?.code)
   }
@@ -73,6 +74,18 @@ export async function startSession() {
     }
     throw error
   }
+}
+
+// Validators belong only to the exact snapshot received from the server, not
+// derived conflict/save baselines. WeakMap also drops them when a tab closes.
+const validators = new WeakMap<Snapshot, string>()
+export async function readSnapshot(url: string, prior?: Snapshot): Promise<Snapshot> {
+  const response = await request(url, 'GET', undefined, undefined, false, prior && validators.get(prior))
+  if (response.status === 304 && prior) return prior
+  const value: Snapshot = await response.json()
+  const etag = response.headers.get('etag')
+  if (etag) validators.set(value, etag)
+  return value
 }
 
 export const docPath = (id: string) => '/docs/' + encodeURIComponent(id)

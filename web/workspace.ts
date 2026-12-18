@@ -1,6 +1,6 @@
 import { watchEvents } from './watch-events'
 import {
-  api, ApiError, docPath, fullPath, message, nameOf, startSession, upload,
+  api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, startSession, upload,
   type Catalog, type Draft, type Entry, type Lease, type Mode, type Session, type Snapshot,
 } from './api'
 
@@ -191,7 +191,7 @@ class Workspace {
     this.opening = file.docId
     this.update()
     try {
-      const disk = await api<Snapshot>(docPath(file.docId))
+      const disk = await readSnapshot(docPath(file.docId))
       if (serial !== this.openingSeq) return false
       const doc = new BufferDoc(file, disk)
       this.tabs.push(doc)
@@ -344,7 +344,7 @@ export class BufferDoc {
     this.checking = true
     const baseline = this.disk
     try {
-      const incoming = await api<Snapshot>(this.url)
+      const incoming = await readSnapshot(this.url, this.conflict ?? baseline)
       this.readError = ''
       if (this.saving || this.composing || this.disk !== baseline) { this.needsCheck = true; return }
       this.missing = false

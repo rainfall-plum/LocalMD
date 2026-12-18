@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { lstat, open, realpath, rename } from 'node:fs/promises';
+import { lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -130,10 +130,16 @@ export function encode(text: string, format: ReturnType<typeof decode>['format']
 export async function durableCreate(filename: string, bytes: Buffer) {
   const handle = await open(filename, 'wx', 0o600);
   try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    // The exclusive open above succeeded; this is our own incomplete file.
+    await unlink(filename).catch(() => {});
+    throw error;
   }
 }
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import { access, constants, lstat, mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from './config.js';
@@ -22,6 +23,10 @@ function auxiliary(item: Item, token: string) {
   return { tmp: name + '.tmp', bak: name + '.bak' };
 }
 
+type Observed = { revision: string; stamp: string; seen: number; verified: number };
+const observationTtlMs = 60_000, fullVerifyMs = 60_000;
+const statStamp = (s: BigIntStats) => [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs, s.mode, s.nlink].join(':');
+
 export class Storage {
   private index: Catalog;
   private journal!: Journal;
@@ -29,14 +34,15 @@ export class Storage {
   private periodic?: NodeJS.Timeout;
   private recoveryTimer?: NodeJS.Timeout;
   private activeCommit?: string;
-  private openDocs = new Map<string, string>();
+  private openDocs = new Map<string, Observed>();
   private draftable = new Set<string>();
   private checking = new Set<string>();
+  private recheck = new Set<string>();
   private queue: Promise<void> = Promise.resolve();
   private closing = false;
 
   constructor(private config: Config, private emit: Emit = noop) {
-    this.index = new Catalog(config, emit, id => { void this.checkOpen(id); });
+    this.index = new Catalog(config, emit, id => { void this.checkOpen(id, true); });
     this.maxBytes = config.ui.maxFileMiB * 1048576;
   }
 
@@ -86,27 +92,39 @@ export class Storage {
     return this.activeCommit !== id && this.journal.blocked.has(id);
   }
 
-  private remember(id: string, revision: string) {
+  private remember(id: string, revision: string, stat: BigIntStats, seen = Date.now()) {
+    const observed = { revision, stamp: statStamp(stat), verified: Date.now(), seen };
     this.openDocs.delete(id);
-    this.openDocs.set(id, revision);
+    this.openDocs.set(id, observed);
     if (this.openDocs.size > 32) this.openDocs.delete(this.openDocs.keys().next().value!);
+    return observed;
   }
 
-  private async checkOpen(id: string) {
-    if (this.closing || !this.openDocs.has(id) || this.checking.has(id)) return;
+  private async checkOpen(id: string, watchEvent = false) {
+    const previous = this.openDocs.get(id);
+    if (this.closing || !previous) return;
+    if (this.checking.has(id)) { if (watchEvent) this.recheck.add(id); return; }
+    // A successful browser check refreshes interest; an abandoned tab must not
+    // keep a directory on a permanent whole-file polling schedule.
+    if (Date.now() - previous.seen >= observationTtlMs) { this.openDocs.delete(id); return; }
     this.checking.add(id);
     try {
       const item = this.index.get(id);
       if (item.meta.size > this.maxBytes || this.journal.blocked.has(id)) return;
-      const previous = this.openDocs.get(id);
+      if (!watchEvent && Date.now() - previous.verified < fullVerifyMs &&
+          statStamp(await checkPath(item.root.path, item.filename, item.rootIdentity)) === previous.stamp) return;
       const disk = await this.current(item);
-      if (previous === this.openDocs.get(id) && disk.baseRev !== previous && !this.closing) {
-        this.openDocs.set(id, disk.baseRev);
-        this.emit('doc.changed', { docId: id, revision: disk.baseRev });
+      if (previous === this.openDocs.get(id) && !this.closing) {
+        this.remember(id, disk.baseRev, disk.stat, previous.seen);
+        if (disk.baseRev !== previous.revision) this.emit('doc.changed', { docId: id, revision: disk.baseRev });
       }
-    } catch {
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 404 && previous === this.openDocs.get(id)) this.openDocs.delete(id);
       // Removal and unavailable roots are reported by the catalog.
-    } finally { this.checking.delete(id); }
+    } finally {
+      this.checking.delete(id);
+      if (this.recheck.delete(id)) void this.checkOpen(id, true);
+    }
   }
 
   private assertWritable(item: Item) {
@@ -128,7 +146,7 @@ export class Storage {
     } catch (error) { fileError(error); }
   }
 
-  async read(id: string) {
+  private async readRecord(id: string) {
     const item = this.index.get(id);
     try {
       const disk = await this.current(item);
@@ -136,10 +154,37 @@ export class Storage {
       if (this.isPending(id)) info.warning = '存在未决保存，已保留原件、临时备份与恢复记录';
       if (!this.journal.writable) info.warning = '状态库不可写，已进入只读模式';
       const access: 'read' | 'edit' = info.warning || !(disk.stat.mode & 0o222n) ? 'read' : item.meta.access;
-      this.remember(id, disk.baseRev);
+      const observed = this.remember(id, disk.baseRev, disk.stat);
       if (access === 'edit') this.draftable.add(id);
-      return { ...info, access, baseRev: disk.baseRev };
+      const doc = { ...info, access, baseRev: disk.baseRev };
+      return { doc, observed, policy: this.policy(id, item) };
     } catch (error) { fileError(error); }
+  }
+
+  async read(id: string) { return (await this.readRecord(id)).doc; }
+
+  private policy(id: string, item: Item) {
+    return [item.meta.access, this.journal.writable, this.isPending(id)].join(':');
+  }
+
+  async snapshot(id: string, instance: string, validator?: string) {
+    const tag = (row: Observed, policy: string) => '"' + hash(JSON.stringify(
+      [instance, id, row.revision, row.stamp, policy, this.journal.changeStamp()])) + '"';
+    const previous = this.openDocs.get(id);
+    if (validator && previous && Date.now() - previous.verified < fullVerifyMs) {
+      const item = this.index.get(id);
+      try {
+        const s = await checkPath(item.root.path, item.filename, item.rootIdentity);
+        await access(item.filename, constants.R_OK);
+        if (this.openDocs.get(id) === previous && previous.stamp === statStamp(s) &&
+            validator === tag(previous, this.policy(id, item))) {
+          previous.seen = Date.now();
+          return { etag: validator };
+        }
+      } catch (error) { fileError(error); }
+    }
+    const { doc, observed, policy } = await this.readRecord(id);
+    return { etag: tag(observed, policy), body: { ...doc, drafts: this.drafts(id) } };
   }
 
   async readImage(id: string, source: string) {
@@ -262,20 +307,29 @@ export class Storage {
           return result;
         }
         const previous = await this.journal.snapshot(disk.bytes);
-        // A successful replace followed by an external change can remove the
-        // candidate before restart. Keep a verified copy until reconciliation.
-        const candidate = await this.journal.snapshot(bytes);
-        const p: Pending = {
-          doc: id, fingerprint, previous, token: randomUUID(), time: Date.now(), size: disk.bytes.length,
-          candidate, candidateStored: true, editSeq: opts.editSeq, requestId: opts.requestId,
-          baseRev: opts.baseRev, branch: opts.branch,
-        };
+        const stagedSnapshots = [previous];
+        let p: Pending;
+        try {
+          // A successful replace followed by an external change can remove the
+          // candidate before restart. Keep a verified copy until reconciliation.
+          const candidate = await this.journal.snapshot(bytes);
+          stagedSnapshots.push(candidate);
+          p = {
+            doc: id, fingerprint, previous, token: randomUUID(), time: Date.now(), size: disk.bytes.length,
+            candidate, candidateStored: true, editSeq: opts.editSeq, requestId: opts.requestId,
+            baseRev: opts.baseRev, branch: opts.branch,
+          };
+          this.journal.prepare(p);
+        } catch (error) {
+          await this.journal.discardUnused(...stagedSnapshots).catch(noop);
+          throw error;
+        }
         const { tmp, bak } = auxiliary(item, p.token);
-        this.journal.prepare(p);
         this.activeCommit = id;
-        let replacing = false;
+        let staged = false, replacing = false;
         try {
           await durableCreate(tmp, bytes);
+          staged = true;
           const latest = await this.current(item);
           if (latest.baseRev !== opts.baseRev) fail(409, 'CONFLICT', '保存前磁盘内容已更改');
           check();
@@ -292,8 +346,8 @@ export class Storage {
             (preReplaceConflict || await this.current(item).then(current => current.baseRev === p.baseRev, () => false));
           if (knownNotCommitted) {
             this.journal.cancel(p);
-            await unlink(tmp).catch(noop);
-            await this.journal.discardUnused(candidate).catch(noop);
+            if (staged) await unlink(tmp).catch(noop);
+            await this.journal.discardUnused(...stagedSnapshots).catch(noop);
             throw error;
           }
           fail(423, 'PENDING', '替换结果未确认，已保留恢复记录');
@@ -333,7 +387,7 @@ export class Storage {
     this.journal.finish(p.doc, p, p.fingerprint, result, p, race, additional);
     await unlink(bak).catch(noop);
     if (p.candidateStored) await this.journal.discardUnused(p.candidate).catch(noop);
-    this.remember(p.doc, disk.baseRev);
+    this.remember(p.doc, disk.baseRev, disk.stat);
     await this.index.touched(item);
     this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
     this.emit('save.resolved', { docId: p.doc, revision: disk.baseRev, requestId: p.requestId });
@@ -358,7 +412,7 @@ export class Storage {
           await unlink(tmp);
         }
         this.journal.cancel(p);
-        if (p.candidateStored) await this.journal.discardUnused(p.candidate).catch(noop);
+        await this.journal.discardUnused(p.previous, ...(p.candidateStored ? [p.candidate] : [])).catch(noop);
         this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
       } else if (!disk.large && await exists(tmp)) {
         // A verified staged candidate and a different live document prove
@@ -370,7 +424,7 @@ export class Storage {
         const result = { baseRev: disk.baseRev, mtimeNs: String(disk.stat.mtimeNs) };
         this.journal.finish(p.doc, p, p.fingerprint, result, p, true, [{ key: candidate, size: staged.bytes.length }]);
         await unlink(tmp).catch(noop);
-        this.remember(p.doc, disk.baseRev);
+        this.remember(p.doc, disk.baseRev, disk.stat);
         await this.index.touched(item);
         this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
         this.emit('save.resolved', { docId: p.doc, revision: disk.baseRev, requestId: p.requestId });

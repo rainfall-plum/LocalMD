@@ -306,13 +306,13 @@ function preserveFold(serialized:string){
   const preserved=restoreFoldSpacing(normalized,foldLayout)
   return editor&&preserved!==normalized&&editor.vditor.lute.Md2HTML(preserved)===editor.vditor.lute.Md2HTML(normalized)?preserved:normalized
 }
-function text(){
+function text(serialized?: string){
   if(!editor)return source
-  return mode==='sv'?editor.vditor.sv!.element.value:preserveFold(editor.getValue())
+  return mode==='sv'?editor.vditor.sv!.element.value:preserveFold(serialized ?? editor.getValue())
 }
-function flush() {
+function flush(serialized?: string) {
   if (loading || readOnly || blocked || composing || !editor) return
-  const value = text()
+  const value = text(serialized)
   if (mode!=='sv' && ambiguousTableEdit && value!==source) { compareConversion(source,value);permissions();return }
   if (value !== source) {
     source = value
@@ -430,7 +430,10 @@ function mount(state: State) {
         if (latestState) { const next = latestState; latestState = undefined; mount(next) }
       } catch (e) { report(e); channel.postMessage({type:'failed'}) }
     },
-    input: () => { if (localEpoch === epoch) flush() }
+    // Vditor computes this from its current DOM immediately before calling us.
+    // Normalize the snapshot without converting that DOM a second time. Keep
+    // explicit save/blur/IME and raw input flushes reading the current editor.
+    input: serialized => { if (localEpoch === epoch) flush(serialized) }
   })
 }
 
@@ -487,7 +490,7 @@ window.addEventListener('compositionend', () => {
   }, 0)
 }, true)
 window.addEventListener('input', () => queueMicrotask(flush), true)
-window.addEventListener('blur', flush)
+window.addEventListener('blur', () => flush())
 window.addEventListener('click', e => {
   if (e.target instanceof Element && e.target.closest('a')) {
     e.preventDefault()

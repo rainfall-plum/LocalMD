@@ -73,6 +73,13 @@ export class Journal {
 
   close() { this.db.close(); }
 
+  // A deliberately conservative validator. Compare both counters: this connection's
+  // commits and another connection's commits. Never load draft text for an idle poll.
+  changeStamp() {
+    const row = this.db.prepare('SELECT total_changes() AS own, data_version AS other FROM pragma_data_version').get()!;
+    return String(row.own) + ':' + String(row.other);
+  }
+
   drafts(doc: string): Draft[] {
     return this.db.prepare('SELECT branch,text,baseText,baseRev,editSeq,updatedAt FROM drafts WHERE doc=? ORDER BY updatedAt DESC')
       .all(doc) as unknown as Draft[];
@@ -131,7 +138,13 @@ export class Journal {
     await mkdir(path.dirname(file), { recursive: true });
     const tmp = file + '.' + randomUUID() + '.part';
     await durableCreate(tmp, bytes);
-    await rename(tmp, file);
+    try {
+      await rename(tmp, file);
+    } catch (error) {
+      // durableCreate succeeded, so this staging file belongs to this call.
+      await unlink(tmp).catch(() => {});
+      throw error;
+    }
     await this.object(key);
     return key;
   }
@@ -197,10 +210,16 @@ export class Journal {
 
   // Called only with the save queue held. A staged object is not a historical
   // version unless explicitly recorded, and a pending write can still need it.
-  async discardUnused(key: string) {
-    const used = this.db.prepare('SELECT 1 FROM versions WHERE object=? LIMIT 1').get(key);
-    if (used || this.pending().some(p => p.previous === key || p.candidate === key)) return;
-    await unlink(this.filename(key)).catch(() => {});
+  async discardUnused(...keys: string[]) {
+    const candidates = new Set(keys);
+    for (const p of this.pending()) {
+      candidates.delete(p.previous);
+      candidates.delete(p.candidate);
+    }
+    const used = this.db.prepare('SELECT 1 FROM versions WHERE object=? LIMIT 1');
+    for (const key of candidates) {
+      if (!used.get(key)) await unlink(this.filename(key)).catch(() => {});
+    }
   }
 
   // Called under the same single-writer queue as prepare and finish. Keep the
@@ -208,6 +227,12 @@ export class Journal {
   async prune() {
     const { maxVersions, maxDays, maxTotalMiB } = this.limits;
     const oldest = Date.now() - maxDays * 86400000;
+    // Counting shared blobs more than once gives a conservative upper bound:
+    // skip ranking only when all limits are certainly met.
+    const usage = this.db.prepare('SELECT min(time) AS oldest, total(size) AS bytes FROM versions').get()!;
+    if (usage.oldest === null ||
+        (Number(usage.oldest) >= oldest && Number(usage.bytes) <= maxTotalMiB * 1048576 &&
+         !this.db.prepare('SELECT 1 FROM versions GROUP BY doc HAVING count(*) > ? LIMIT 1').get(maxVersions))) return;
     const rows = this.db.prepare(`
       SELECT version,object,time,size,ROW_NUMBER() OVER(PARTITION BY doc ORDER BY time DESC,rowid DESC) AS position
       FROM versions ORDER BY time ASC,rowid ASC

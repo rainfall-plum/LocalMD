@@ -7,7 +7,7 @@ import path from 'node:path'
 import {z} from 'zod'
 import {Storage} from './storage.js'
 import {Leases,fail,secret} from './leases.js'
-import {Diagrams,archiveImage,inspectImage} from './media.js'
+import {Diagrams,archiveImage,inspectImageForArchive} from './media.js'
 import type {Config} from './config.js'
 
 const key=z.string().min(1).max(256)
@@ -91,9 +91,11 @@ export async function createServer(cfg:Config){
   })
   const doc='/api/docs/:id'
   type Doc={Params:{id:string,branch:string,version:string}}
-  app.get<Doc>(doc,async req=>{
-    const id=req.params.id
-    return {...await files.read(id),drafts:await files.drafts(id)}
+  app.get<Doc>(doc,async(req,res)=>{
+    const match=req.headers['if-none-match']
+    const snap=await files.snapshot(req.params.id,instanceId,typeof match==='string'?match:undefined)
+    res.header('ETag',snap.etag)
+    return snap.body ?? res.code(304).send()
   })
   app.post<Doc>(doc+'/lease',async req=>{
     const data=z.object({action:z.enum(['renew','acquire','release','takeover']),tabId:key,token:key.optional()}).parse(req.body)
@@ -141,12 +143,12 @@ export async function createServer(cfg:Config){
   app.get<Doc>(doc+'/images',async(req,res)=>{
     const {path:src}=z.object({path:z.string().max(32768)}).parse(req.query)
     const data=await files.readImage(req.params.id,src)
-    const ext=await inspectImage(data)
+    const {extension,archive}=await inspectImageForArchive(data)
     try{
-      const asset=await archiveImage(cfg,await files.pathFor(req.params.id),data)
+      const asset=await archive(cfg,await files.pathFor(req.params.id))
       res.header('X-LocalMD-Asset',encodeURIComponent(asset.path))
     }catch{res.header('X-LocalMD-Archive','unavailable')}
-    return res.type('image/'+(ext==='jpg'?'jpeg':ext)).send(data)
+    return res.type('image/'+(extension==='jpg'?'jpeg':extension)).send(data)
   })
   await files.start()
   return {
