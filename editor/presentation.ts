@@ -15,6 +15,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   const toggle=(open:boolean, notify=false, restore=false)=>{
     if(open===!outline.hidden) return
     const focusWasInside=outline.contains(document.activeElement)
+    if(!open)hideOutlineTitle()
     outline.hidden=!open;rail.setAttribute('aria-expanded',String(open))
     let returnToHost=false
     if(open){
@@ -36,6 +37,34 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   const rail=button('',()=>toggle(outline.hidden,true)); rail.id='lmd-outline-rail'; rail.hidden=true
   rail.setAttribute('aria-label','文档大纲'); rail.title='文档大纲'; rail.setAttribute('aria-controls',outline.id); rail.setAttribute('aria-expanded','false')
   document.body.append(rail,outline)
+  // Keep headings whole for navigation and assistive technology. The visual
+  // hint lives outside the scrolling list so it isn't clipped at its edges.
+  const hint=document.createElement('div');hint.id='lmd-outline-title';hint.hidden=true;hint.setAttribute('aria-hidden','true')
+  document.body.append(hint)
+  let hintRow:HTMLButtonElement|undefined
+  function hideOutlineTitle(){hintRow=undefined;hint.hidden=true}
+  function showOutlineTitle(row:HTMLButtonElement){
+    if(outline.hidden||!list.contains(row)||row.scrollWidth<=row.clientWidth)return hideOutlineTitle()
+    const b=row.getBoundingClientRect(),n=list.getBoundingClientRect(),p=outline.getBoundingClientRect()
+    if(b.top>=n.bottom||b.bottom<=n.top)return hideOutlineTitle()
+    hintRow=row;hint.textContent=row.textContent;hint.hidden=false
+    const margin=8,gap=6,{width,height}=hint.getBoundingClientRect()
+    const left=p.left-width-gap>=margin?p.left-width-gap:b.left
+    const top=left<b.left?b.top:b.bottom+gap+height<=innerHeight-margin?b.bottom+gap:b.top-height-gap
+    hint.style.left=Math.max(margin,Math.min(left,innerWidth-width-margin))+'px'
+    hint.style.top=Math.max(margin,Math.min(top,innerHeight-height-margin))+'px'
+  }
+  const rowFrom=(e:Event)=>e.target instanceof Element?e.target.closest<HTMLButtonElement>('button'):null
+  list.addEventListener('pointerover',e=>{const row=rowFrom(e);if(row&&e.pointerType!=='touch')showOutlineTitle(row)})
+  list.addEventListener('pointerleave',()=>{
+    const row=document.activeElement
+    if(row instanceof HTMLButtonElement&&list.contains(row)&&row.matches(':focus-visible'))showOutlineTitle(row)
+    else hideOutlineTitle()
+  })
+  list.addEventListener('focusin',e=>{const row=rowFrom(e);if(row?.matches(':focus-visible'))showOutlineTitle(row)})
+  list.addEventListener('focusout',hideOutlineTitle)
+  list.addEventListener('click',hideOutlineTitle)
+  list.addEventListener('scroll',()=>{if(hintRow)showOutlineTitle(hintRow)})
   // Click rather than pointerdown: a touch scroll/drag isn't a dismissal.
   // Never swallow the event or restore focus on light dismiss: the user may
   // be placing the caret, selecting text, or activating another control.
@@ -101,6 +130,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   // A different editor/reader pane must never keep clickable headings from the
   // previous one while Vditor rebuilds (split preview is asynchronous).
   function resetHeadings(){
+    hideOutlineTitle()
     clearTimeout(timer);timer=0;headings=[];visibleIndexes=undefined;signature='';displayed=-1
     if(list.contains(document.activeElement))outline.focus({preventScroll:true})
     list.replaceChildren();const pending=document.createElement('p');pending.textContent='正在读取标题…';list.append(pending)
@@ -115,11 +145,12 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     const descriptors=headings.map(h=>[Number(h.tagName[1]),title(h)] as const)
     const next=JSON.stringify(descriptors); const same=signature===next
     if(!same) {
+      hideOutlineTitle()
       signature=next;displayed=-1
       const frag=document.createDocumentFragment(); const focused=list.contains(document.activeElement)?Array.prototype.indexOf.call(list.children,document.activeElement):-1
       descriptors.forEach(([level,text],index)=>{
         const b=button(text||'无标题',()=>{headings[index]?.dispatchEvent(new Event('lmd-reveal',{bubbles:true}));headings[index]?.scrollIntoView({block:'start',behavior:'instant'}); mark()})
-        b.style.setProperty('--level',String(level)); b.title=text;frag.append(b)
+        b.style.setProperty('--level',String(level));frag.append(b)
       }); list.replaceChildren(frag)
       if(!outline.hidden && (focused>=0 || document.activeElement===outline)){
         const next=list.children[Math.min(Math.max(0,focused),list.children.length-1)] as HTMLElement|undefined
@@ -139,7 +170,11 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   outline.addEventListener('keydown',e=>{
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){
       const items=[...list.querySelectorAll('button')],i=items.indexOf(document.activeElement as HTMLButtonElement)
-      if(i>=0){e.preventDefault();items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length].focus()}
+      if(i>=0){
+        e.preventDefault()
+        const next=items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length]
+        next.focus();showOutlineTitle(next)
+      }
     }
   })
   // Modal displays only blob URLs already decoded by LocalMD, never document
@@ -208,7 +243,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     html.dataset.toolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'
     positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
   }
-  window.addEventListener('resize',()=>{hideCode();positionOutline();schedule()})
+  window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule()})
   window.addEventListener('pagehide',()=>{observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
   return {apply,schedule,resetHeadings,ready(){positionTools();schedule()}}
 }

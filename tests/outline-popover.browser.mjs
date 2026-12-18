@@ -50,12 +50,12 @@ try{
       await frame.locator('.vditor-wysiwyg > .vditor-reset[contenteditable=true]').waitFor();await visible.locator('h1').waitFor();await links.first().waitFor({state:'attached'})
       await open(mobile)
       const geometry=await pane.evaluate(p=>{
-        const b=p.getBoundingClientRect(), nav=p.querySelector('nav'), long=nav.children[2],cs=getComputedStyle(long),r=document.createRange();r.selectNodeContents(long)
-        const lb=long.getBoundingClientRect(),frames=[...r.getClientRects()]
+        const b=p.getBoundingClientRect(), nav=p.querySelector('nav'), long=nav.children[2],cs=getComputedStyle(long)
+        const lb=long.getBoundingClientRect()
         return {pane:{x:b.x,y:b.y,w:b.width,h:b.height},vw:innerWidth,vh:innerHeight,navH:nav.clientHeight,navScrollH:nav.scrollHeight,
-          longFits:frames.every(k=>k.left>=lb.left-1&&k.right<=lb.right+1&&k.top>=lb.top-1&&k.bottom<=lb.bottom+1),
+          truncated:long.scrollWidth>long.clientWidth&&cs.textOverflow==='ellipsis',singleLine:cs.whiteSpace==='nowrap'&&lb.height<=nav.children[1].getBoundingClientRect().height+1,
           lineHeight:parseFloat(cs.lineHeight),longH:lb.height,active:nav.querySelector('[aria-current]')?.textContent,
-          longTitle:long.title,viewportHorizontalScroll:document.documentElement.scrollWidth>innerWidth}
+          longTitle:long.textContent,viewportHorizontalScroll:document.documentElement.scrollWidth>innerWidth}
       })
       await snapshot('opened')
       const target=visible.locator('p').first()
@@ -65,10 +65,22 @@ try{
       const caret=await visible.evaluate(e=>({inEditor:e.contains(document.activeElement),selection:e.contains(getSelection()?.anchorNode),active:document.activeElement?.outerHTML.slice(0,160),anchor:getSelection()?.anchorNode?.nodeName,editable:e.isContentEditable}));assert.ok(caret.inEditor&&caret.selection,JSON.stringify(caret))
       const b=geometry.pane
       assert.ok(b.x>=0&&b.y>=0&&b.x+b.w<=geometry.vw+1&&b.y+b.h<=geometry.vh+1)
-      assert.ok(geometry.longFits&&!geometry.viewportHorizontalScroll&&geometry.longH>geometry.lineHeight*1.9&&geometry.navScrollH>geometry.navH)
+      assert.ok(geometry.truncated && geometry.singleLine && !geometry.viewportHorizontalScroll && geometry.navScrollH>geometry.navH,JSON.stringify(geometry))
+      assert.equal(geometry.longTitle,long)
+      await open(mobile)
+      const hint=frame.locator('#lmd-outline-title')
+      await links.nth(1).focus();await page.keyboard.press('ArrowDown')
+      await hint.waitFor();assert.equal(await hint.textContent(),long)
+      assert.ok(await hint.evaluate(e=>{const b=e.getBoundingClientRect();return b.x>=0&&b.y>=0&&b.right<=innerWidth+1&&b.bottom<=innerHeight+1}))
+      await page.keyboard.press('ArrowUp');await hint.waitFor({state:'hidden'})
+      if(!mobile){
+        await links.nth(2).hover();await hint.waitFor();assert.equal(await hint.textContent(),long)
+        await pane.locator('.lmd-outline-head').hover();await hint.waitFor({state:'hidden'})
+      }
       assert.equal(geometry.active,'Outline Fixture')
       assert.ok(b.w <= 248 && b.w >= 232 && geometry.navH <= 408, JSON.stringify(geometry))
       assert.equal(await pane.locator('.lmd-outline-head button').count(),0,'no redundant close control')
+      await escape();await closed()
       await snapshot('outside')
       await open(mobile);await links.first().focus();await page.keyboard.press('ArrowDown')
       assert.ok(await focused(links.nth(1)),'ArrowDown skips directly to the next heading')
