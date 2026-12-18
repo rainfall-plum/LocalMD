@@ -237,7 +237,7 @@ function App(){
           <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>{setFull(!full);writePref('fullWidth',!full)}} toggleOutline={()=>setOutline(!outline)} toggleReading={()=>{if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}setReading(!reading)}}/>
         </div>
       </header>
-      {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>文件变更监听暂时中断，正在重连。外部修改可能尚未显示。</span></div>}
+      {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
       <Tabs/>
       {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar,resolvedTheme,setOutline,search}}/>:<Empty/>}
     </main>

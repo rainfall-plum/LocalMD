@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { diffLines } from 'diff'
+import { compareVersions } from './version-diff'
 import { AlertTriangle, ArchiveRestore, Check, Copy as CopyIcon, FileClock, FileText, Images, HardDrive, LoaderCircle, Monitor, Settings2, X } from 'lucide-react'
 import { api, archivedImage, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
 import { imageTargets, replaceImage } from './imageRefs'
@@ -89,18 +89,11 @@ function Busy({ children }: { children: ReactNode }) {
   return <span className="panel-busy" role="status"><LoaderCircle size={15} className="spin" aria-hidden="true" />{children}</span>
 }
 
-function compare(a: string, b: string) {
-  if (a.length + b.length < 1_000_000) {
-    const diff = diffLines(a, b, { timeout: 120 })
-    if (diff) return diff
-  }
-  return [{ value: a, added: false, removed: true }, { value: b, added: true, removed: false }]
-}
-
 function Diff({ from, to, before, after }: { from: string; to: string; before: string; after: string }) {
-  const parts = useMemo(() => compare(from, to), [from, to])
+  const {parts,approximate} = useMemo(() => compareVersions(from, to), [from, to])
   return <div className="diff" role="region" aria-label={before + "与" + after + "的差异"}>
     <div className="legend"><span className="removed">− {before}</span><span className="added">+ {after}</span></div>
+    {approximate && <p className="panel-context">差异范围较大，已按区段标示；区段内可能包含未改动的行。</p>}
     <pre tabIndex={0} aria-label="差异内容">{parts.map((part, i) => <span className={part.added ? 'added' : part.removed ? 'removed' : ''} key={i}>{part.value}</span>)}</pre>
   </div>
 }

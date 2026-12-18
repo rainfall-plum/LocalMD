@@ -1,3 +1,4 @@
+import { watchEvents } from './watch-events'
 import {
   api, ApiError, docPath, fullPath, message, nameOf, startSession, upload,
   type Catalog, type Draft, type Entry, type Lease, type Mode, type Session, type Snapshot,
@@ -16,6 +17,7 @@ class Workspace {
   loading = true
   online = false
   eventStreamInterrupted = false
+  eventSessionExpired = false
   fatal = ''
   tabs: BufferDoc[] = []
   active?: BufferDoc
@@ -53,24 +55,30 @@ class Workspace {
   async init() {
     try {
       this.session = await startSession()
-      const events = new EventSource('/api/events')
-      events.onopen = () => {
-        this.online = true
-        this.eventStreamInterrupted = false
-        if (!this.loading) this.resync()
-        this.update()
-      }
-      events.onerror = () => { this.online = false; this.eventStreamInterrupted = true; this.update() }
-      events.onmessage = event => {
-        const data: DiskEvent = JSON.parse(event.data)
-        const doc = this.tabs.find(d => d.id === data.docId)
-        if (data.type === 'lease.revoked') {
-          if (doc?.lease && (data.epoch === undefined || data.epoch > doc.lease.epoch)) doc.revoke()
-        } else {
-          if (data.type === 'doc.changed') void doc?.check()
-          this.scheduleCatalog()
-        }
-      }
+      watchEvents({
+        connected: () => {
+          this.online = true
+          this.eventStreamInterrupted = this.eventSessionExpired = false
+          if (!this.loading) this.resync()
+          this.update()
+        },
+        interrupted: expired => {
+          this.online = false
+          this.eventStreamInterrupted = true
+          this.eventSessionExpired = expired
+          this.update()
+        },
+        message: event => {
+          const data: DiskEvent = JSON.parse(event.data)
+          const doc = this.tabs.find(d => d.id === data.docId)
+          if (data.type === 'lease.revoked') {
+            if (doc?.lease && (data.epoch === undefined || data.epoch > doc.lease.epoch)) doc.revoke()
+          } else {
+            if (data.type === 'doc.changed') void doc?.check()
+            this.scheduleCatalog()
+          }
+        },
+      })
       await this.refresh()
       window.setInterval(() => {
         for (const doc of this.tabs) void doc.renew()

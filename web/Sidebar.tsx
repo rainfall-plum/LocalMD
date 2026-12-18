@@ -114,12 +114,33 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
   const [allRecent, setAllRecent] = useState(false)
   const { catalog, active } = ws
   useEffect(()=>{if(request){setSearching(true);setQuery(request.term);setCursor(0);input.current?.focus()}},[request,input])
-  const filter = query.trim().toLowerCase()
+  // Explorer copies native paths (often quoted), while the catalog stores
+  // logical root IDs and slash-separated relative names. Resolve only against
+  // the configured roots, never by reading the pasted path from disk.
+  const filter=useMemo(()=>{
+    const q=query.trim().replace(/^"([^"]+)"$/,'$1').replaceAll('\\','/').toLowerCase()
+    for(const root of catalog.roots){
+      const base=root.path.replaceAll('\\','/').replace(/\/+$/,'').toLowerCase()
+      if(base && (q===base||q.startsWith(base+'/')))return {text:q.slice(base.length).replace(/^\//,''),rootId:root.id}
+    }
+    return {text:q}
+  },[query,catalog.roots])
   const trees = useMemo(() => buildTree(catalog), [catalog])
   const treeRows=useMemo(()=>rowsOf(trees,closed),[trees,closed])
-  const rows=useMemo<Row[]>(()=>searching
-    ? catalog.docs.filter(f=>fullPath(f).toLowerCase().includes(filter)).map(file=>({file,depth:0,key:file.docId}))
-    : [],[searching,filter,catalog.docs])
+  const rows=useMemo<Row[]>(()=>{
+    if(!searching)return []
+    const matches:Row[]=[]
+    for(const file of catalog.docs){
+      if(filter.rootId!==undefined && file.rootId!==filter.rootId)continue
+      const candidate=(filter.rootId!==undefined?file.path:fullPath(file)).toLowerCase()
+      const row={file,depth:0,key:file.docId}
+      // A complete pasted path denotes that document, even if a more
+      // recently changed "file.md.backup.md" starts with the same path.
+      if(candidate===filter.text && (filter.rootId!==undefined||filter.text.includes('/')))return [row]
+      if(filter.rootId!==undefined?candidate.startsWith(filter.text):candidate.includes(filter.text))matches.push(row)
+    }
+    return matches
+  },[searching,filter,catalog.docs])
   useEffect(() => {
     if (active) setClosed(old => { const next=[...old].filter(key => !active.label.startsWith(key + '/'));return next.length === old.size ? old : new Set(next) })
   }, [active])
@@ -190,9 +211,9 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
     {treeRows.length ? <FileTree rows={treeRows} toggle={toggle} onOpen={onOpen} hidden={searching} />
       : <p className="muted empty-small" hidden={searching}>暂无目录</p>}
     {searching&&<section className="search-results" ref={resultsBox} aria-label="快速搜索">
-      <div className="search-heading"><span>{filter?'搜索结果':'最近修改'}</span><span aria-live="polite">{rows.length} 个</span></div>
+      <div className="search-heading"><span>{query.trim()?'搜索结果':'最近修改'}</span><span aria-live="polite">{rows.length} 个</span></div>
       {rows.length ? <FileTree rows={rows} toggle={toggle} onOpen={accept} cursor={current} />
-        : <div className="search-empty"><div id="quick-results" role="listbox" aria-label="搜索结果"/><div id="quick-empty-description"><p>没有匹配的文件</p><p className="muted">{filter?'试试简短的文件名或目录名。':'当前没有可搜索的文件。'}</p></div></div>}
+        : <div className="search-empty"><div id="quick-results" role="listbox" aria-label="搜索结果"/><div id="quick-empty-description"><p>没有匹配的文件</p><p className="muted">{query.trim()?'试试简短的文件名或目录名。':'当前没有可搜索的文件。'}</p></div></div>}
       <div className="search-hints" aria-hidden="true"><span><kbd>↑ ↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
     </section>}
     <footer className="side-bottom"><button className="nav-settings" title="设置" onClick={() => ws.dialog('settings')}><Settings2 size={16} />设置</button>

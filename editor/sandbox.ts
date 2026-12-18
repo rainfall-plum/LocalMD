@@ -295,7 +295,16 @@ bridge.localDiagram = pane => {
 // Lute pads table cells and expands the separator row. Keep the original layout
 // for untouched tables, without suppressing edits to cell text or column alignment.
 const table = /^( *)\|[^\n]*\|[ \t]*\n\1\|[ \t:\-|]+\|[ \t]*(?:\n\1\|[^\n]*\|[ \t]*)*/gm
+// Inspect only the adjacent line. Anchored suffix regexes over everything
+// before each table rescan large documents and become quadratic as tables grow.
+function precedingGap(text:string,at:number,min:number) {
+  let i=at
+  while(i>0 && text.charCodeAt(i-1)===10)i--
+  if(i===0||at-i<min)return undefined
+  return {previous:text.slice(text.lastIndexOf('\n',i-1)+1,i),count:at-i}
+}
 function rememberTables(original: string, serialized: string) {
+  if(mode==='sv'){tableLayout=[];return}
   const a = Array.from(original.matchAll(table)), b = Array.from(serialized.matchAll(table))
   const compact = (s: string) => s.split('\n').map((line, row) => line.split('|').map(cell =>
     row === 1 ? cell.trim().replace(/-+/g, '-') : cell.trim()).join('|')).join('\n')
@@ -304,11 +313,10 @@ function rememberTables(original: string, serialized: string) {
     // Lute's IR serializer inserts *one extra* LF before a top-level table.
     // Remember only identified, unchanged tables with the exact same preceding
     // line; never normalize unrelated blank lines, nested tables, or new tables.
-    const before=original.slice(0,left.index).match(/([^\n]+)(\n{2,})$/)
-    const after=serialized.slice(0,right.index).match(/([^\n]+)(\n{3,})$/)
-    const gap=mode==='ir' && same && left[0].startsWith('|') && before && after &&
-      before[1]===after[1] && before[2].length+1===after[2].length ?
-      {previous:before[1], count:before[2].length}:undefined
+    const candidate=mode==='ir' && same && left[0].startsWith('|')
+    const before=candidate?precedingGap(original,left.index!,2):undefined
+    const after=before?precedingGap(serialized,right.index!,3):undefined
+    const gap=before && after && before.previous===after.previous && before.count+1===after.count?before:undefined
     return {original:same?left[0]:right[0],aligned:right[0],gap}
   }):[]
 }
@@ -320,8 +328,8 @@ function restoreFormatting(serialized:string) {
     const record=tableLayout[index++],unchanged=record?.aligned===match[0]
     const gap=unchanged?record.gap:undefined
     if(gap){
-      const found=prefix.match(/([^\n]+)(\n{3,})$/)
-      if(found && found[1]===gap.previous && found[2].length===gap.count+1)prefix=prefix.slice(0,-1)
+      const found=precedingGap(prefix,prefix.length,3)
+      if(found && found.previous===gap.previous && found.count===gap.count+1)prefix=prefix.slice(0,-1)
     }
     parts.push(prefix,unchanged?record.original:match[0]);end=match.index!+match[0].length
   }
@@ -434,10 +442,13 @@ function mount(state: State) {
     after: () => {
       if (!editor || localEpoch !== epoch) return
       try {
-        rememberTables(source, mode === 'sv' ? source : editor.getValue())
-        const serialized=mode==='sv'?source:restoreFormatting(editor.getValue())
+        // Mount is synchronous here: one snapshot suffices for the table,
+        // fold, and source-protection checks; don't parse the same rich DOM three times.
+        const initial=mode==='sv'?source:editor.getValue()
+        rememberTables(source,initial)
+        const serialized=mode==='sv'?source:restoreFormatting(initial)
         foldLayout=foldSpacing(source,serialized)
-        compareConversion(source, text())
+        compareConversion(source,mode==='sv'?source:preserveFold(initial))
         permissions()
         const current = editor.vditor[mode]!.element
         current.scrollTop = ratio * Math.max(0, current.scrollHeight - current.clientHeight)
