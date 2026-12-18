@@ -37,6 +37,13 @@ function Panel({ title, subtitle, context, children, wide = false, variant, onDi
   return <dialog ref={ref} className={'md-panel' + (wide ? ' wide' : '') + (variant ? ' md-panel-' + variant : '')} aria-labelledby={id} aria-describedby={context ? id + '-context' : undefined}
     onCancel={e => { e.preventDefault(); onDismiss() }}
     onKeyDown={e => {
+      // Handle keyboard dismissal before the browser's native close watcher.
+      // Repeated Esc can otherwise close a dialog even after a previous cancel was vetoed.
+      // Leave IME candidate windows and native select popups to the browser.
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing &&
+          e.nativeEvent.keyCode !== 229 && !(e.target instanceof HTMLSelectElement)) {
+        e.preventDefault(); e.stopPropagation(); if (!e.repeat) onDismiss(); return
+      }
       if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return
       const items = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')].filter(el => {
         if (!el.getClientRects().length || el.tabIndex < 0) return false
@@ -105,21 +112,34 @@ function Conflict({ doc }: { doc: BufferDoc }) {
   const [text, setText] = useState(doc.text)
   const [reviewedRev, setReviewedRev] = useState(incoming.baseRev)
   const stale = reviewedRev !== incoming.baseRev
-  const [confirmExit, setConfirmExit] = useState(false)
+  const [confirmExit, setConfirmExit] = useState<'dismiss' | 'switch'>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const editedMerge = useRef(false)
   const mergeField = useRef<HTMLTextAreaElement>(null)
   const safeChoice = useRef<HTMLButtonElement>(null)
+  const mergeToggle = useRef<HTMLButtonElement>(null)
+  const focusToggle = useRef(false)
   const leave = () => {
     if (busy) return
-    if (editedMerge.current && text !== doc.text) setConfirmExit(true)
+    if (confirmExit) { setConfirmExit(undefined); return }
+    if (editedMerge.current && text !== doc.text) setConfirmExit('dismiss')
     else dismiss()
   }
   useLayoutEffect(() => {
     if (confirmExit) safeChoice.current?.focus({ preventScroll: true })
     else if (manual) mergeField.current?.focus()
+    else if (focusToggle.current) { focusToggle.current = false; mergeToggle.current?.focus({ preventScroll: true }) }
   }, [confirmExit, manual])
+  const toggleMerge = () => {
+    if (!manual) { setManual(true); return }
+    if (editedMerge.current && text !== doc.text) { setConfirmExit('switch'); return }
+    setManual(false)
+  }
+  const discardMerge = () => {
+    if (confirmExit === 'dismiss') { dismiss(); return }
+    focusToggle.current = true; setText(doc.text); editedMerge.current = false; setConfirmExit(undefined); setManual(false)
+  }
   async function resolve(content?: string) {
     if (busy || stale || confirmExit || !doc.writable) return
     setError(''); setBusy(true)
@@ -147,13 +167,13 @@ function Conflict({ doc }: { doc: BufferDoc }) {
       {manual && <label className="merge">合并结果<textarea ref={mergeField} spellCheck={false} readOnly={busy} value={text} onChange={e => { editedMerge.current = true; setText(e.target.value) }} /></label>}
       {(error || doc.draftError || doc.error) && <p className="panel-callout panel-error" role="alert">{error || doc.draftError || doc.error}</p>}
     </div>
-    {confirmExit ? <PanelActions detail={<p className="panel-error-text" role="alert">关闭会放弃尚未应用的手动合并文本，原文件不会改变。</p>}>
-      <button ref={safeChoice} className="plain" onClick={() => setConfirmExit(false)}>继续合并</button>
-      <button className="plain danger" onClick={dismiss}>放弃这次合并</button>
+    {confirmExit ? <PanelActions detail={<p className="panel-error-text" role="alert">{confirmExit === 'switch' ? '退出合并会放弃尚未应用的手动合并文本，原文件不会改变。' : '关闭会放弃尚未应用的手动合并文本，原文件不会改变。'}</p>}>
+      <button ref={safeChoice} className="plain" onClick={() => setConfirmExit(undefined)}>继续合并</button>
+      <button className="plain danger" onClick={discardMerge}>放弃这次合并</button>
     </PanelActions> : <PanelActions
       detail={busy ? <Busy>正在处理版本…</Busy> : !doc.writable ? '当前只读，无法应用版本。' : stale ? '核对最新磁盘版后才能应用。' :
         manual ? '保存合并结果会写入原文件。' : '采用磁盘版不会写回文件；保留我的版本会写入原文件。'}
-      secondary={<button className="plain" disabled={busy} onClick={() => setManual(!manual)}>{manual ? '退出合并' : '手动合并'}</button>}>
+      secondary={<button ref={mergeToggle} className="plain" disabled={busy} onClick={toggleMerge}>{manual ? '退出合并' : '手动合并'}</button>}>
       {!manual && <button className="plain" disabled={unavailable} onClick={() => void resolve()}>采用磁盘版</button>}
       <button className="primary" disabled={unavailable} onClick={() => void resolve(manual ? text : doc.text)}>{manual ? '保存合并结果' : '保留我的版本'}</button>
     </PanelActions>}
@@ -168,6 +188,9 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
   const [confirm, setConfirm] = useState<{ action: 'delete' | 'restore'; signature: string }>()
   const [busy, setBusy] = useState(false)
   const cancelConfirm = useRef<HTMLButtonElement>(null)
+  const restoreButton = useRef<HTMLButtonElement>(null)
+  const discardButton = useRef<HTMLButtonElement>(null)
+  const restoreFocus = useRef<'delete' | 'restore' | undefined>(undefined)
   const entries = drafts ? doc.drafts.map(d => ({ time: d.updatedAt, size: new Blob([d.text]).size, version: d.branch })) : versions
   const selected = entries?.find(entry => entry.version === selection) ?? entries?.[0]
   const draft = drafts ? doc.drafts.find(d => d.branch === selected?.version) : undefined
@@ -193,9 +216,15 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
     }).catch(e => { if (live) setError(message(e)) })
     return () => { live = false }
   }, [version, doc])
-  useLayoutEffect(() => { if (pending) cancelConfirm.current?.focus({ preventScroll: true }) }, [pending])
+  useLayoutEffect(() => {
+    if (pending) { cancelConfirm.current?.focus({ preventScroll: true }); return }
+    const target = restoreFocus.current
+    restoreFocus.current = undefined
+    if (target) (target === 'delete' ? discardButton : restoreButton).current?.focus({ preventScroll: true })
+  }, [pending])
+  const cancelPending = () => { restoreFocus.current = pending; setConfirm(undefined) }
   const allow = doc.editable && !doc.dirty && !doc.saving && text !== undefined
-  const leave = () => { if (busy) return; if (pending) setConfirm(undefined); else dismiss() }
+  const leave = () => { if (busy) return; if (pending) cancelPending(); else dismiss() }
   async function discard() {
     if (busy || !draft || !doc.writable || !signature) return
     if (pending !== 'delete') { setConfirm({ action: 'delete', signature }); return }
@@ -231,15 +260,15 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
       </div>}
     </div>
     {pending ? <PanelActions detail={busy ? <Busy>正在丢弃草稿…</Busy> : <p className={pending === 'delete' ? 'panel-error-text' : ''} role="status">{pending === 'delete' ? '所选草稿将永久丢弃，原文件不会改变。' : '所选版本将写入原文件，当前版本会先备份。'}</p>}>
-      <button ref={cancelConfirm} className="plain" disabled={busy} onClick={() => setConfirm(undefined)}>返回</button>
+      <button ref={cancelConfirm} className="plain" disabled={busy} onClick={cancelPending}>返回</button>
       {pending === 'delete'
         ? <button className="plain danger" disabled={busy || !doc.writable} onClick={() => void discard()}>确认永久丢弃</button>
         : <button className="primary" disabled={!allow} onClick={restore}>确认写入原文件</button>}
     </PanelActions> : <PanelActions
       detail={doc.dirty ? '请先保存当前修改。' : !doc.editable && selected ? '当前文档只读，无法恢复。' : undefined}
-      secondary={draft && <button className="plain danger" disabled={!doc.writable} onClick={() => void discard()}>丢弃草稿</button>}>
+      secondary={draft && <button ref={discardButton} className="plain danger" disabled={!doc.writable} onClick={() => void discard()}>丢弃草稿</button>}>
       <button className="plain" onClick={dismiss}>取消</button>
-      {selected && <button className="primary" disabled={!allow} onClick={restore}>{drafts ? '恢复到编辑区' : '恢复此版本'}</button>}
+      {selected && <button ref={restoreButton} className="primary" disabled={!allow} onClick={restore}>{drafts ? '恢复到编辑区' : '恢复此版本'}</button>}
     </PanelActions>}
   </Panel>
 }
@@ -250,17 +279,12 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
   const [previewPath, setPreviewPath] = useState('')
   const [actualSize, setActualSize] = useState(false)
   const thumbs = useRef(new Map<string, HTMLButtonElement>())
-  const returnTo = useRef('')
+  const proposalButtons = useRef(new Map<string, HTMLButtonElement>())
+  const proposalBack = useRef<HTMLButtonElement>(null)
+  const returnTo = useRef<{ path: string; from: 'proposal' | 'preview' } | undefined>(undefined)
   const zoomToggle = useRef<HTMLButtonElement>(null)
   const preview = previewPath ? items.find(item => item.path === previewPath && item.src) : undefined
-  const closePreview = () => { returnTo.current = previewPath; setPreviewPath(''); setActualSize(false) }
-  useLayoutEffect(() => {
-    if (preview) zoomToggle.current?.focus({ preventScroll: true })
-    else if (returnTo.current && thumbs.current.has(returnTo.current)) {
-      thumbs.current.get(returnTo.current)?.focus({ preventScroll: true })
-      returnTo.current = ''
-    }
-  }, [preview])
+  const closePreview = () => { returnTo.current = { path: previewPath, from: 'preview' }; setPreviewPath(''); setActualSize(false) }
   const [error, setError] = useState('')
   const paths = useMemo(() => [...new Set(imageTargets(doc.text).map(m => m.path))].reverse(), [doc.text])
   useEffect(() => {
@@ -284,12 +308,13 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
     void load()
     return () => { live = false; urls.forEach(src => URL.revokeObjectURL(src)) }
   }, [doc, paths])
-  const leaveProposal = () => { returnTo.current = proposal?.path ?? ''; setProposal(undefined) }
+  const leaveProposal = () => { if (proposal) returnTo.current = { path: proposal.path, from: 'proposal' }; setProposal(undefined) }
   useLayoutEffect(() => {
-    if (!preview && !proposal && returnTo.current && thumbs.current.has(returnTo.current)) {
-      thumbs.current.get(returnTo.current)?.focus({ preventScroll: true })
-      returnTo.current = ''
-    }
+    if (preview) { zoomToggle.current?.focus({ preventScroll: true }); return }
+    if (proposal) { proposalBack.current?.focus({ preventScroll: true }); return }
+    const origin = returnTo.current
+    returnTo.current = undefined
+    if (origin) (origin.from === 'proposal' ? proposalButtons : thumbs).current.get(origin.path)?.focus()
   }, [preview, proposal])
   const staleProposal = !!proposal && proposal.base !== doc.text
   return <Panel wide lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : dismiss}
@@ -308,7 +333,8 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
           <span className="gallery-path" title={item.path}>{item.path}</span>
           {item.src && (!item.managed ? <small className="bad">集中库不可用</small> : item.path === item.managed
             ? <small><Check size={13} /> 已入库</small>
-            : <button className="plain" disabled={!doc.editable} onClick={() => {
+            : <button className="plain" disabled={!doc.editable}
+              ref={el => { if (el) proposalButtons.current.set(item.path, el); else proposalButtons.current.delete(item.path) }} onClick={() => {
               const base = doc.text
               const next = replaceImage(base, item.path, item.managed!)
               if (next === base) setError('无法定位原始引用，请在分屏模式手动修改。')
@@ -318,7 +344,7 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
     </div>
     <PanelActions detail={staleProposal ? <p className="panel-error-text" role="status">编辑区内容已变化，请返回并重新生成差异。</p> : undefined}
       secondary={preview && <button ref={zoomToggle} className="plain" aria-pressed={actualSize} onClick={() => setActualSize(!actualSize)}>{actualSize ? '适应窗口' : '查看原始尺寸'}</button>}>
-      <button className="plain" onClick={() => preview ? closePreview() : proposal ? leaveProposal() : dismiss()}>{preview ? '返回图片列表' : proposal ? '返回图片列表' : '关闭'}</button>
+      <button ref={proposalBack} className="plain" onClick={() => preview ? closePreview() : proposal ? leaveProposal() : dismiss()}>{preview ? '返回图片列表' : proposal ? '返回图片列表' : '关闭'}</button>
       {proposal && <button className="primary" disabled={!doc.editable || staleProposal}
         onClick={() => { doc.edit(proposal.next, true); dismiss() }}>应用到编辑区</button>}
     </PanelActions>

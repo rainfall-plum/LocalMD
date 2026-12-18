@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   AlertTriangle, BookOpen, Check, ChevronRight, Columns2, FileText, FolderOpen, History,
@@ -116,13 +116,21 @@ function App(){
   const [reading,setReading]=useState(false)
   const {theme,setTheme,resolvedTheme}=useTheme()
   const show=narrow?mobileOpen:desktopOpen
+  const focusAfterClose=useRef(false)
+  useLayoutEffect(()=>{
+    if(!show&&focusAfterClose.current){
+      focusAfterClose.current=false
+      document.querySelector<HTMLButtonElement>('.document-bar .expand')?.focus({preventScroll:true})
+    }
+  },[show])
   function showSidebar(value:boolean){
+    focusAfterClose.current=!value
     if(narrow)setMobileOpen(value);else {setDesktopOpen(value);writePref('sidebarOpen',value)}
-    if(!value){setRequest(undefined);requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.document-bar .expand')?.focus({preventScroll:true}))}
+    if(!value)setRequest(undefined)
   }
   function documentOpened(){
     setRequest(undefined)
-    if(narrow){setMobileOpen(false);requestAnimationFrame(()=>document.querySelector<HTMLElement>('.document-bar .expand')?.focus({preventScroll:true}))}
+    if(narrow)showSidebar(false)
   }
   function search(term=''){showSidebar(true);setRequest({term})}
   function changeWidth(v:number,persist:boolean){
@@ -153,7 +161,7 @@ function App(){
     if(!pane.contains(document.activeElement))pane.querySelector<HTMLButtonElement>('.brand button')?.focus()
     const handle=(event:KeyboardEvent)=>{
       if(event.isComposing||ws.modal||document.querySelector('dialog[open]'))return
-      if(event.key==='Escape'&&!event.defaultPrevented){event.preventDefault();setMobileOpen(false);setRequest(undefined);requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.document-bar .expand')?.focus())}
+      if(event.key==='Escape'&&!event.defaultPrevented){event.preventDefault();showSidebar(false)}
       if(event.key==='Tab'){
         const items=Array.from(pane.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),[tabindex="0"]')).filter(el=>el.tabIndex>=0&&el.getClientRects().length)
         if(items.length&&event.shiftKey&&document.activeElement===items[0]){event.preventDefault();items.at(-1)?.focus()}

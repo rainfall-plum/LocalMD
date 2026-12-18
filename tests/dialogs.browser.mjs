@@ -44,11 +44,14 @@ try {
   service = await createServer(cfg)
   await service.app.listen({ port: cfg.server.port, host: '127.0.0.1' })
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', headless: true })
-  const page = await browser.newPage({ viewport: { width: 1180, height: 820 } })
+  const context = await browser.newContext({ viewport: { width: 1180, height: 820 } })
+  const page = await context.newPage()
   await page.context().route(url => /^https?:/.test(url.href) && url.origin !== service.origin, route => route.abort())
   page.setDefaultTimeout(14000)
   await page.goto(service.ticket())
   await page.locator('iframe').waitFor()
+  const regressions=[]
+  const expectFocus=async(target,label)=>{ if(!await target.evaluate(e=>e===document.activeElement)) regressions.push(label) }
   const shot=async(name)=>{if(screenshots) await page.screenshot({path:path.join(screenshots,name+'.png'),animations:'disabled'})}
   const panelLayout=async(dlg,label)=>{
     if(phase==='before') return
@@ -98,6 +101,14 @@ try {
   await page.keyboard.press('Escape')
   await dlg.waitFor()
   assert.equal(await thumb.evaluate(el=>el===document.activeElement),true,'return to image entry')
+  const suggest=dlg.getByRole('button',{name:'改用集中副本',exact:true})
+  await suggest.focus();await page.keyboard.press('Enter')
+  const proposal=page.getByRole('dialog',{name:'确认图片引用',exact:true})
+  const rollback=proposal.getByRole('button',{name:'返回图片列表'})
+  await rollback.waitFor();await expectFocus(rollback,'image proposal: focus its safe return action')
+  await shot('image-proposal')
+  await page.keyboard.press('Escape');await dlg.waitFor()
+  await expectFocus(suggest,'image proposal: return focus to its invoking action')
   await page.keyboard.press('Escape')
   await dlg.waitFor({state:'hidden'})
   await page.getByRole('button', { name:'分屏预览', exact:true }).click()
@@ -112,6 +123,12 @@ try {
   await dlg.getByRole('button',{name:'恢复此版本',exact:true}).waitFor()
   await panelLayout(dlg,'history')
   await shot('history')
+  const restore=dlg.getByRole('button',{name:'恢复此版本',exact:true})
+  await restore.click()
+  const back=dlg.getByRole('button',{name:'返回',exact:true})
+  await expectFocus(back,'restore: initial focus on safe action')
+  await page.keyboard.press('Escape')
+  await restore.waitFor();await expectFocus(restore,'restore: cancellation returns focus to its invoking action')
   await page.keyboard.press('Escape')
   await dlg.waitFor({state:'hidden'})
 
@@ -130,7 +147,29 @@ try {
   const merge = dlg.getByRole('textbox', { name:'合并结果', exact:true })
   const merged = '# 保留这份手动合并文本'
   await merge.fill(merged)
-  await page.keyboard.press('Escape')
+  await dlg.getByRole('button',{name:'退出合并',exact:true}).click()
+  const keepMerge=dlg.getByRole('button',{name:'继续合并',exact:true})
+  if(await keepMerge.isVisible()) {
+    await page.keyboard.press('Escape')
+    assert.equal(await merge.inputValue(),merged,'Escape on a confirmation returns to editing')
+    await expectFocus(merge,'cancel merge discard: return to merge text')
+    await dlg.getByRole('button',{name:'退出合并',exact:true}).click()
+    await dlg.getByRole('button',{name:'放弃这次合并',exact:true}).click()
+    const toggle=dlg.getByRole('button',{name:'手动合并',exact:true})
+    await expectFocus(toggle,'confirmed discard: stay in conflict and return to manual merge action')
+    await toggle.click();assert.equal(await merge.inputValue(),'# 我的未保存版本\n')
+    await merge.fill(merged)
+  } else {
+    regressions.push('edited manual merge must be protected when switching back to version choices')
+    await dlg.getByRole('button',{name:'手动合并',exact:true}).click()
+  }
+  assert.equal(await merge.inputValue(),merged)
+  try { await page.keyboard.down('Escape'); await page.keyboard.down('Escape') }
+  finally { await page.keyboard.up('Escape') }
+  await dlg.getByRole('button', { name:'继续合并' }).waitFor({timeout:2000}).catch(async e=>{
+    await shot('unexpected-merge-escape')
+    throw new Error('Merge Escape: '+JSON.stringify(await dlg.evaluate(d=>({open:d.open,focus:document.activeElement?.outerHTML.slice(0,200),footer:d.querySelector('footer')?.innerText})).catch(()=>({mounted:false}))),{cause:e})
+  })
   await dlg.getByRole('button', { name:'继续合并' }).click()
   assert.equal(await merge.inputValue(), merged, 'leaving the manual merge requires explicit confirmation')
   await page.setViewportSize({ width:390, height:680 })
@@ -179,6 +218,29 @@ try {
     await page.keyboard.press('Escape')
     await dlg.waitFor({state:'hidden'})
   }
+  const other=await page.context().newPage()
+  try {
+    await other.setViewportSize({width:390,height:844})
+    await other.goto(service.origin)
+    const claim=other.getByRole('button',{name:'接管编辑',exact:true})
+    await claim.click()
+    const lease=other.getByRole('dialog',{name:'接管编辑权'})
+    await lease.waitFor();await panelLayout(lease,'takeover on narrow screen')
+    if(screenshots)await other.screenshot({path:path.join(screenshots,'takeover.png')})
+    await lease.getByRole('button',{name:'确认接管'}).click()
+    await other.getByRole('button',{name:'查看草稿',exact:true}).click()
+    const drafts=other.getByRole('dialog',{name:'恢复草稿'})
+    const erase=drafts.getByRole('button',{name:'丢弃草稿',exact:true})
+    await panelLayout(drafts,'drafts on narrow screen')
+    await erase.click()
+    await expectFocus(drafts.getByRole('button',{name:'返回',exact:true}),'draft confirmation: initially select safe action')
+    if(screenshots)await other.screenshot({path:path.join(screenshots,'draft-confirm.png')})
+    await other.keyboard.press('Escape')
+    await expectFocus(erase,'draft confirmation: return to invoking action')
+    await other.keyboard.press('Escape');await drafts.waitFor({state:'hidden'})
+    assert.equal(await readFile(file,'utf8'),external,'no takeover or cancelled draft action may modify the original')
+  } finally {await other.close()}
+  assert.deepEqual(regressions,[],'Dialog interaction regressions')
   console.log('Dialog checks passed: native modal focus, tab loop, Esc/opener, safe backdrop, manual merge exit, narrow viewport, image zoom/return and untouched disk content.')
 } finally {
   process.chdir(root)

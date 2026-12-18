@@ -47,7 +47,10 @@ try {
   await new Promise(resolve=>probe.close(resolve))
   service=await createServer(cfg)
   await service.app.listen({port:cfg.server.port,host:'127.0.0.1'})
-  for (const [width,height,zoom] of [[1440,900,100],[390,844,100],[1440,900,150],[390,844,150]]) {
+  const cases=process.argv.includes('--full-matrix')
+    ? [[1440,900],[1280,800],[1024,768],[768,1024],[390,844]].flatMap(([w,h])=>[100,125,150].map(z=>[w,h,z]))
+    : [[1440,900,100],[390,844,100],[1440,900,150],[390,844,150]]
+  for (const [width,height,zoom] of cases) {
     const context=await chromium.launchPersistentContext(path.join(dir,'chrome-'+width+'-'+zoom),{channel:process.env.BROWSER_CHANNEL||'chrome',headless:true,
       viewport:{width,height},locale:'en-US',colorScheme:'light'})
     try {
@@ -80,7 +83,7 @@ try {
         const metrics=await dlg.evaluate(modal=>{
           const box=modal.getBoundingClientRect()
           const frame=modal.querySelector('.settings-layout')
-          const body=modal.querySelector('.settings-pane')
+          const body=modal.querySelector('.settings-pane:not([hidden])')
           const close=modal.querySelector('header button').getBoundingClientRect()
           const footer=modal.querySelector('footer').getBoundingClientRect()
           const interactive=[...modal.querySelectorAll('button, select')].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect())

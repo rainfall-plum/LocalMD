@@ -151,7 +151,7 @@ class Workspace {
     } else document.title = 'LocalMD'
     this.update()
   }
-  async open(file: Entry, silent = false) {
+  async open(file: Entry, silent = false, onSelected?: () => void) {
     if (this.active?.composing && this.active.id !== file.docId) {
       this.notify('请先完成正在输入的文字，再打开其他文档。')
       return false
@@ -163,7 +163,7 @@ class Workspace {
     const serial = ++this.openingSeq
     this.opening = undefined
     const existing = this.tabs.find(doc => doc.id === file.docId)
-    if (existing) { this.select(existing); void existing.check(); return true }
+    if (existing) { this.select(existing); onSelected?.(); void existing.check(); return true }
     this.opening = file.docId
     this.update()
     try {
@@ -172,6 +172,8 @@ class Workspace {
       const doc = new BufferDoc(file, disk)
       this.tabs.push(doc)
       this.select(doc)
+      // Navigation finishes when the file is displayed, not when its independent edit lease settles.
+      if (this.active === doc) onSelected?.()
       if (disk.access === 'edit') await doc.acquire()
       return true
     } catch (error) {

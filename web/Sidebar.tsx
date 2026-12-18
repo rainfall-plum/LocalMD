@@ -52,7 +52,7 @@ function FileRow({ file, recent, onOpen, option }: { file: Entry; recent?: boole
     id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
     aria-posinset={option ? option.index+1 : undefined} aria-setsize={option?.total}
     onMouseDown={option ? e=>e.preventDefault() : undefined}
-    onClick={() => { void ws.open(file).then(opened => { if(opened) onOpen() }) }} title={fullPath(file) + ' · ' + dateTime(timestamp(file.mtimeNs))}>
+    onClick={() => { void ws.open(file, false, onOpen) }} title={fullPath(file) + ' · ' + dateTime(timestamp(file.mtimeNs))}>
     <FileText size={15} /><span className={option ? "result-text" : "truncate"}><span>{nameOf(file)}</span>{option && <small className="truncate">{fullPath(file)}</small>}</span>
     {file.access === 'read' && <LockKeyhole size={12} />}
     {recent && <time>{relative(file.mtimeNs)}</time>}
@@ -150,7 +150,7 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
     if (e.nativeEvent.isComposing) return
     if(e.key==='Escape'&&searching){e.preventDefault();dismissSearch(true);return}
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault();setSearching(true);setCursor(Math.max(0, Math.min(rows.length-1,current + (e.key==='ArrowDown' ? 1 : -1))));return }
-    if (e.key === 'Enter' && rows[current] && 'file' in rows[current]) {e.preventDefault();void ws.open(rows[current].file).then(ok=>{if(ok)accept()})}
+    if (e.key === 'Enter' && rows[current] && 'file' in rows[current]) {e.preventDefault();void ws.open(rows[current].file, false, accept)}
   }
   function toggle(key: string) {
     setClosed(old => {

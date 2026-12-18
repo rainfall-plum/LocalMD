@@ -116,7 +116,8 @@ main { flex: 1; background: var(--bg-primary) }
 .status span { display: flex; align-items: center; gap: 5px }
 .status svg { color: var(--text-secondary) }
 .empty, .empty-panel { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 13px; text-align: center; color: var(--muted); padding: 24px; line-height: 1.8 }
-.empty { flex: 1; height: 100%; overflow-y: auto }
+.empty { flex: 1; height: 100%; overflow-y: auto; justify-content: safe center; overflow-wrap: anywhere }
+.empty > * { flex: none; max-width: 100% }
 .empty h1 { font-size: 20px; color: var(--text-primary); font-weight: 600 }
 .empty-icon { display: grid; place-items: center; width: 68px; height: 68px; background: var(--bg-sidebar); color: var(--accent); border-radius: 20px }
 .empty code { overflow-wrap: anywhere; max-width: 100% }

@@ -385,3 +385,13 @@ x = <fake> && y
 ## 文末保留哨兵
 
 文末完整保留。
+
+## Last visible heading
+
+- `lmd:toggle` Final disclosure
+
+  ### Final nested heading
+
+  A child paragraph.
+
+The inline sample is `not_a_fenced_code_block_very_long`.

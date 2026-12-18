@@ -45,6 +45,10 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
       toggle(false,true)
   },true)
   let headings:HTMLElement[]=[], signature='', displayed=-1, timer=0, scrollFrame=0
+  // Keep all headings in the navigation list so a click can reveal a folded
+  // section. Scroll tracking searches only laid-out headings; collapsed
+  // descendants have a zero rect and would break the sorted-position search.
+  let visibleIndexes:number[]|undefined
   const usesPreview=()=>html.dataset.reading==='yes'||getMode()==='sv'
   function pane() {
     return root.querySelector<HTMLElement>(usesPreview()?'.vditor-preview > .vditor-reset':getMode()==='ir'?'.vditor-ir > .vditor-reset':'.vditor-wysiwyg > .vditor-reset')
@@ -59,11 +63,12 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   function mark() {
     if(!headings.length || (outline.hidden && rail.offsetParent === null)) return
     const top=root.querySelector('.vditor-content')?.getBoundingClientRect().top ?? 0
-    let lo=0,hi=headings.length
-    while(lo<hi){ const mid=(lo+hi)>>>1; if(headings[mid].getBoundingClientRect().top<=top+36)lo=mid+1;else hi=mid }
+    const visible=visibleIndexes??=headings.flatMap((h,i)=>h.getClientRects().length?[i]:[])
+    let lo=0,hi=visible.length
+    while(lo<hi){ const mid=(lo+hi)>>>1; if(headings[visible[mid]].getBoundingClientRect().top<=top+36)lo=mid+1;else hi=mid }
     const scroller=usesPreview()?pane()?.parentElement:pane()
     const atEnd=scroller && scroller.scrollTop>0 && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<=2
-    const idx=atEnd?headings.length-1:Math.max(0,lo-1); if(idx===displayed)return
+    const idx=visible[atEnd?visible.length-1:Math.max(0,lo-1)]??-1; if(idx===displayed)return
     list.children[displayed]?.removeAttribute('aria-current');list.children[idx]?.setAttribute('aria-current','location')
     rail.querySelector('.is-current')?.classList.remove('is-current'); rail.children[Math.min(idx,rail.children.length-1)]?.classList.add('is-current')
     displayed=idx
@@ -97,7 +102,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   // A different editor/reader pane must never keep clickable headings from the
   // previous one while Vditor rebuilds (split preview is asynchronous).
   function resetHeadings(){
-    clearTimeout(timer);timer=0;headings=[];signature='';displayed=-1
+    clearTimeout(timer);timer=0;headings=[];visibleIndexes=undefined;signature='';displayed=-1
     if(list.contains(document.activeElement))close.focus({preventScroll:true})
     list.replaceChildren();const pending=document.createElement('p');pending.textContent='正在读取标题…';list.append(pending)
     rail.replaceChildren();rail.hidden=true;list.setAttribute('aria-busy','true')
@@ -107,6 +112,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     timer=0
     positionTools()
     headings=Array.from(pane()?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')??[]).filter(h=>!h.closest('pre code,[data-type="html-block"],.vditor-toc'))
+    visibleIndexes=undefined
     const descriptors=headings.map(h=>[Number(h.tagName[1]),title(h)] as const)
     const next=JSON.stringify(descriptors); const same=signature===next
     if(!same) {
@@ -125,6 +131,8 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   }
   function schedule(){if(!timer) timer=window.setTimeout(rebuild,140)}
   const observer=new MutationObserver(schedule);observer.observe(root,{childList:true,subtree:true,characterData:true})
+  const foldObserver=new MutationObserver(()=>{visibleIndexes=undefined;mark()})
+  foldObserver.observe(root,{subtree:true,attributes:true,attributeFilter:['data-lmd-fold']})
   window.addEventListener('scroll',()=>{if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark();hideCode()})},true)
   outline.addEventListener('keydown',e=>{
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){
@@ -169,7 +177,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   copy.addEventListener('mousedown',e=>e.preventDefault());codeTools.append(codeLabel,copy);document.body.append(codeTools)
   function hideCode(){codeTools.hidden=true;currentCode=undefined}
   function findCode(el:Element|null){
-    return el?.closest<HTMLElement>('code') ?? el?.closest('pre')?.querySelector<HTMLElement>(':scope > code')
+    return el?.closest('pre')?.querySelector<HTMLElement>(':scope > code')
   }
   function showCode(el:Element|null){
     const code=findCode(el); if(!code||!root.contains(code)||!code.closest('.vditor-preview,.vditor-ir__preview,.vditor-wysiwyg__preview')||code.querySelector('img,math')||code.classList.contains('language-plantuml')||code.classList.contains('language-puml')){hideCode();return}
@@ -199,6 +207,6 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
   }
   window.addEventListener('resize',()=>{hideCode();positionOutline();schedule()})
-  window.addEventListener('pagehide',()=>{observer.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
+  window.addEventListener('pagehide',()=>{observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
   return {apply,schedule,resetHeadings,ready(){positionTools();schedule()}}
 }
