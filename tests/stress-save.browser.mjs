@@ -88,8 +88,71 @@ try{
   if(stage)process.chdir(path.resolve(stage))
   browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true})
   await boot()
-  const p=await ticketPage();await loaded(p,a)
-  await settledDraft(p,()=>area(p).fill(a+'PRIMARY-UNSAVED🙂\n'))
+  // Loading the shell and exchanging its one-time launch link are separate requests.
+  const p=await ctx.newPage();p.setDefaultTimeout(22000)
+  await p.route('**/api/session',r=>r.abort('connectionreset'))
+  await p.goto(service.ticket());await p.getByRole('alert').waitFor()
+  assert.equal(await p.evaluate(()=>location.hash),'','launch ticket must never remain visible')
+  await p.unroute('**/api/session');await btn(p,'重新连接').click()
+  await area(p).waitFor({timeout:7000});await loaded(p,a)
+  result('first launch session POST interrupted before delivery; reconnect button opens the file without exposing the ticket')
+  for(const keptCookie of [true,false]){
+    // A launch can also be accepted just before its response disappears. The HTTP
+    // client that receives the cookie is either the same context or a separate one.
+    const isolated=await browser.newContext({viewport:{width:1280,height:800}})
+    try {
+      const shell=await isolated.newPage();shell.on('pageerror',e=>errors.push(e.message))
+      let delivered=0;const retryKinds=[]
+      await shell.route('**/api/session',async route=>{
+        const payload=route.request().postDataJSON()
+        if(delivered++){retryKinds.push(payload.ticket?'ticket':'cookie');return route.continue()}
+        const url=service.origin+'/api/session'
+        const status=keptCookie?(await isolated.request.post(url,{headers:{origin:service.origin},data:payload})).status():
+          (await fetch(url,{method:'POST',headers:{origin:service.origin,'content-type':'application/json'},body:JSON.stringify(payload)})).status
+        assert.equal(status,200,'isolated server consumed launch exactly once')
+        return route.abort('connectionreset')
+      })
+      await shell.goto(service.ticket());await shell.getByRole('alert').waitFor()
+      assert.equal(await shell.evaluate(()=>location.hash),'')
+      await btn(shell,'重新连接').click()
+      if(keptCookie){await loaded(shell,a);assert.deepEqual(retryKinds,['cookie'])}
+      else {
+        await shell.getByRole('alert').filter({hasText:/启动脚本/}).waitFor()
+        assert.deepEqual(retryKinds,['cookie','ticket'])
+        assert.equal(await shell.locator('iframe.lmd-editor').count(),0)
+        assert.equal((await isolated.cookies(service.origin)).length,0)
+      }
+    } finally {await isolated.close()}
+  }
+  result('lost launch response: valid cookie resumes; consumed ticket without cookie stays unauthorized and directs user to launcher')
+  // A short brownout must not turn the owner into a permanent spectator or silently lose a draft.
+  const unsaved=a+'PRIMARY-UNSAVED🙂\n',leaseURL='**/api/docs/*/lease',draftURL='**/api/docs/*/drafts/*'
+  let renewFailures=0,draftFailures=0,readFailures=0,replayCommits=0
+  const countContent=r=>{if(r.method()==='PUT'&&r.url().endsWith('/content'))replayCommits++}
+  p.on('request',countContent)
+  await p.route(leaseURL,route=>{if(route.request().postDataJSON()?.action!=='renew')return route.continue()
+    renewFailures++;return renewFailures%2?route.abort('connectionreset'):route.fulfill({status:503,body:'unavailable'})})
+  await p.route(draftURL,route=>{draftFailures++;return route.abort('connectionreset')})
+  await p.route('**/api/docs/*',route=>{readFailures++;return route.abort('connectionreset')})
+  await area(p).fill(unsaved);await until(()=>draftFailures>0,'draft write failed while offline')
+  await p.getByRole('alert').filter({hasText:'草稿未保存'}).waitFor()
+  const focus=()=>p.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await focus();await until(()=>renewFailures>=1,'edit lease transport interruption')
+  const paused=p.getByRole('status').filter({hasText:'暂时无法确认编辑权'})
+  await paused.waitFor();await until(()=>readFailures>0,'document refresh rejected during brownout')
+  await until(async()=>!(await area(p).isEditable()),'uncertain lease freezes editing')
+  const failedBefore=renewFailures;await focus();await until(()=>renewFailures>failedBefore,'repeat 503 renewal')
+  // Wait until the second response has completed before resuming the transport.
+  await wait(100);await p.unroute(draftURL);await p.unroute(leaseURL);await p.unroute('**/api/docs/*')
+  await focus()
+  const recoveredDraft=p.locator('.save-state').filter({hasText:'草稿已保存'})
+  await recoveredDraft.waitFor({timeout:6000});await loaded(p,unsaved)
+  assert.equal(await area(p).isEditable(),true,'recovered owner remains editable')
+  assert.equal(await btn(p,'接管编辑').count(),0,'own still-valid lease must not require takeover')
+  assert.equal(await p.getByRole('alert').count(),0,'no stale disk-read or draft error after a successful recovery')
+  assert.equal(replayCommits,0,'reconnection must not save the original file')
+  p.off('request',countContent)
+  result('brief renewal/draft failure then focus: keeps existing lease, persists draft only; no replay to disk')
   await disk(primary,enc(a))
   // Independent open-file branches must not cross when the user switches tabs.
   await open(p,path.basename(second));await loaded(p,b)
@@ -102,8 +165,13 @@ try{
   const draft=primaryText+'NEXT-DRAFT-RESTORE\n'
   await settledDraft(p,()=>area(p).fill(draft))
   const other=await ctx.newPage();other.setDefaultTimeout(22000);await other.goto(service.origin)
+  await p.route(leaseURL,route=>route.request().postDataJSON()?.action==='renew'?route.abort('connectionreset'):route.continue())
+  await focus();await paused.waitFor();await loaded(p,draft)
   await btn(other,'接管编辑').click();await btn(other,'确认接管').click()
   await p.getByText(/当前标签只读/).waitFor()
+  await p.unroute(leaseURL);await focus();await loaded(p,draft)
+  assert.equal(await area(p).isEditable(),false,'old tab cannot resume after actual takeover')
+  assert.equal(await btn(p,'接管编辑').count(),1,'actual lease loss needs explicit takeover')
   await btn(other,'查看草稿').click();await btn(other,'恢复到编辑区').click()
   await loaded(other,draft);await disk(primary,enc(primaryText))
   await exactSave(other,primary,enc(draft))

@@ -1,4 +1,5 @@
 import {serializeIrTasks} from './ir-task-spacing'
+import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
 import Vditor from 'vditor'
 import { grammarFor } from './code-languages'
 import { editableCodeColors, tokenFragment } from './code-colors'
@@ -53,7 +54,8 @@ let loading = false
 let epoch = 0
 let serial = 0
 let foldLayout:ReturnType<typeof foldSpacing>=[]
-let tableLayout: { original: string; aligned: string; gap?: { previous:string; count:number } }[] = []
+let tableLayout:TableStyles|undefined
+let ambiguousTableEdit=false
 let latestState: State | undefined
 const pending = new Map<number, {resolve:(value: Reply) => void; reject:(error:Error) => void}>()
 type ResourceEntry = { promise: Promise<string>; url?: string }
@@ -292,50 +294,12 @@ bridge.localDiagram = pane => {
   }
 }
 
-// Lute pads table cells and expands the separator row. Keep the original layout
-// for untouched tables, without suppressing edits to cell text or column alignment.
-const table = /^( *)\|[^\n]*\|[ \t]*\n\1\|[ \t:\-|]+\|[ \t]*(?:\n\1\|[^\n]*\|[ \t]*)*/gm
-// Inspect only the adjacent line. Anchored suffix regexes over everything
-// before each table rescan large documents and become quadratic as tables grow.
-function precedingGap(text:string,at:number,min:number) {
-  let i=at
-  while(i>0 && text.charCodeAt(i-1)===10)i--
-  if(i===0||at-i<min)return undefined
-  return {previous:text.slice(text.lastIndexOf('\n',i-1)+1,i),count:at-i}
-}
-function rememberTables(original: string, serialized: string) {
-  if(mode==='sv'){tableLayout=[];return}
-  const a = Array.from(original.matchAll(table)), b = Array.from(serialized.matchAll(table))
-  const compact = (s: string) => s.split('\n').map((line, row) => line.split('|').map(cell =>
-    row === 1 ? cell.trim().replace(/-+/g, '-') : cell.trim()).join('|')).join('\n')
-  tableLayout = a.length===b.length ? a.map((left,i)=>{
-    const right=b[i],same=compact(left[0])===compact(right[0])
-    // Lute's IR serializer inserts *one extra* LF before a top-level table.
-    // Remember only identified, unchanged tables with the exact same preceding
-    // line; never normalize unrelated blank lines, nested tables, or new tables.
-    const candidate=mode==='ir' && same && left[0].startsWith('|')
-    const before=candidate?precedingGap(original,left.index!,2):undefined
-    const after=before?precedingGap(serialized,right.index!,3):undefined
-    const gap=before && after && before.previous===after.previous && before.count+1===after.count?before:undefined
-    return {original:same?left[0]:right[0],aligned:right[0],gap}
-  }):[]
-}
-function restoreFormatting(serialized:string) {
-  const parts:string[]=[]
-  let end=0,index=0
-  for(const match of serialized.matchAll(table)){
-    let prefix=serialized.slice(end,match.index)
-    const record=tableLayout[index++],unchanged=record?.aligned===match[0]
-    const gap=unchanged?record.gap:undefined
-    if(gap){
-      const found=precedingGap(prefix,prefix.length,3)
-      if(found && found.previous===gap.previous && found.count===gap.count+1)prefix=prefix.slice(0,-1)
-    }
-    parts.push(prefix,unchanged?record.original:match[0]);end=match.index!+match[0].length
-  }
-  const raw=parts.join('')+serialized.slice(end)
-  // Lute always appends a terminal LF. Preserve the file's actual terminal newline count.
-  return raw.replace(/\n+$/, '') + (source.match(/\n+$/)?.[0] ?? '')
+function tableNodes(){return mode==='sv'||!editor?[]:Array.from(editor.vditor[mode]!.element.querySelectorAll('table'))}
+function restoreFormatting(serialized:string){
+  const result=tableLayout?.records.length?restoreTableStyles(serialized,tableLayout,tableNodes()):{text:serialized,ambiguous:false}
+  ambiguousTableEdit=result.ambiguous
+  // Lute appends a terminal LF; preserve the file's original ending.
+  return result.text.replace(/\n+$/, '')+(source.match(/\n+$/)?.[0]??'')
 }
 function preserveFold(serialized:string){
   const normalized=restoreFormatting(serialized)
@@ -349,6 +313,7 @@ function text(){
 function flush() {
   if (loading || readOnly || blocked || composing || !editor) return
   const value = text()
+  if (mode!=='sv' && ambiguousTableEdit && value!==source) { compareConversion(source,value);permissions();return }
   if (value !== source) {
     source = value
     channel.postMessage({type:'change', value})
@@ -384,7 +349,11 @@ function compareConversion(before: string, after: string) {
   details.append(compare)
   const accept = document.createElement('button')
   accept.textContent = '允许转换'
-  accept.onclick = () => { blocked = false; permissions(); flush() }
+  if(ambiguousTableEdit)summary.textContent='无法准确匹配编辑前后的表格，原文已保留。查看格式差异'
+  accept.onclick = () => {
+    if(ambiguousTableEdit && editor && mode!=='sv')tableLayout=rememberTables(after,editor.getValue(),tableNodes(),mode==='ir')
+    ambiguousTableEdit=false;blocked=false;permissions();flush()
+  }
   const note = document.createElement('span')
   note.textContent = '切到分屏可直接编辑原文'
   guard.append(details, note, accept)
@@ -445,7 +414,8 @@ function mount(state: State) {
         // Mount is synchronous here: one snapshot suffices for the table,
         // fold, and source-protection checks; don't parse the same rich DOM three times.
         const initial=mode==='sv'?source:editor.getValue()
-        rememberTables(source,initial)
+        ambiguousTableEdit=false
+        tableLayout=mode==='sv'?undefined:rememberTables(source,initial,tableNodes(),mode==='ir')
         const serialized=mode==='sv'?source:restoreFormatting(initial)
         foldLayout=foldSpacing(source,serialized)
         compareConversion(source,mode==='sv'?source:preserveFold(initial))
@@ -494,7 +464,7 @@ window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
     e.stopImmediatePropagation()
-    if (!composing && !e.isComposing && !loading && !readOnly && !blocked) { flush(); channel.postMessage({type:'save'}) }
+    if (!composing && !e.isComposing && !loading && !readOnly && !blocked) { flush(); if(!blocked)channel.postMessage({type:'save'}) }
   }
 }, true)
 window.addEventListener('compositionstart', () => {

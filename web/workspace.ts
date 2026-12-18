@@ -11,6 +11,11 @@ export type Notice = { text: string; error: boolean; file?: Entry }
 
 const tabId = crypto.randomUUID()
 
+// Browser fetch rejects on a dropped connection. A server refusal is different:
+// never turn a confirmed lost lease into a retry/acquire/takeover.
+const temporarilyUnavailable = (error: unknown) => error instanceof TypeError ||
+  (error instanceof ApiError && (error.status >= 500 || error.status === 408 || error.status === 429))
+
 class Workspace {
   session!: Session
   catalog: Catalog = { roots: [], docs: [] }
@@ -100,6 +105,17 @@ class Workspace {
       window.addEventListener('pagehide', () => this.tabs.forEach(doc => doc.release()))
     } catch (error) { this.fatal = message(error) }
     finally { this.loading = false; this.update() }
+  }
+
+  retryInitialConnection() {
+    if (this.loading) return
+    // No event listeners or document have been initialized if session exchange
+    // failed. Keep this shell so an unused memory-only launch ticket can be retried.
+    if (this.session) { location.reload(); return }
+    this.fatal = ''
+    this.loading = true
+    this.update()
+    void this.init()
   }
 
   scheduleCatalog() {
@@ -215,6 +231,7 @@ export class BufferDoc {
   text: string
   mode: Mode
   lease?: Lease
+  leaseUncertain = false
   branch = crypto.randomUUID() as string
   seq = 0
   draftSeq = -1
@@ -228,7 +245,10 @@ export class BufferDoc {
   uploading = 0
   composing = false
   paused = false
-  error = ''
+  private actionError = ''
+  private readError = ''
+  get error() { return this.actionError || this.readError }
+  set error(value: string) { this.actionError = value }
   draftError = ''
   savedAt = 0
   private renewing = false
@@ -239,6 +259,7 @@ export class BufferDoc {
   private maxDraftTimer?: number
   private saveTimer?: number
   private draftQueue = Promise.resolve(true)
+  private draftNeedsRetry = false
 
   constructor(file: Entry, disk: Snapshot) {
     this.file = file
@@ -250,7 +271,7 @@ export class BufferDoc {
   }
   get url() { return docPath(this.id) }
   get dirty() { return this.disk.text !== this.text }
-  get writable() { return this.disk.access === 'edit' && !!this.lease && !this.missing }
+  get writable() { return this.disk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
   get editable() { return this.writable && !this.conflict && !this.restoring }
   get label() { return fullPath(this.file) }
 
@@ -275,13 +296,26 @@ export class BufferDoc {
     const ticket = this.lease
     try {
       const renewed = await api<Lease>(this.url + '/lease', 'POST', { action: 'renew', token: ticket.token, tabId })
-      if (this.lease === ticket) this.lease = renewed
+      if (this.lease !== ticket) return
+      this.lease = renewed
+      if (this.leaseUncertain) { this.leaseUncertain = false; workspace.update() }
+      // Only checkpoint this branch. Never replay a file save or history restore.
+      if (this.draftNeedsRetry && !this.composing && this.seq !== this.draftSeq) {
+        this.draftNeedsRetry = false
+        void this.flush()
+      }
     } catch (error) {
-      if (this.lease === ticket) this.revoke(message(error))
+      if (this.lease !== ticket) return
+      if (!temporarilyUnavailable(error)) { this.revoke(message(error)); return }
+      // Freeze writes until the server validates precisely the same lease again.
+      clearTimeout(this.saveTimer)
+      this.leaseUncertain = true
+      workspace.update()
     } finally { this.renewing = false }
   }
   revoke(reason = '其他标签页已接管，当前文档已转为只读。') {
     this.lease = undefined
+    this.leaseUncertain = false
     this.paused = true
     clearTimeout(this.saveTimer)
     void this.flush()
@@ -289,6 +323,7 @@ export class BufferDoc {
   }
   release() {
     this.cancelTimers()
+    this.leaseUncertain = false
     if (this.lease) {
       void api(this.url + '/lease', 'POST', { action: 'release', tabId, token: this.lease.token }, true).catch(() => {})
       this.lease = undefined
@@ -310,6 +345,7 @@ export class BufferDoc {
     const baseline = this.disk
     try {
       const incoming = await api<Snapshot>(this.url)
+      this.readError = ''
       if (this.saving || this.composing || this.disk !== baseline) { this.needsCheck = true; return }
       this.missing = false
       this.drafts = (incoming.drafts || []).filter(d => d.branch !== this.branch)
@@ -330,8 +366,8 @@ export class BufferDoc {
         void this.flush()
       }
     } catch (error) {
-      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) this.missing = true
-      else this.error = message(error)
+      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) { this.missing = true; this.readError = '' }
+      else this.readError = message(error)
     } finally {
       this.checking = false
       workspace.update()
@@ -379,12 +415,16 @@ export class BufferDoc {
         } else await api(url, 'DELETE')
         if (branch === this.branch) {
           this.draftError = ''
+          this.draftNeedsRetry = false
           this.draftAt = Date.now()
           this.draftSeq = seq
         }
         return true
       } catch (error) {
-        this.draftError = '草稿未保存 · ' + message(error)
+        if (this.branch === branch) {
+          this.draftNeedsRetry = temporarilyUnavailable(error)
+          this.draftError = '草稿未保存 · ' + message(error)
+        }
         return false
       } finally { workspace.update() }
     })
@@ -449,7 +489,7 @@ export class BufferDoc {
     let ok = false
     try {
       await this.flush()
-      if (this.lease?.token !== lease.token) return false
+      if (this.lease?.token !== lease.token || this.leaseUncertain) return false
       let saved: Saving
       try {
         saved = await api<Saving>(this.url + (restore ? '/restore' : '/content'), restore ? 'POST' : 'PUT', {

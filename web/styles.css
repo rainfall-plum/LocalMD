@@ -180,7 +180,13 @@ dialog > footer { border-top: 1px solid var(--line); flex-wrap: wrap }
 }
 /* Chrome can select an iframe as one outer-page object and paint the whole editor.
    Text selection inside the iframe remains independent. */
-iframe.lmd-editor { user-select: none; }
+iframe.lmd-editor {
+  user-select: none;
+  /* Keep Chromium's compositor from routing the first click on an overlapping
+     menu/drawer straight into this sandboxed frame. The rounded clip is
+     entirely outside the border box: no editor pixels or hit area are lost. */
+  clip-path: inset(-2px round 1px);
+}
 
 ::selection { color: var(--text-primary); background: color-mix(in srgb, var(--accent) 24%, var(--bg-primary)); }
 @media (prefers-reduced-motion: reduce) {

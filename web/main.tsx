@@ -43,6 +43,8 @@ function Notices({ doc }: { doc: BufferDoc }) {
       ? <section role="alert" className="banner warn"><AlertTriangle />文件已移除或暂时不可访问。<Copy doc={doc} /><button onClick={() => void doc.check()}>重试</button></section>
       : doc.disk.access !== 'edit'
         ? <section className="banner"><LockKeyhole />{doc.disk.warning || '当前文档只读'}</section>
+        : doc.leaseUncertain ? <section role="status" className="banner warn"><LockKeyhole />暂时无法确认编辑权，已暂停编辑。连接恢复后会自动核对。
+          {doc.dirty && <Copy doc={doc} />}<button onClick={() => void doc.renew()}>重新核对</button></section>
         : !doc.lease && !doc.acquiring && <section className="banner"><LockKeyhole />当前标签只读，其他标签可能正在编辑。
           {doc.dirty && <Copy doc={doc} />}<button onClick={() => ws.dialog('takeover')}>接管编辑</button></section>}
     {doc.conflict && <section role="alert" className="banner warn"><AlertTriangle />检测到外部修改，已保留双方内容。<button onClick={() => ws.dialog('conflict')}>查看差异</button></section>}
@@ -206,7 +208,7 @@ function App(){
   </div>
   if (ws.loading || ws.fatal) return <div className="empty">
     <img src="/mark.svg" width={44} height={44} alt="" /><h1>LocalMD</h1>
-    {ws.fatal ? <><p role="alert">{ws.fatal}</p><button className="plain" onClick={() => location.reload()}>重新连接</button></> : <p role="status">正在读取文档目录…</p>}
+    {ws.fatal ? <><p role="alert">{ws.fatal}</p><button className="plain" onClick={() => ws.retryInitialConnection()}>重新连接</button></> : <p role="status">正在读取文档目录…</p>}
   </div>
   return <div className={'app workspace-shell'+(dragging?' resizing':'')} style={{'--sidebar-width':width+'px'} as CSSProperties}>
     {show&&<>

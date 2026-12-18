@@ -41,12 +41,38 @@ export async function api<T>(url: string, method = 'GET', body?: unknown, keepal
   return result.json()
 }
 
+// The launch ticket is one-shot. Strip it from history immediately, but keep it
+// in this page's memory until the server answers (never persist it to storage).
+let pendingLaunchTicket = '', launchAttempted = false
 export async function startSession() {
-  const ticket = location.hash.slice(1)
-  if (ticket) history.replaceState(null, '', location.pathname)
-  const session = await api<Session>('/session', 'POST', { ticket })
-  csrf = session.csrf
-  return session
+  const incoming = location.hash.slice(1)
+  if (incoming) {
+    pendingLaunchTicket = incoming
+    launchAttempted = false
+    history.replaceState(null, '', location.pathname)
+  }
+  const accepted = (session: Session) => {
+    pendingLaunchTicket = ''
+    launchAttempted = false
+    csrf = session.csrf
+    return session
+  }
+  if (pendingLaunchTicket && launchAttempted) {
+    // The response may have been lost after Chrome accepted its cookie.
+    try { return accepted(await api<Session>('/session', 'POST', { ticket: '' })) }
+    catch (error) { if (!(error instanceof ApiError && error.status === 401)) throw error }
+  }
+  const ticket = pendingLaunchTicket
+  if (ticket) launchAttempted = true
+  try { return accepted(await api<Session>('/session', 'POST', { ticket })) }
+  catch (error) {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500 &&
+        error.status !== 408 && error.status !== 429) {
+      pendingLaunchTicket = ''
+      launchAttempted = false
+    }
+    throw error
+  }
 }
 
 export const docPath = (id: string) => '/docs/' + encodeURIComponent(id)
