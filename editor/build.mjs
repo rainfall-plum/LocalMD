@@ -44,6 +44,111 @@ const offline = {
         if(!lf.includes(flip))throw new Error('Vditor completion positioning has changed')
         return result(lf.replace(flip,'window.localFitSuggestion(this.element, editorElement, y, lineHeight || 22);'))
       }
+      // Keep Vditor's typing batch, but take its pending snapshot before
+      // undo/redo rather than letting a fast history action overtake it.
+      const snapshotTimers = {
+        'wysiwyg/afterRenderEvent.ts': ['wysiwyg', 'afterRenderTimeoutId'],
+        'ir/process.ts': ['ir', 'processTimeoutId'],
+        'sv/process.ts': ['sv', 'processTimeoutId'],
+      }
+      const relative = path.replaceAll('\\', '/').split('/src/ts/').at(-1)
+      const snapshotTimer = snapshotTimers[relative]
+      if (snapshotTimer) {
+        const [mode, timer] = snapshotTimer
+        const cancel = 'clearTimeout(vditor.' + mode + '.' + timer + ');'
+        const schedule = 'vditor.' + mode + '.' + timer + ' = window.setTimeout(() => {'
+        const commit = 'vditor.undo.addToUndoStack(vditor);'
+        if (![cancel, schedule, commit].every(part => original.includes(part))) throw new Error('Vditor history scheduler changed: ' + relative)
+        patched.add(relative)
+        return result(original.replace(cancel, cancel + '\n    vditor.undo.setPending("' + mode + '", options.enableAddUndoStack);')
+          .replace(schedule, schedule + '\n        const pendingUndo = vditor.undo.takePending("' + mode + '");')
+          .replace(commit, 'if (pendingUndo) ' + commit))
+      }
+      if (relative === 'undo/index.ts') {
+        const checks = ['private stackSize = 50;', 'private resetStack() {', 'public undo(vditor: IVditor) {', 'public redo(vditor: IVditor) {']
+        const mutation = 'return;\n        }\n        '
+        let js = original.replace(/\r\n/g, '\n')
+        if (!checks.every(part => js.includes(part))) throw new Error('Vditor undo adapter changed')
+        js = js.replace(checks[0], checks[0] + '\n    private pending = new Set<string>();'
+          + '\n    public setPending(mode: string, pending: boolean) {'
+          + '\n        if (pending) this.pending.add(mode); else this.pending.delete(mode);'
+          + '\n    }'
+          + '\n    public takePending(mode: string) { return this.pending.delete(mode); }')
+          .replace(checks[1], checks[1] + '\n        this.pending.clear();')
+        for (const marker of checks.slice(2)) {
+          const start = js.indexOf(marker)
+          const at = js.indexOf(mutation, start)
+          if (at < 0 || at - start > 350) throw new Error('Vditor undo permission guard changed')
+          const end = at + mutation.length
+          js = js.slice(0, end)
+            + 'if (vditor[vditor.currentMode].composingLock) return;\n        '
+            + 'if (this.takePending(vditor.currentMode)) this.addToUndoStack(vditor);\n        '
+            + js.slice(end)
+        }
+        // A delayed undo snapshot temporarily marks and restores the caret.
+        // Restoring a live Range implicitly focuses contenteditable in Chrome,
+        // so don't restore it over the heading toolbar's own keyboard focus.
+        // Preserve the snapshot and its caret marker; normal editor focus and
+        // explicit undo/redo continue to use their original caret restoration.
+        const caretRestore = 'if (setFocus && cloneRange) {'
+        if (!js.includes(caretRestore)) throw new Error('Vditor undo caret adapter changed')
+        js = js.replace(caretRestore, 'if (setFocus && cloneRange && !document.activeElement?.closest(".vditor-toolbar__item")?.firstElementChild?.matches("button[data-type=headings]")) {')
+        // An IR history entry can lack its caret bookmark. Resolve the prior
+        // caret in the rebuilt editor, rather than placing it outside the PRE
+        // and silently dropping the next keystroke.
+        const diffRestore = 'private renderDiff(state: DiffMatchPatch.patch_obj[], vditor: IVditor, isRedo: boolean = false) {'
+        const outsideCaret = 'const range = getSelection().getRangeAt(0);\n                range.setEndBefore(vditor[vditor.currentMode].element);\n                range.collapse(false);'
+        if (!js.includes(diffRestore) || !js.includes(outsideCaret)) throw new Error('Vditor IR undo caret fallback changed')
+        js = js.replace(diffRestore, diffRestore + `
+        const irElement = vditor.currentMode === "ir" ? vditor.ir.element : undefined;
+        const irPath: Array<{index:number;kind:string}> = [];
+        const previous = irElement ? getSelection() : undefined;
+        let point = previous?.focusNode;
+        const offset = previous?.focusOffset || 0;
+        const inside = point && irElement?.contains(point);
+        if (inside) {
+            while (point !== irElement && point.parentNode) {
+                irPath.unshift({index:Array.from(point.parentNode.childNodes).indexOf(point as ChildNode), kind:point.nodeName});
+                point = point.parentNode;
+            }
+        }`)
+          .replace(outsideCaret, `if (irElement) {
+                    let restored: Node = irElement;
+                    let matched = inside;
+                    for (const {index, kind} of irPath) {
+                        const child = restored.childNodes[index];
+                        if (!child || child.nodeName !== kind) {
+                            matched = false;
+                            break;
+                        }
+                        restored = child;
+                    }
+                    const caret = document.createRange();
+                    if (matched) {
+                        const length = restored.nodeType === Node.TEXT_NODE ? restored.textContent.length : restored.childNodes.length;
+                        caret.setStart(restored, Math.min(offset, length));
+                    } else {
+                        caret.selectNodeContents(irElement);
+                    }
+                    caret.collapse(Boolean(matched));
+                    setSelectionFocus(caret);
+                } else {
+                    ${outsideCaret}
+                }`)
+
+        patched.add(relative)
+        return result(js.replace('import * as DiffMatchPatch', 'import DiffMatchPatch'))
+      }
+      if (relative === 'toolbar/Undo.ts' || relative === 'toolbar/Redo.ts') {
+        // A newly pending edit is not reflected in the toolbar's disabled
+        // class until the timer fires. The history methods check permission
+        // and stack availability after resolving that pending edit.
+        const guard = '            if (this.element.firstElementChild.classList.contains(Constants.CLASS_MENU_DISABLED)) {\n                return;\n            }\n'
+        const js = original.replace(/\r\n/g, '\n')
+        if (!js.includes(guard)) throw new Error('Vditor history toolbar changed: ' + relative)
+        patched.add(relative)
+        return result(js.replace(guard, '').replace('import {Constants} from "../constants";\n', ''))
+      }
       if (original.includes('import * as DiffMatchPatch')) {
         return result(original.replace('import * as DiffMatchPatch', 'import DiffMatchPatch'))
       }
@@ -51,6 +156,13 @@ const offline = {
         if (!original.includes('return lute;')) throw new Error('Lute adapter has changed')
         patched.add(file)
         return result(original.replace('return lute;', 'return window.localLute(lute);'))
+      }
+      if (file === 'showCode' && /[\\/]wysiwyg[\\/]showCode\.ts$/.test(path)) {
+        // A read-only tab must retain its rendered preview, including on click.
+        // Upstream opens an uneditable source panel and Escape cannot close it.
+        const first='const previousElement = previewElement.previousElementSibling as HTMLElement;'
+        if(!original.includes(first))throw new Error('Vditor WYSIWYG source toggle has changed')
+        return result(original.replace(first,'if (!vditor.wysiwyg.element.isContentEditable) return;\n    '+first))
       }
       if (file === 'processCode') return result(original.replace('language === "plantuml"', 'language === "plantuml" || language === "puml"'))
       if (file === 'highlightToolbarWYSIWYG') {
@@ -92,7 +204,7 @@ const output = await build({
   minify: true, legalComments: 'inline', define: {VDITOR_VERSION: JSON.stringify(version)},
   target: ['es2022'], plugins: [offline], loader: {'.less': 'empty'}
 })
-if (patched.size !== 5) throw new Error('离线补丁未完整应用')
+if (patched.size !== 11) throw new Error('离线补丁未完整应用')
 const parts = await Promise.all(['lute/lute.min', 'icons/ant', 'i18n/zh_CN'].map(name => read(root + '/dist/js/' + name + '.js')))
 const highlight = root + '/dist/js/highlight.js'
 const highlightLicense = await read(highlight + '/LICENSE')

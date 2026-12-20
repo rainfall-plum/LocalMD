@@ -1,6 +1,7 @@
 import { watch, type FSWatcher } from 'chokidar';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { compileDocumentExclusions } from '../document-exclusions.js';
 import type { Config } from '../config.js';
 import { checkRoot, fail, hash, identity, inside, norm, validName } from './files.js';
 
@@ -26,9 +27,12 @@ export interface Item {
 
 export class Catalog {
   private entries = new Map<string, Item>();
+  private publicGeneration = 0;
+  get publishedGeneration() { return this.publicGeneration; }
   private online = new Map<string, string>();
   private extensions: Set<string>;
   private exclude: Set<string>;
+  private excludeFile: (name: string) => boolean;
   private watch?: FSWatcher;
   private timer?: NodeJS.Timeout;
   private debounce?: NodeJS.Timeout;
@@ -40,13 +44,20 @@ export class Catalog {
   private ready = false;
 
   constructor(private config: Config, private emit: Emit, private changed: (id: string) => void) {
+    this.excludeFile = compileDocumentExclusions(config.scan.excludeFiles);
     this.extensions = new Set(config.scan.extensions);
     this.exclude = new Set(config.scan.excludeDirs.map(norm));
   }
 
   private markdown(name: string) {
-    return validName(name) && this.extensions.has(path.extname(name).toLowerCase());
+    return validName(name) && this.extensions.has(path.extname(name).toLowerCase()) && !this.excludeFile(name);
   }
+
+  // A case-only rename on Windows can leave a stale catalog spelling until
+  // the watcher reconciles. Use the actual spelling already resolved by checkPath.
+  readonly checkResolvedDocument = (filename: string) => {
+    if (this.excludeFile(path.basename(filename))) fail(404, 'NOT_FOUND', '文档不存在或目录离线');
+  };
 
   private rootFor(filename: string) {
     return this.config.roots.find(r => inside(r.path, filename) || norm(filename) === norm(r.path));
@@ -78,6 +89,7 @@ export class Catalog {
     const { docId } = item.meta;
     const previous = this.entries.get(docId);
     this.entries.set(docId, item);
+    if (!previous || previous.meta.path !== item.meta.path) this.publicGeneration++;
     if (!this.ready) return;
     if (!previous || previous.fileIdentity !== item.fileIdentity || JSON.stringify(previous.meta) !== JSON.stringify(item.meta)) {
       this.emit('catalog.upsert', { ...item.meta });
@@ -87,7 +99,9 @@ export class Catalog {
   }
 
   private remove(docId: string) {
-    if (this.entries.delete(docId) && this.ready) this.emit('catalog.remove', { docId });
+    if (!this.entries.delete(docId)) return;
+    this.publicGeneration++;
+    if (this.ready) this.emit('catalog.remove', { docId });
   }
 
   private async scanRoot(root: Root) {
@@ -95,11 +109,15 @@ export class Catalog {
     try {
       key = identity(await checkRoot(root.path));
     } catch {
-      if (this.online.delete(root.id) && this.ready) this.emit('root.status', { rootId: root.id, online: false });
+      if (this.online.delete(root.id)) {
+        this.publicGeneration++;
+        if (this.ready) this.emit('root.status', { rootId: root.id, online: false });
+      }
       return;
     }
     if (this.online.get(root.id) !== key) {
       this.online.set(root.id, key);
+      this.publicGeneration++;
       if (this.ready) this.emit('root.status', { rootId: root.id, online: true });
     }
     const unseen = new Set<string>();
@@ -147,8 +165,11 @@ export class Catalog {
     const key = this.online.get(root.id);
     if (!key) { this.full = true; return; }
     try {
-      const item = await this.inspect(root, key, filename);
-      if (item && norm(await realpath(filename)) === norm(filename)) return this.update(item, true);
+      const actual = await realpath(filename);
+      if (norm(actual) === norm(filename) && this.markdown(path.basename(actual))) {
+        const item = await this.inspect(root, key, actual);
+        if (item) return this.update(item, true);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
     }
@@ -189,10 +210,12 @@ export class Catalog {
       depth: cfg.recursive ? undefined : 0,
       atomic: true,
       awaitWriteFinish: { stabilityThreshold: cfg.settleMs, pollInterval: Math.min(cfg.settleMs, 100) },
-      ignored: filename => {
+      ignored: (filename, stats) => {
         const root = this.rootFor(filename);
         if (!root || norm(filename) === norm(root.path)) return false;
-        return !this.allowed(root, filename) || /^\.localmd-.*\.(tmp|bak)$/i.test(path.basename(filename));
+        // Chokidar also calls this without stats. Never prune a directory
+        // just because its basename (e.g. "drafts.md") matches a file rule.
+        return !this.allowed(root, filename) || (stats?.isFile() === true && this.excludeFile(path.basename(filename))) || /^\.localmd-.*\.(tmp|bak)$/i.test(path.basename(filename));
       },
     });
     watcher.on('all', (event, file) => {
@@ -223,11 +246,16 @@ export class Catalog {
     return item;
   }
 
-  list() {
+  visibleEntries() {
     const docs: Entry[] = [];
     for (const item of this.entries.values()) {
       if (this.online.get(item.root.id) === item.rootIdentity) docs.push({ ...item.meta });
     }
+    return docs;
+  }
+
+  list() {
+    const docs = this.visibleEntries();
     docs.sort((a, b) => {
       if (a.mtimeNs !== b.mtimeNs) return BigInt(a.mtimeNs) > BigInt(b.mtimeNs) ? -1 : 1;
       return a.rootId.localeCompare(b.rootId, 'en') || a.path.localeCompare(b.path, 'en');

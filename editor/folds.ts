@@ -164,20 +164,31 @@ export function installFolds(root:HTMLElement,mode:()=>Mode){
       const stop=notes.indexOf('\n',area.selectionStart)
       const end=stop===-1?notes.length:stop
       if(area.selectionEnd>end)return tip()
-      // A heading-looking line inside a fenced code sample is source code,
-      // not a document heading. Do not reinterpret or delete a selection.
-      let fence=''
-      for(const row of notes.slice(0,start).split('\n')){
-        const candidate=row.trimStart().match(/^(```+|~~~+)/)?.[0]??''
-        if(!candidate)continue
-        if(!fence)fence=candidate
-        else if(candidate[0]===fence[0]&&candidate.length>=fence.length&&row.trim()===candidate)fence=''
-      }
-      if(fence)return tip()
       const line=notes.slice(start,end)
       if(/^ {0,3}- (?:#{1,6} )?`lmd:toggle` /.test(line)){area.focus();return}
       const heading=line.match(/^(#{1,6})\s+(\S.*)$/)
       if(!heading&&line.trim()!=='')return tip()
+      // Only convert a real top-level Markdown block. Counting fence-like
+      // lines cannot distinguish nested code, indented text, math or HTML.
+      // Probe the same parser the reader uses, only on an explicit command;
+      // the probe is never inserted into the editor or its undo history.
+      const token='LOCALMDFOLD'+crypto.randomUUID().replaceAll('-','')
+      const render=(source:string)=>v.lute.Md2HTML(source)
+      const probe=document.createElement('template')
+      const replacement=heading?heading[1]+' '+token:'\n'+token+'\n'
+      probe.innerHTML=render(notes.slice(0,start)+replacement+notes.slice(end))
+      const tag=heading?'H'+heading[1].length:'P'
+      const candidate=Array.from(probe.content.children).find(el=>el.tagName===tag&&el.textContent===token)
+      if(!candidate)return tip()
+      if(!heading){
+        // An unindented marker inside a list item's code can exit the list.
+        // Removing the probe must leave all original top-level blocks intact.
+        candidate.remove()
+        const original=document.createElement('template')
+        original.innerHTML=render(notes)
+        const elements=(node:ParentNode)=>Array.from(node.children,el=>el.outerHTML).join('\n')
+        if(elements(probe.content)!==elements(original.content))return tip()
+      }
       const title=heading?heading[2]:'折叠标题'
       const prefix=heading?'- '+heading[1]+' `lmd:toggle` ':'- `lmd:toggle` '
       const block=prefix+title+(heading?'\n\n':'\n')+'  - 子项'

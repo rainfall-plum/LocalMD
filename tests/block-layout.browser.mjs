@@ -1,3 +1,4 @@
+import {fixtureWriteLease} from './browser-fixture-write-lease.mjs'
 // LocalMD rendered typography acceptance. Reads *only* the synthetic fixture.
 // npm run build && node tests/block-layout.browser.mjs [--evidence <directory>]
 // LOCALMD_STAGED_ROOT can select an isolated compiled candidate.
@@ -97,9 +98,19 @@ try{
     await ctx.route(url=>/^https?:/.test(url.href)&&url.origin!==service.origin,r=>{errors.push('external request '+r.request().url());return r.abort()})
     await page.goto(service.ticket())
     const f=page.frameLocator('iframe.lmd-editor')
+    await fixtureWriteLease(page,f)
     for(const [mode,name,selector] of modes){
       const id=[width,theme,mode].join('-')
-      if(mode==='reader'){await page.getByRole('button',{name:'更多',exact:true}).click();await page.getByRole('menuitemcheckbox',{name,exact:true}).click()}
+      if(mode==='reader'){
+        // Reader reuses split preview's DOM and repaints asynchronously. Wait
+        // for that prior render to detach before inspecting fold/image geometry.
+        const previous=await f.locator('.vditor-preview h6').first().elementHandle()
+        await page.getByRole('button',{name:'更多',exact:true}).click()
+        await page.getByRole('menuitemcheckbox',{name,exact:true}).click()
+        const owner=await previous.ownerFrame()
+        await owner.waitForFunction(el=>!el.isConnected,previous)
+        await previous.dispose()
+      }
       else if(mode!=='wysiwyg')await page.getByRole('button',{name,exact:true}).click()
       const pane=f.locator(selector+':visible')
       await pane.locator('h6').waitFor()
@@ -131,6 +142,7 @@ try{
   const ctx=await browser.newContext({viewport:{width:1280,height:800}})
   const page=await ctx.newPage();await page.goto(service.ticket())
   const f=page.frameLocator('iframe.lmd-editor')
+  await fixtureWriteLease(page,f)
   await page.getByRole('button',{name:'即时渲染',exact:true}).click()
   const sent=f.locator('.vditor-ir p').filter({hasText:'END-ATLAS-120'})
   await sent.click();await page.keyboard.press('End');await page.keyboard.insertText(' VERIFIED')
@@ -149,7 +161,9 @@ try{
   const check=await browser.newContext()
   const guardedPage=await check.newPage();await guardedPage.goto(service.ticket())
   const gf=guardedPage.frameLocator('iframe.lmd-editor')
-  await gf.locator('#guard:not([hidden])').waitFor()
+  // This case deliberately blocks rich edits. A visible source guard, not an
+  // editable pane, proves that this fresh context acquired its lease.
+  await fixtureWriteLease(guardedPage,gf,gf.locator('#guard:not([hidden])'))
   assert.ok((await gf.locator('#guard pre').textContent()).includes('空白保真探针'))
   await guardedPage.getByRole('button',{name:'分屏预览',exact:true}).click()
   assert.equal(await gf.locator('textarea.vditor-sv').inputValue(),spaced)

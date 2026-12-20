@@ -1,19 +1,21 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { compareVersions } from './version-diff'
-import { AlertTriangle, ArchiveRestore, Check, Copy as CopyIcon, FileClock, FileText, Images, HardDrive, LoaderCircle, Monitor, Settings2, X } from 'lucide-react'
+import { AlertTriangle, ArchiveRestore, ArrowDown, ArrowLeft, Check, Copy as CopyIcon, FileClock, FileText, ImageOff, Images, LoaderCircle, X } from 'lucide-react'
 import { api, archivedImage, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
 import { imageTargets, replaceImage } from './imageRefs'
 import { type BufferDoc, workspace as ws } from './workspace'
 
+import SettingsPane, { type SettingsView, type WorkspacePreferences } from './SettingsPane'
 import './dialogs.css'
+import './settings.css'
 
 const dismiss = () => ws.dialog()
 
 type PanelProps = {
   title: ReactNode; children: ReactNode; subtitle?: string; context?: string; wide?: boolean; variant?: 'settings'
-  onDismiss?: () => void; lightDismiss?: boolean
+  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string
 }
-function Panel({ title, subtitle, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false }: PanelProps) {
+function Panel({ title, subtitle, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const pointerOutside = useRef(false)
@@ -30,6 +32,10 @@ function Panel({ title, subtitle, context, children, wide = false, variant, onDi
       if (restore && !document.querySelector('dialog[open]')) restore.focus({ preventScroll: true })
     }
   }, [])
+  useLayoutEffect(() => {
+    if (focusKey === undefined) return
+    heading.current?.focus({ preventScroll: true })
+  }, [focusKey])
   function outside(el: HTMLElement, x: number, y: number) {
     const b = el.getBoundingClientRect()
     return x < b.left || x > b.right || y < b.top || y > b.bottom
@@ -46,7 +52,7 @@ function Panel({ title, subtitle, context, children, wide = false, variant, onDi
       }
       if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return
       const items = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')].filter(el => {
-        if (!el.getClientRects().length || el.tabIndex < 0) return false
+        if (!el.getClientRects().length || el.tabIndex < 0 || el.closest('[inert]')) return false
         if (!(el instanceof HTMLInputElement) || el.type !== 'radio' || !el.name || el.checked) return true
         return ![...e.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked')].some(radio => radio.name === el.name && radio.form === el.form)
       })
@@ -65,7 +71,13 @@ function Panel({ title, subtitle, context, children, wide = false, variant, onDi
     }}>
     <header className="panel-header">
       <div className="panel-heading">
-        <h2 ref={heading} tabIndex={-1} id={id}>{title}</h2>
+        {leading || badge
+          ? <div className="panel-title-row">
+              {leading}
+              <h2 ref={heading} tabIndex={-1} id={id}>{title}</h2>
+              {badge}
+            </div>
+          : <h2 ref={heading} tabIndex={-1} id={id}>{title}</h2>}
         {subtitle && <p className="panel-subtitle" title={subtitle}>{subtitle}</p>}
         {context && <p className="panel-context" id={id + '-context'}>{context}</p>}
       </div>
@@ -91,10 +103,33 @@ function Busy({ children }: { children: ReactNode }) {
 
 function Diff({ from, to, before, after }: { from: string; to: string; before: string; after: string }) {
   const {parts,approximate} = useMemo(() => compareVersions(from, to), [from, to])
+  const contentId = useId()
+  const content = useRef<HTMLPreElement>(null)
+  const firstChange = useRef<HTMLSpanElement>(null)
+  const firstIndex = parts.findIndex(part => part.added || part.removed)
+  // A different comparison always starts at its own top, not at a previous jump's offset.
+  useLayoutEffect(() => { if (content.current) content.current.scrollTop = 0 }, [parts])
+  const jump = () => {
+    const pane = content.current
+    const line = firstChange.current?.getClientRects()[0]
+    if (!pane || !line) return
+    // Bound the scroll to the diff: scrollIntoView can also move the dialog's body.
+    const top = pane.getBoundingClientRect().top + pane.clientTop
+    const inset = Number.parseFloat(getComputedStyle(pane).paddingTop) || 0
+    pane.scrollTop += line.top - top - inset
+  }
+
   return <div className="diff" role="region" aria-label={before + "与" + after + "的差异"}>
-    <div className="legend"><span className="removed">− {before}</span><span className="added">+ {after}</span></div>
+    {from === to
+      ? <p className="diff-same" role="status">两个版本的内容相同。</p>
+      : <div className="legend">
+        <span className="removed">− {before}</span><span className="added">+ {after}</span>
+        {firstIndex >= 0 && <button type="button" className="diff-jump" aria-controls={contentId} onClick={jump}>
+          <ArrowDown size={14} aria-hidden="true" />跳到首处变更
+        </button>}
+      </div>}
     {approximate && <p className="panel-context">差异范围较大，已按区段标示；区段内可能包含未改动的行。</p>}
-    <pre tabIndex={0} aria-label="差异内容">{parts.map((part, i) => <span className={part.added ? 'added' : part.removed ? 'removed' : ''} key={i}>{part.value}</span>)}</pre>
+    <pre id={contentId} ref={content} tabIndex={0} aria-label="差异内容">{parts.map((part, i) => <span ref={i === firstIndex ? firstChange : undefined} className={part.added ? 'added' : part.removed ? 'removed' : ''} key={i}>{part.value}</span>)}</pre>
   </div>
 }
 
@@ -234,13 +269,14 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
     dismiss()
     void doc.save({ version, text })
   }
-  return <Panel wide lightDismiss={!pending && !busy} onDismiss={leave}
+  const emptyHistory = !drafts && !error && entries?.length === 0
+  return <Panel wide={!emptyHistory} lightDismiss={!pending && !busy} onDismiss={leave}
     title={<><FileClock size={19} /> {drafts ? '恢复草稿' : '版本历史'}</>} subtitle={doc.label}
-    context={drafts ? '草稿可恢复到编辑区，不会直接写入原文件。' : '选择一个历史版本，先比对，再决定是否恢复。'}>
-    <div className="dialog-content history">
+    context={drafts ? '草稿可恢复到编辑区，不会直接写入原文件。' : entries?.length ? '选择一个历史版本，先比对，再决定是否恢复。' : undefined}>
+    <div className={'dialog-content history' + (emptyHistory ? ' empty-history' : '')}>
       {error && <p className="panel-callout panel-error" role="alert">{error}</p>}
       {!entries && !error && <div className="panel-loading"><Busy>正在读取版本…</Busy></div>}
-      {entries?.length === 0 && <div className="empty-panel"><ArchiveRestore />{drafts ? '没有其他草稿' : '暂无历史版本。每次保存修改前会备份原文件。'}</div>}
+      {entries?.length === 0 && <div className="empty-panel" role="status"><ArchiveRestore aria-hidden="true" />{drafts ? '没有其他草稿' : '暂无历史版本。每次保存修改前会备份原文件。'}</div>}
       {!!entries?.length && <div className="history-grid">
         <section className="history-versions">
           <h3>{drafts ? '草稿' : '历史版本'} <span>{entries.length}</span></h3>
@@ -258,9 +294,9 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
         ? <button className="plain danger" disabled={busy || !doc.writable} onClick={() => void discard()}>确认永久丢弃</button>
         : <button className="primary" disabled={!allow} onClick={restore}>确认写入原文件</button>}
     </PanelActions> : <PanelActions
-      detail={doc.dirty ? '请先保存当前修改。' : !doc.editable && selected ? '当前文档只读，无法恢复。' : undefined}
+      detail={selected && doc.dirty ? '请先保存当前修改。' : !doc.editable && selected ? '当前文档只读，无法恢复。' : undefined}
       secondary={draft && <button ref={discardButton} className="plain danger" disabled={!doc.writable} onClick={() => void discard()}>丢弃草稿</button>}>
-      <button className="plain" onClick={dismiss}>取消</button>
+      <button className="plain" onClick={dismiss}>{emptyHistory ? '关闭' : '取消'}</button>
       {selected && <button ref={restoreButton} className="primary" disabled={!allow} onClick={restore}>{drafts ? '恢复到编辑区' : '恢复此版本'}</button>}
     </PanelActions>}
   </Panel>
@@ -322,8 +358,9 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
         <><div className={paths.length === 1 ? 'gallery gallery-single' : 'gallery'}>{items.map(item => <article key={item.path}>
           {item.src ? <button className="image-thumb" aria-label={'预览 ' + item.path}
             ref={el => { if (el) thumbs.current.set(item.path, el); else thumbs.current.delete(item.path) }}
-            onClick={() => { setActualSize(false); setPreviewPath(item.path) }}><img src={item.src} alt="" /></button> : <p className="bad">{item.error}</p>}
+            onClick={() => { setActualSize(false); setPreviewPath(item.path) }}><img src={item.src} alt="" /></button> : <span className="gallery-unavailable" aria-hidden="true"><ImageOff size={18} /></span>}
           <span className="gallery-path" title={item.path}>{item.path}</span>
+          {!item.src && <p className="bad">{item.error}</p>}
           {item.src && (!item.managed ? <small className="bad">集中库不可用</small> : item.path === item.managed
             ? <small><Check size={13} /> 已入库</small>
             : <button className="plain" disabled={!doc.editable}
@@ -341,71 +378,6 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
       {proposal && <button className="primary" disabled={!doc.editable || staleProposal}
         onClick={() => { doc.edit(proposal.next, true); dismiss() }}>应用到编辑区</button>}
     </PanelActions>
-  </Panel>
-}
-
-function Settings({ preferences }: { preferences?: ReactNode }) {
-  const sections = [
-    { id: 'display', label: '显示偏好', Icon: Monitor },
-    { id: 'local', label: '本机配置', Icon: HardDrive },
-  ] as const
-  const [section, selectSection] = useState<'display' | 'local'>('display')
-  const [stacked, setStacked] = useState(() => matchMedia('(max-width: 570px)').matches)
-  const uid = useId()
-  const tabs = useRef<HTMLDivElement>(null)
-  const pane = useRef<HTMLElement>(null)
-  useEffect(() => {
-    const query = matchMedia('(max-width: 570px)')
-    const sync = () => setStacked(query.matches)
-    query.addEventListener('change', sync); sync()
-    return () => query.removeEventListener('change', sync)
-  }, [])
-  useLayoutEffect(() => {
-    if (pane.current) pane.current.scrollTop = 0
-  }, [section])
-  return <Panel variant="settings" lightDismiss title={<><Settings2 size={18} /> 工作区配置</>}>
-    <div className="settings-layout">
-      <div className="settings-tabs" role="tablist" aria-label="设置分类" aria-orientation={stacked ? 'horizontal' : 'vertical'} ref={tabs}
-        onKeyDown={e => {
-          if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return
-          const step = stacked ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
-          if (!step.includes(e.key) && e.key !== 'Home' && e.key !== 'End') return
-          e.preventDefault()
-          const index = sections.findIndex(item => item.id === section)
-          const next = e.key === 'Home' ? 0 : e.key === 'End' ? sections.length - 1 :
-            (index + (e.key === step[0] ? -1 : 1) + sections.length) % sections.length
-          selectSection(sections[next].id)
-          tabs.current?.querySelectorAll('button')[next]?.focus()
-        }}>
-        {sections.map(({ id, label, Icon }) => <button key={id} type="button" role="tab" id={uid + '-' + id + '-tab'}
-          aria-controls={uid + '-' + id + '-pane'} aria-selected={section === id} tabIndex={section === id ? 0 : -1}
-          onClick={() => selectSection(id)}><Icon size={16} aria-hidden="true" />{label}</button>)}
-      </div>
-      <section className="settings-pane" key="display" hidden={section !== 'display'} ref={section === 'display' ? pane : undefined}
-        role="tabpanel" id={uid + '-display-pane'} aria-labelledby={uid + '-display-tab'}>
-        <h3>显示偏好</h3>
-        <p className="settings-intro">更改立即生效，仅保存在当前浏览器。</p>
-        {preferences}
-      </section>
-      <section className="settings-pane" key="local" hidden={section !== 'local'} ref={section === 'local' ? pane : undefined}
-        role="tabpanel" id={uid + '-local-pane'} aria-labelledby={uid + '-local-tab'} tabIndex={0}>
-        <h3>本机配置</h3>
-        <p className="settings-intro">这里仅供查看。编辑 <code>localmd.yaml</code> 后重启服务，配置才会生效。</p>
-        <h4>监听目录</h4>
-        <div className="settings-roots">
-          {ws.catalog.roots.map(root => <div className="settings-root" key={root.id}>
-            <div><strong>{root.id}</strong><span className={root.online ? 'root-access' : 'root-access offline'}>{root.online ? root.access === 'edit' ? '可编辑' : '只读' : '离线'}</span></div>
-            <code>{root.path}</code>
-          </div>)}
-        </div>
-        <dl className="settings-details">
-          <dt>保存方式</dt>
-          <dd>{ws.session.save.mode === 'auto' ? '停止输入 ' + ws.session.save.idleMs / 1000 + ' 秒后保存原文件' : '手动保存原文件（Ctrl + S）'}。空闲 {ws.session.save.draftDelayMs / 1000} 秒后保存草稿。</dd>
-          <dt>访问范围</dt><dd>仅限本机 · {location.host}</dd>
-        </dl>
-      </section>
-    </div>
-    <PanelActions><button className="plain" onClick={dismiss}>完成</button></PanelActions>
   </Panel>
 }
 
@@ -440,9 +412,21 @@ function CloseDocument({ doc }: { doc: BufferDoc }) {
   </Panel>
 }
 
-export default function Dialogs({ preferences }: { preferences?: ReactNode } = {}) {
+function SettingsDialog({ preferences }: { preferences: WorkspacePreferences }) {
+  const [view, setView] = useState<SettingsView>('preferences')
+  return <Panel variant="settings" lightDismiss focusKey={view}
+    leading={view === 'local'
+      ? <button type="button" className="icon panel-back" title="返回设置" aria-label="返回设置" onClick={() => setView('preferences')}><ArrowLeft size={18} aria-hidden="true" /></button>
+      : undefined}
+    badge={view === 'local' ? <span className="settings-badge">只读</span> : undefined}
+    title={view === 'local' ? '本机配置' : '设置'}>
+    <SettingsPane preferences={preferences} view={view} onViewChange={setView} />
+  </Panel>
+}
+
+export default function Dialogs({ preferences }: { preferences: WorkspacePreferences }) {
   const doc = ws.active
-  if (ws.modal === 'settings') return <Settings preferences={preferences} />
+  if (ws.modal === 'settings') return <SettingsDialog preferences={preferences} />
   if (!doc || !ws.modal) return null
   if (ws.modal === 'history' || ws.modal === 'drafts') return <History key={doc.id + ws.modal} doc={doc} drafts={ws.modal === 'drafts'} />
   if (ws.modal === 'conflict' && doc.conflict) return <Conflict key={doc.id} doc={doc} />

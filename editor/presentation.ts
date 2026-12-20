@@ -89,7 +89,9 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     return Array.from(h.childNodes).filter(n=>n!==token && !(n instanceof Element && n.classList.contains('vditor-ir__marker'))).map(n=>n.textContent).join('').trim()
   }
   function mark() {
-    if(!headings.length || (outline.hidden && rail.offsetParent === null)) return
+    // A visible position:fixed rail has a null offsetParent in Chromium.
+    // Skip tracking only when neither outline surface is laid out.
+    if(!headings.length || (outline.hidden && !rail.getClientRects().length)) return
     const top=root.querySelector('.vditor-content')?.getBoundingClientRect().top ?? 0
     const visible=visibleIndexes??=headings.flatMap((h,i)=>h.getClientRects().length?[i]:[])
     let lo=0,hi=visible.length
@@ -220,7 +222,10 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     const code=findCode(el); if(!code||!root.contains(code)||!code.closest('.vditor-preview,.vditor-ir__preview,.vditor-wysiwyg__preview')||code.querySelector('img,math')||code.classList.contains('language-plantuml')||code.classList.contains('language-puml')){hideCode();return}
     const box=code.getBoundingClientRect();if(box.width<90||box.height<18){hideCode();return}
     if(currentCode!==code)copy.textContent='复制';currentCode=code
-    codeLabel.textContent=[...code.classList].find(c=>c.startsWith('language-'))?.slice(9)||'代码'
+    // Highlighted blocks already print their language in the body header.
+    // Keep the copy affordance, not a second label; unlabelled blocks retain context.
+    codeLabel.hidden=!!code.dataset.localmdLanguage
+    codeLabel.textContent=codeLabel.hidden?'':([...code.classList].find(c=>c.startsWith('language-'))?.slice(9)||'代码')
     codeTools.hidden=false;const size=codeTools.getBoundingClientRect()
     codeTools.style.left=Math.max(4,Math.min(innerWidth-size.width-6,box.right-size.width-6))+'px'
     codeTools.style.top=Math.max(3,box.top+3)+'px'

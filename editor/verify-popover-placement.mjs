@@ -76,13 +76,44 @@ export async function verifyPopoverPlacement(page,editor,state,dir){
     await panel.locator('button[data-type=down]').click()
     assert.ok(await end.evaluate(p=>p.previousElementSibling?.textContent==='Immediate follower'),'one real click moves only selected paragraph')
   }
+  // With tabs and a wrapped full toolbar a short host viewport leaves
+  // only 135 CSS px for the editor. Controls below the heading must still
+  // scroll into view and remain usable without moving out of the editor.
+  await iframe.evaluate(e=>{e.style.width='320px';e.style.height='135px'})
+  await state('wysiwyg','# Short heading\n\nContent below')
+  await page.evaluate(()=>window.postAppearance({toolbar:'full'}))
+  {
+    const heading=body.getByRole('heading',{name:'Short heading',exact:true})
+    await heading.click()
+    const field=panel.getByRole('textbox',{name:'标题锚点',exact:true})
+    await field.waitFor()
+    const geometry=()=>field.evaluate(e=>{
+      const r=e.getBoundingClientRect(),host=e.closest('.vditor-panel--none')
+      return {focused:e===document.activeElement, visible:e===document.elementFromPoint(r.x+r.width/2,r.y+r.height/2),
+        scroll:host.scrollTop,height:host.clientHeight,extent:host.scrollHeight}
+    })
+    const before=await geometry()
+    assert.ok(before.extent>before.height)
+    await panel.hover();await page.mouse.wheel(0,180)
+    for(let attempt=0;attempt<20&&!(await geometry()).visible;attempt++)
+      await page.waitForTimeout(35)
+    const after=await geometry()
+    assert.ok(after.visible&&after.scroll>0,JSON.stringify(after))
+    await field.click();await page.keyboard.insertText('short-heading-anchor')
+    assert.equal(await heading.getAttribute('data-id'),'short-heading-anchor')
+    await page.keyboard.press('Escape')
+    assert.ok(await body.evaluate(e=>e.contains(document.activeElement)))
+    if(dir)await iframe.screenshot({path:resolve(dir,'heading-short-scroll-320.png')})
+    results.push({kind:'short-heading-scroll',width:320,height:135,before,after})
+  }
   await iframe.evaluate(e=>{e.style.width='390px';e.style.height='540px'})
   const ref='Referenced [label][src], footnote[^1].\n\n[src]: #a\n\n[^1]: A note'
   await state('wysiwyg',ref)
   const guard=editor.locator('#guard');if(await guard.isVisible())await guard.getByRole('button',{name:'允许转换'}).click()
   for(const [sel,expected,fields] of [['[data-type=link-ref]','引用链接',2],['[data-type=footnotes-ref]','脚注引用',1]]){
     const el=body.locator(sel).first();await el.click()
-    await page.keyboard.press('ArrowRight')
+    // Clicking already activates the footnote; ArrowRight leaves it and closes the panel.
+    if(sel!=='[data-type=footnotes-ref]') await page.keyboard.press('ArrowRight')
     await panel.locator('input').first().waitFor()
     await editor.locator('.vditor-panel--none[data-lmd-title="'+expected+'"]').waitFor()
     assert.equal(await title(panel),expected)

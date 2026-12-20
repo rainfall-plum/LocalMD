@@ -75,6 +75,29 @@ try{
    await identity.dispose();assert.equal(await area.inputValue(),draft)
    cycles++
  }
+ // A focused item that already fits before resizing must stay visible after
+ // available height changes, not only when the user presses another arrow.
+ phase='focused menu item after viewport shrink'
+ await page.setViewportSize({width:390,height:720})
+ await activate(more)
+ const menu=page.getByRole('menu',{name:'文档操作'})
+ const last=menu.getByRole('menuitem',{name:'快捷键说明',exact:true})
+ await page.keyboard.press('End')
+ const geometry=()=>last.evaluate(e=>{
+   const menu=e.closest('[role=menu]'), r=e.getBoundingClientRect(), b=menu.getBoundingClientRect()
+   return {focused:document.activeElement===e,visible:r.y>=b.y&&r.bottom<=b.bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),menuHeight:menu.clientHeight,scroll:menu.scrollTop}
+ })
+ const initial=await geometry()
+ assert.ok(initial.focused&&initial.visible,JSON.stringify(initial))
+ await page.setViewportSize({width:320,height:276})
+ await page.waitForFunction(height=>document.querySelector('[role=menu]')?.clientHeight<height,initial.menuHeight)
+ const resized=await geometry()
+ assert.ok(resized.focused&&resized.visible&&resized.scroll>0,JSON.stringify(resized))
+ await page.keyboard.press('Enter')
+ const shortcuts=page.getByRole('dialog',{name:'快捷键说明'})
+ await shortcuts.waitFor();await page.keyboard.press('Escape');await shortcuts.waitFor({state:'hidden'})
+ assert.equal(await more.evaluate(el=>document.activeElement===el),true)
+ await page.setViewportSize({width:390,height:720})
  phase='outside dismissal and undo'
  await area.focus();await area.press('Control+End');await page.keyboard.insertText('undo-this-edit')
  const changed=await area.inputValue();assert.notEqual(changed,draft)

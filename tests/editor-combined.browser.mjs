@@ -1,3 +1,4 @@
+import {fixtureWriteLease} from './browser-fixture-write-lease.mjs'
 import {chromium} from 'playwright'
 import {createServer} from '../dist/server/server.js'
 import {loadConfig} from '../dist/server/config.js'
@@ -35,6 +36,22 @@ try{
     const page=await ctx.newPage();page.setDefaultTimeout(11000);page.on('pageerror',e=>errors.push(e.message))
     await page.goto(service.ticket())
     const f=page.frameLocator('iframe.lmd-editor')
+    await fixtureWriteLease(page,f)
+    if(width===1440){
+      // This second tab must remain a reader while the first owns the lease.
+      const other=await browser.newContext({viewport:{width:1024,height:768}})
+      try{
+        const locked=await other.newPage();await locked.goto(service.ticket())
+        await locked.getByRole('button',{name:'接管编辑',exact:true}).waitFor()
+        const frame=locked.frameLocator('iframe.lmd-editor')
+        const block=frame.locator('.vditor-wysiwyg > [contenteditable=false] [data-type=code-block]').filter({hasText:'联合回归注释'}).first()
+        const preview=block.locator(':scope > .vditor-wysiwyg__preview')
+        await preview.locator('.hljs-comment').waitFor();await preview.click()
+        assert.equal(await preview.isVisible(),true,'read-only code keeps its rendered preview after a click')
+        assert.equal(await block.locator(':scope > .vditor-wysiwyg__pre').isVisible(),false)
+        assert.equal(await readFile(file,'utf8'),source)
+      }finally{await other.close()}
+    }
     const btn=t=>f.getByRole('button',{name:t,exact:true})
     const row=f.locator('.vditor-wysiwyg [data-lmd-fold]').first()
     const heading=f.locator('.vditor-wysiwyg h2').filter({hasText:'保留层级的转换标题'})

@@ -1,7 +1,7 @@
 import {serializeIrTasks} from './ir-task-spacing'
 import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
 import Vditor from 'vditor'
-import { grammarFor } from './code-languages'
+import { commitCodeLanguageDraft, grammarFor } from './code-languages'
 import { editableCodeColors, tokenFragment } from './code-colors'
 import DOMPurify from 'dompurify'
 import { annotateContextPanel, fitSuggestion, installNativePopovers } from './native-popovers'
@@ -115,7 +115,7 @@ function resource(kind: 'image' | 'diagram', input: string) {
 
 // Keep original image references in an inert attribute while the sandbox displays blob URLs.
 function restore(markup: string) {
-  if (!markup.includes('data-lmd-src') && !markup.includes('data-localmd-code-view') &&
+  if (!markup.includes('data-lmd-src') && !markup.includes('data-localmd-code-view') && !markup.includes('data-localmd-language') &&
       !markup.includes('data-localmd-math-source') && !markup.includes('data-lmd-fold')) return markup
   const t = document.createElement('template')
   t.innerHTML = markup
@@ -131,8 +131,8 @@ function restore(markup: string) {
     code.textContent = code.textContent
     code.classList.remove('hljs')
     code.removeAttribute('data-localmd-code-view')
-    code.removeAttribute('data-localmd-language')
   }
+  for(const code of t.content.querySelectorAll('code[data-localmd-language]'))code.removeAttribute('data-localmd-language')
   for (const math of t.content.querySelectorAll('[data-localmd-math-source]')) {
     math.textContent = math.getAttribute('data-localmd-math-source')
     math.removeAttribute('data-localmd-math-source')
@@ -166,7 +166,15 @@ function clean(markup: string) {
   t.innerHTML = safe
   for (const item of t.content.querySelectorAll('[data-type="html-block"],[data-type="html-inline"]')) {
     const preview = item.querySelector('.vditor-ir__preview,.vditor-wysiwyg__preview')
-    if (preview) preview.textContent = item.querySelector('code')?.textContent ?? ''
+    if (!preview) continue
+    const literal = item.querySelector('code')?.textContent ?? ''
+    if (item.matches('[data-type="html-block"]') && preview.classList.contains('vditor-wysiwyg__preview')) {
+      // Vditor's source toggle reads firstElementChild.classList. Keep an inert
+      // child even for empty markup; never parse the raw Markdown HTML.
+      const text = document.createElement('span')
+      text.textContent = literal
+      preview.replaceChildren(text)
+    } else preview.textContent = literal
   }
   return t.innerHTML
 }
@@ -194,23 +202,33 @@ bridge.localHighlight = pane => {
   for (const code of pane.querySelectorAll<HTMLElement>('pre > code[class*="language-"],pre > code[data-localmd-code-view]')) {
     if (!code.closest(previewContainers)) continue
     const tag=[...code.classList].find(c=>c.startsWith('language-'))?.slice(9).toLowerCase()??''
+    // Share only the generated badge with the paired WYSIWYG source. Never put
+    // syntax markup or a second copy of the text in the live editable node.
+    const pre=code.parentElement
+    const live=pre?.matches('.vditor-wysiwyg__preview') && pre.previousElementSibling?.matches('.vditor-wysiwyg__pre')
+      ? pre.previousElementSibling.querySelector<HTMLElement>(':scope > code') : null
+    const syncBadge=(badge?:string)=>{
+      if(!live||live.dataset.localmdLanguage===badge)return
+      if(badge)live.dataset.localmdLanguage=badge
+      else delete live.dataset.localmdLanguage
+    }
     // Never tokenize (or reset a sibling renderer's) math, diagrams or embeds.
-    if(skippedLanguages.has(tag))continue
+    if(skippedLanguages.has(tag)){syncBadge();continue}
     const source=code.textContent||'',grammar=grammarFor(tag),unpaint=()=>{
       if(code.hasAttribute('data-localmd-code-view')){
         code.replaceChildren(document.createTextNode(source));code.classList.remove('hljs')
         code.removeAttribute('data-localmd-code-view');code.removeAttribute('data-localmd-language')
       }
-      renderedCode.delete(code)
+      syncBadge();renderedCode.delete(code)
     }
     if(!source || source.length>65536 || !/^[a-z0-9_+#.-]{1,32}$/.test(tag) || !hl.getLanguage(grammar) || grammar==='plaintext'){unpaint();continue}
     const prior=renderedCode.get(code)
-    if(prior?.source===source && prior.grammar===grammar && code.dataset.localmdLanguage===tag)continue
+    if(prior?.source===source && prior.grammar===grammar && code.dataset.localmdLanguage===tag){syncBadge(tag);continue}
     try {
       const fragment=tokenFragment(source,grammar,hl)
       if(!fragment){unpaint();continue}
       code.replaceChildren(fragment);code.dataset.localmdCodeView='1';code.dataset.localmdLanguage=tag;code.classList.add('hljs')
-      renderedCode.set(code,{source,grammar})
+      syncBadge(tag);renderedCode.set(code,{source,grammar})
     } catch {unpaint()}
   }
 }
@@ -469,7 +487,10 @@ window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
     e.stopImmediatePropagation()
-    if (!composing && !e.isComposing && !loading && !readOnly && !blocked) { flush(); if(!blocked)channel.postMessage({type:'save'}) }
+    if (!composing && !e.isComposing && !loading && !readOnly && !blocked) {
+      commitCodeLanguageDraft();flush()
+      if(!blocked)channel.postMessage({type:'save'})
+    }
   }
 }, true)
 window.addEventListener('compositionstart', () => {

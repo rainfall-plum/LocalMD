@@ -1,0 +1,159 @@
+import { beforeAll, afterAll, test, expect, vi } from 'vitest'
+import http from 'node:http'
+import https from 'node:https'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { loadConfig } from '../src/config'
+import { createServer } from '../src/server'
+import { LanPolicy } from '../src/lan-policy'
+
+// All sockets stay on real loopback interfaces. Map the two observed endpoint identities
+// to a synthetic private subnet solely inside this test; still use the real classifier.
+vi.mock('../src/lan-network.js',async importOriginal=>{
+  const actual=await importOriginal()
+  const nic={name:'fixture',address:'127.0.0.2',netmask:'255.255.255.0'}
+  const map=(a)=>a?.replace(/^::ffff:/,'').replace(/^127\.0\.0\./,'192.168.42.')
+  return {...actual,
+    chooseLanInterface:(h,...other)=>h==='127.0.0.2'?nic:actual.chooseLanInterface(h,...other),
+    classifyPeer:(r,l,n)=>n===nic?actual.classifyPeer(map(r),map(l),{...nic,address:map(nic.address)}):actual.classifyPeer(r,l,n)}
+})
+
+const fixture=vi.hoisted(()=>({web:''}))
+vi.mock('../src/lan-server.js',async importOriginal=>{
+  const actual=await importOriginal()
+  return {...actual, createVisitorRoutes:o=>actual.createVisitorRoutes({...o,web:fixture.web})}
+})
+
+async function port(host){
+  const server=net.createServer();await new Promise((r,j)=>server.once('error',j).listen(0,host,r))
+  const n=server.address().port;await new Promise(r=>server.close(r));return n
+}
+function request(url,{method='GET',headers={},body,localAddress='127.0.0.1',ca}={}){
+  return new Promise((res,rej)=>{
+    const c=url.startsWith('https:')?https:http
+    const req=c.request(url,{method,headers,localAddress,ca,agent:false},r=>{
+      const chunks=[];r.on('data',b=>chunks.push(b));r.on('error',rej);r.on('end',()=>{
+        const text=Buffer.concat(chunks).toString()
+        res({status:r.statusCode,headers:r.headers,text,json:()=>JSON.parse(text)})
+      })
+    })
+    req.setTimeout(7000,()=>req.destroy(Error('deadline')));req.on('error',rej);req.end(body)
+  })
+}
+async function canConnect(addr){try{await request(addr);return true}catch{return false}}
+async function wait(fn){
+  const limit=Date.now()+9000
+  while(Date.now()<limit){if(await fn())return;await new Promise(r=>setTimeout(r,80))}
+  throw Error('expected listener state not observed')
+}
+let dir,cfg,owner,ownerURL,guestURL,credentials,name,did
+async function start(){
+  owner=await createServer(cfg)
+  await owner.app.listen({port:cfg.server.port,host:'127.0.0.1'})
+  owner.startLan()
+  const auth=await request(ownerURL+'/api/session',{method:'POST',headers:{origin:ownerURL,'content-type':'application/json'},body:JSON.stringify({ticket:new URL(owner.ticket()).hash.slice(1)})})
+  expect(auth.status).toBe(200)
+  credentials={origin:ownerURL,'content-type':'application/json','x-csrf-token':auth.json().csrf,cookie:auth.headers['set-cookie'][0].split(';')[0]}
+}
+function manage(route,obj){
+  return request(ownerURL+route,{method:obj?'PUT':'GET',headers:credentials,body:obj?JSON.stringify(obj):undefined})
+}
+beforeAll(async()=>{
+  dir=await mkdtemp(path.join(os.tmpdir(),'LocalMD-lan-server-'))
+  // The separate full-browser suite uses the real dist/web visitor bundle.
+  // Here only the transport, authority, TLS, storage and lifecycle are under test.
+  fixture.web=path.join(dir,'web');await mkdir(fixture.web)
+  await writeFile(path.join(fixture.web,'visitor.html'),'<!doctype html><title>Visitor transport fixture</title>')
+  await writeFile(path.join(fixture.web,'editor.sha256'),'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=')
+  const noteDir=path.join(dir,'docs');await mkdir(noteDir);name='Example.md'
+  await writeFile(path.join(noteDir,name),'# Published\nJust this document.\n')
+  await writeFile(path.join(noteDir,'Private.md'),'Private fixture\n')
+  cfg=loadConfig('localmd.example.yaml');cfg.server.port=await port('127.0.0.1')
+  cfg.roots=[{id:'fixture',path:noteDir,access:'edit'}]
+  cfg.storage={...cfg.storage,stateDir:path.join(dir,'state'),imageDir:path.join(dir,'images')}
+  cfg.lan={host:'127.0.0.2',port:await port('127.0.0.2'),sharesFile:path.join(dir,'share.yaml')}
+  cfg.plantuml.enabled=false
+  ownerURL='http://127.0.0.1:'+cfg.server.port;guestURL='http://127.0.0.2:'+cfg.lan.port
+  await start()
+  did=(await manage('/api/catalog')).json().docs.find(d=>d.path===name).docId
+},15000)
+afterAll(async()=>{
+  try{await owner?.close()}finally{if(dir&&path.dirname(path.resolve(dir))===path.resolve(os.tmpdir())&&path.basename(dir).startsWith('LocalMD-lan-server-'))await rm(dir,{recursive:true,force:true})}
+})
+test('opt-in, direct host redirect, visitor/owner boundaries, persistence and manual withdrawal using actual loopback sockets',async()=>{
+  expect((await manage('/api/lan/status')).json()).toEqual({enabled:false,address:ownerURL,localAddress:ownerURL})
+  expect(await canConnect(guestURL)).toBe(false)
+  expect((await manage('/api/lan/docs/'+did,{shared:true})).json()).toEqual({shared:true})
+  expect(await canConnect(guestURL)).toBe(false)
+  expect((await manage('/api/lan/status',{enabled:true})).json()).toEqual({enabled:true,address:guestURL,localAddress:ownerURL})
+  const shown=(await request(guestURL+'/api/visitor/catalog')).json()
+  expect(shown.docs.map(d=>d.path)).toEqual([name])
+  const read=(await request(guestURL+'/api/visitor/docs/'+did)).json()
+  expect(read.text).toContain('Just this document.')
+  expect((await request(guestURL+'/api/catalog')).status).toBe(404)
+  expect((await request(guestURL+'/api/lan/status')).status).toBe(404)
+  expect((await request(guestURL+'/api/visitor/docs/'+did,{method:'PUT'})).status).toBe(405)
+  const samePC=await request(guestURL+'/?doc='+did,{localAddress:'127.0.0.2'})
+  expect(samePC.status).toBe(302);expect(samePC.headers.location).toBe(ownerURL+'/?doc='+did)
+  expect(samePC.headers['set-cookie']).toBeUndefined()
+  expect((await request(ownerURL+'/api/catalog')).status).toBe(401)
+  await owner.close();owner=undefined;expect(await canConnect(guestURL)).toBe(false)
+  await start();await wait(()=>canConnect(guestURL))
+  expect((await request(guestURL+'/api/visitor/docs/'+did)).status).toBe(200)
+  expect((await manage('/api/lan/docs/'+did,{shared:false})).status).toBe(200)
+  expect((await request(guestURL+'/api/visitor/docs/'+did)).status).toBe(404)
+  const policy=new LanPolicy(cfg.lan.sharesFile)
+  await policy.updateEnabled(false)
+  await wait(async()=>!(await canConnect(guestURL)))
+  expect((await manage('/api/lan/status')).json().enabled).toBe(false)
+},30000)
+test('explicit HTTPS with a bad local certificate does not fall back to HTTP',async()=>{
+  await owner.close();owner=undefined
+  cfg.lan.tls={certFile:path.join(dir,'missing-cert.pem'),keyFile:path.join(dir,'missing-key.pem')}
+  await start()
+  const result=await manage('/api/lan/status',{enabled:true});expect(result.status).toBe(409)
+  expect((await new LanPolicy(cfg.lan.sharesFile).read()).enabled).toBe(false)
+  expect(await canConnect(guestURL)).toBe(false)
+},15000)
+test('configured busy port stays closed when it later becomes free until explicit retry',async()=>{
+  await owner.close();owner=undefined
+  delete cfg.lan.tls
+  await new LanPolicy(cfg.lan.sharesFile).updateEnabled(true)
+  const busy=net.createServer(s=>s.end())
+  try{
+    await new Promise((r,j)=>busy.once('error',j).listen(cfg.lan.port,'127.0.0.2',r))
+    await start()
+    const blocked=(await manage('/api/lan/status')).json()
+    expect(blocked.enabled).toBe(false);expect(blocked.error).toBeTruthy()
+    expect(blocked.requestedEnabled).toBe(true)
+    const disabled=(await manage('/api/lan/status',{enabled:false})).json()
+    expect(disabled).toEqual({enabled:false,address:ownerURL,localAddress:ownerURL})
+    await new LanPolicy(cfg.lan.sharesFile).updateEnabled(true)
+    expect((await manage('/api/lan/status')).json().requestedEnabled).toBe(true)
+  }finally{await new Promise(r=>busy.close(r))}
+  await new Promise(r=>setTimeout(r,2800))
+  expect(await canConnect(guestURL)).toBe(false)
+  expect((await manage('/api/lan/status')).json().enabled).toBe(false)
+  expect((await manage('/api/lan/status',{enabled:true})).json().enabled).toBe(true)
+  expect((await manage('/api/lan/status',{enabled:false})).json().enabled).toBe(false)
+},20000)
+test('raw relative sharesFile is harmless for an unarmed embedded owner instance',async()=>{
+  await owner.close();owner=undefined
+  owner=await createServer({...cfg,lan:{...cfg.lan,sharesFile:'localmd-shares.yaml'}})
+  expect(owner.origin).toBe(ownerURL)
+  expect(await canConnect(guestURL)).toBe(false)
+})
+const hasOpenSSL=(()=>{try{execFileSync('openssl',['version'],{stdio:'ignore'});return true}catch{return false}})()
+test.skipIf(!hasOpenSSL)('HTTPS visitor with a temporary trusted certificate is encrypted and the owner listener stays local HTTP',async()=>{
+  await owner.close();owner=undefined
+  const cert=path.join(dir,'cert.pem'),key=path.join(dir,'key.pem')
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture','-addext','subjectAltName=IP:127.0.0.2','-keyout',key,'-out',cert],{stdio:'ignore',windowsHide:true})
+  cfg.lan.tls={certFile:cert,keyFile:key};await start()
+  const r=await manage('/api/lan/status',{enabled:true}),address=guestURL.replace('http:','https:')
+  expect(r.status).toBe(200);expect(r.json().address).toBe(address)
+  expect((await request(address+'/api/visitor/catalog',{ca:await readFile(cert)})).status).toBe(200)
+  expect((await manage('/api/lan/status',{enabled:false})).json()).toEqual({enabled:false,address:ownerURL,localAddress:ownerURL})
+},20000)

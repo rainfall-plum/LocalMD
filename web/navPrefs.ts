@@ -4,8 +4,9 @@ export function readPref<T>(key: string, fallback: T, accept: (v: unknown) => bo
   try { const raw = localStorage.getItem(prefix + key); if (raw !== null) { const value: unknown = JSON.parse(raw); if (accept(value)) return value as T } } catch { /* User may block storage. */ }
   return fallback
 }
-export function writePref(key: string, value: unknown) {
-  try { localStorage.setItem(prefix + key, JSON.stringify(value)) } catch { /* Preferences remain effective for this session. */ }
+export function writePref(key: string, value: unknown): void { tryWritePref(key,value) }
+export function tryWritePref(key: string, value: unknown): boolean {
+  try { localStorage.setItem(prefix + key, JSON.stringify(value)); return true } catch { return false }
 }
 export const asBool = (v: unknown) => typeof v === 'boolean'
 export type ToolbarMode = 'compact' | 'full' | 'hidden'

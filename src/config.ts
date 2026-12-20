@@ -2,15 +2,18 @@ import { readFileSync, existsSync, realpathSync, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { parseDocument } from 'yaml'
 import { z } from 'zod'
+import { compileDocumentExclusions, documentExclusion } from './document-exclusions.js'
 
 const num = (max = 86400000) => z.number().int().positive().max(max)
 const str = z.string().trim().min(1)
 const schema = z.strictObject({
   schemaVersion:z.literal(1),
   roots:z.array(z.strictObject({id:str.regex(/^[\p{L}\d_-]{1,64}$/u),path:str,access:z.enum(['edit','read'])})).min(1),
-  scan:z.strictObject({recursive:z.boolean(), extensions:z.array(z.enum(['.md','.markdown'])).min(1),excludeDirs:z.array(str), settleMs:num(),reconcileSeconds:num(86400),openCheckSeconds:num(86400)}),
+  scan:z.strictObject({recursive:z.boolean(), extensions:z.array(z.enum(['.md','.markdown'])).min(1),excludeDirs:z.array(str), excludeFiles:z.array(documentExclusion).max(128).optional(), settleMs:num(),reconcileSeconds:num(86400),openCheckSeconds:num(86400)}),
   server:z.strictObject({port:num(65535)}),
-  ui:z.strictObject({navigation:z.literal('tree-and-recent'),openOnStart:z.literal('latest'),mode:z.enum(['wysiwyg','ir','sv']),maxFileMiB:num(128)}),
+  lan:z.strictObject({host:str.default('auto'),port:num(65535).default(17681),sharesFile:str.default('localmd-shares.yaml'),
+    tls:z.strictObject({certFile:str,keyFile:str}).optional()}).optional(),
+  ui:z.strictObject({navigation:z.literal('tree-and-recent'),openOnStart:z.literal('latest'),mode:z.enum(['wysiwyg','ir','sv']),maxFileMiB:num(128),documentLinks:z.boolean().default(true)}),
   save:z.strictObject({mode:z.enum(['manual','auto']),idleMs:num(),draftDelayMs:num(),draftMaxWaitMs:num()}),
   lease:z.strictObject({heartbeatSeconds:num(3600),ttlSeconds:num(86400)}),
   storage:z.strictObject({stateDir:str,imageDir:str,maxImageMiB:num(64)}),
@@ -51,6 +54,7 @@ export function loadConfig(file=path.join(project,'localmd.yaml')):Config {
     throw Error('LocalMD 配置有误：\n'+reasons.join('\n'))
   }
   const cfg=validated.data
+  compileDocumentExclusions(cfg.scan.excludeFiles) // reject invalid regex before opening roots or state
   if(cfg.lease.ttlSeconds<3*cfg.lease.heartbeatSeconds || cfg.save.draftDelayMs>cfg.save.draftMaxWaitMs) throw Error('请检查租约或草稿时间设置')
   // Packaged Windows shells may virtualize LocalAppData without a junction.
   // Keep component-by-component symlink checks even for the private state directory.
@@ -63,6 +67,18 @@ export function loadConfig(file=path.join(project,'localmd.yaml')):Config {
       if(existsSync(dir) && (lstatSync(dir).isSymbolicLink() || (privateState?realpathSync(dir):realpathSync.native(dir)).toLowerCase()!==dir.toLowerCase()))throw Error('目录不能通过链接或路径别名访问：'+dir)
     }
     return p
+  }
+  // Resolve LAN files against THIS profile, not the process cwd.
+  cfg.lan ??= {host:'auto',port:17681,sharesFile:'localmd-shares.yaml'}
+  const fromConfig=(value:string)=>absolute(path.resolve(path.dirname(file),value))
+  cfg.lan.sharesFile=fromConfig(cfg.lan.sharesFile)
+  const sameFile=(a:string,b:string)=>path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase()
+  if(!/\.ya?ml$/i.test(cfg.lan.sharesFile)||sameFile(cfg.lan.sharesFile,file)||sameFile(cfg.lan.sharesFile,path.join(project,'localmd.example.yaml')))
+    throw Error('局域网共享名单必须使用独立的 YAML 文件')
+  if(cfg.lan.tls){
+    cfg.lan.tls.certFile=fromConfig(cfg.lan.tls.certFile)
+    cfg.lan.tls.keyFile=fromConfig(cfg.lan.tls.keyFile)
+    if([cfg.lan.tls.certFile,cfg.lan.tls.keyFile].some(p=>sameFile(p,cfg.lan!.sharesFile)))throw Error('证书和共享名单不能使用同一文件')
   }
   const ids=new Set<string>(), dirs:string[]=[]
   for(const root of cfg.roots){

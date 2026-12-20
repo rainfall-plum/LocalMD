@@ -1,4 +1,6 @@
 import { watchEvents } from './watch-events'
+import { incomingDocument, showDocumentInAddress } from './document-links'
+import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
 import {
   api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, startSession, upload,
   type Catalog, type Draft, type Entry, type Lease, type Mode, type Session, type Snapshot,
@@ -32,6 +34,20 @@ class Workspace {
   private revision = 0
   private listeners = new Set<() => void>()
   private opened = false
+  private linkPreference = documentLinkOverride()
+  get documentLinkOverride() { return this.linkPreference }
+  get documentLinks() { return this.linkPreference ?? this.session?.ui.documentLinks ?? true }
+  private syncDocumentAddress() {
+    showDocumentInAddress(this.documentLinks ? this.active?.id : undefined)
+  }
+  setDocumentLinks(value: boolean | null) {
+    const configDefault = this.session?.ui.documentLinks ?? true
+    this.linkPreference = value === configDefault ? null : value
+    const persisted = setDocumentLinksPreference(this.linkPreference)
+    this.syncDocumentAddress()
+    this.update()
+    return persisted
+  }
   private catalogTimer?: number
   private toastTimer?: number
   private refreshSeq = 0
@@ -53,8 +69,11 @@ class Workspace {
     this.toastTimer = window.setTimeout(() => { this.notice = undefined; this.update() }, error || file ? 8000 : 3400)
   }
   dialog(kind?: DialogKind) {
+    const reviewed = this.modal === 'conflict' && kind !== 'conflict' ? this.active : undefined
     this.modal = kind
     this.update()
+    // Once the review closes, reconcile a disk reversion/convergence normally.
+    if (reviewed?.conflict) void reviewed.check()
   }
 
   async init() {
@@ -85,6 +104,12 @@ class Workspace {
         },
       })
       await this.refresh()
+      window.addEventListener('storage', event => {
+        if (event.key !== DOCUMENT_LINK_PREFERENCE_KEY && event.key !== null) return
+        this.linkPreference = documentLinkOverride()
+        this.syncDocumentAddress()
+        this.update()
+      })
       window.setInterval(() => {
         for (const doc of this.tabs) void doc.renew()
       }, this.session.lease.heartbeatSeconds * 1000)
@@ -103,7 +128,11 @@ class Workspace {
         }
       })
       window.addEventListener('pagehide', () => this.tabs.forEach(doc => doc.release()))
-    } catch (error) { this.fatal = message(error) }
+    } catch (error) {
+      this.fatal = !this.session && error instanceof ApiError && error.status === 401 && incomingDocument() !== null
+        ? '请先在本机用启动脚本授权此浏览器，再回到本页点“重新连接”。文档链接本身不授予访问权限。'
+        : message(error)
+    }
     finally { this.loading = false; this.update() }
   }
 
@@ -149,7 +178,15 @@ class Workspace {
       }
     }
     this.update()
-    if (!this.opened && catalog.docs.length) {
+    const linked = this.opened ? null : incomingDocument()
+    if (linked !== null) {
+      this.opened = true
+      if (!this.documentLinks || !linked) showDocumentInAddress()
+      // Resolve exclusively in the current authorized catalog; never accept a file path.
+      const target = byId.get(linked)
+      if (target) await this.open(target)
+      else this.notify('此链接对应的文档已移除、已排除或不可访问。请从目录中选择文档。', true)
+    } else if (!this.opened && catalog.docs.length) {
       this.opened = true
       for (const file of catalog.docs) {
         if (this.active || this.opening || await this.open(file, true)) break
@@ -168,6 +205,7 @@ class Workspace {
     if (this.active !== doc) void this.active?.flush()
     this.modal = undefined
     this.active = doc
+    this.syncDocumentAddress()
     if (doc) {
       const filename = nameOf(doc.file)
       const suffix = filename.lastIndexOf('.')
@@ -350,7 +388,12 @@ export class BufferDoc {
       this.missing = false
       this.drafts = (incoming.drafts || []).filter(d => d.branch !== this.branch)
       if (incoming.access !== 'edit' && this.lease) this.release()
-      if (incoming.baseRev === baseline.baseRev || incoming.text === baseline.text) {
+      if (this.conflict && workspace.active === this && workspace.modal === 'conflict') {
+        // The dialog owns a live, user-editable merge buffer. Disk reversion to
+        // the base, or convergence with the local editor, is still a new
+        // revision to review; unmounting the dialog would discard that buffer.
+        this.conflict = incoming
+      } else if (incoming.baseRev === baseline.baseRev || incoming.text === baseline.text) {
         this.disk = incoming
         this.conflict = undefined
       } else if (!this.dirty || incoming.text === this.text) {

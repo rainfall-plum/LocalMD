@@ -13,16 +13,31 @@ scan:
   recursive: true
   extensions: ['.md', '.markdown']
   excludeDirs: ['.git', 'node_modules', '.localmd']
+  # 在所有根目录按完整文件名（含扩展名）排除 Markdown，不读取内容；修改后重启。
+  excludeFiles: []  # 缺省不排除文档。启用时请改成下面的列表，而不是再写一个同名字段。
+  # excludeFiles:
+  #   - '私人.md'  # 字符串即精确匹配，默认忽略大小写
+  #   - { match: prefix, value: 'draft-', caseSensitive: true }
+  #   - { match: regex, value: '^会议记录-[0-9]{4}\.md$' }
   settleMs: 500
   reconcileSeconds: 30
   openCheckSeconds: 3
 server:
   port: 17680  # 固定绑定 127.0.0.1，不能配置对外监听
+# 访客与编辑服务独立。名单缺失或 enabled: false 时，不监听局域网。
+lan:
+  host: auto  # 或指定一张网卡的实际私有 IPv4 地址
+  port: 17681
+  sharesFile: localmd-shares.yaml  # 相对于当前配置文件
+  # 仅在可信网络上使用 HTTP。已有受信任证书时可使用 HTTPS：
+  # tls: {certFile: lan-cert.pem, keyFile: lan-key.pem}
 ui:
   navigation: tree-and-recent
   openOnStart: latest
   mode: wysiwyg  # wysiwyg | ir | sv
   maxFileMiB: 8
+  # true：文档链接；false：工作区首页。设置中的个人选择优先。
+  documentLinks: true
 save:
   mode: manual  # manual | auto，两者都支持 Ctrl+S
   idleMs: 3000

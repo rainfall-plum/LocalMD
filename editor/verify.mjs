@@ -1,3 +1,4 @@
+import {verifyLiteralHtml} from './verify-literal-html.mjs'
 import {verifyPopoverPlacement} from './verify-popover-placement.mjs'
 // Run after npm run build. This fixture exercises only the production sandbox.
 // The server and filesystem adapters are deliberately replaced by a MessagePort peer.
@@ -183,8 +184,10 @@ try {
   await editor.locator('h1:visible').first().click()
   await page.keyboard.press('End')
   await page.keyboard.type(' R')
-  await page.waitForFunction(() => window.messages.some(m => m.type === 'change'))
   const changed = rich.replace('# 数学与代码', '# 数学与代码 R')
+  // The editor emits changes per keystroke. Wait for the completed two-key
+  // edit, not the first space's message, before checking the final payload.
+  await page.waitForFunction(value => window.messages.filter(m=>m.type==='change').at(-1)?.value === value, changed)
   assert.equal(await page.evaluate(() => window.messages.filter(m=>m.type==='change').at(-1).value), changed)
   await state('ir')
   await state('sv')
@@ -378,12 +381,49 @@ try {
     await heads.click()
     const menu=heads.locator('xpath=following-sibling::div')
     await within(menu,'heading dropdown '+m)
-    assert.ok(await menu.getByRole('button',{name:'一级标题'}).isVisible())
-    await menu.getByRole('button',{name:'一级标题'}).focus()
+    assert.ok(await menu.getByRole('menuitem',{name:'一级标题'}).isVisible())
+    await menu.getByRole('menuitem',{name:'一级标题'}).focus()
     await page.keyboard.press('Escape')
     assert.equal(await menu.isVisible(),false)
   }
   }
+  // IR's deliberate pending undo snapshot must not take focus back from the
+  // menu. The authored edit must still be available as one undo action.
+  await state('ir','# 测试键盘\n\n等待快照的正文\n',false)
+  const delayProse=editor.locator('.vditor-ir>.vditor-reset p').getByText('等待快照的正文',{exact:true})
+  await delayProse.click()
+  await page.keyboard.press('End')
+  // Allow the initial 90ms undo snapshot, not the next edited snapshot.
+  await page.waitForTimeout(140)
+  await page.keyboard.press('X')
+  const delayedHeading=editor.getByRole('button',{name:'标题',exact:true})
+  await delayedHeading.press('Space')
+  const delayedMenu=editor.getByRole('menu',{name:'标题级别',exact:true})
+  const delayedFirst=delayedMenu.getByRole('menuitem',{name:'一级标题',exact:true})
+  await delayedFirst.waitFor()
+  await page.waitForFunction(()=>window.messages.some(m=>m.type==='change'&&m.value.includes('等待快照的正文X')))
+  assert.ok(await delayedFirst.evaluate(e=>document.activeElement===e),'debounced undo does not steal menu focus')
+  await page.keyboard.press('Escape')
+  assert.ok(await delayedHeading.evaluate(e=>document.activeElement===e))
+  await editor.locator('.vditor-ir p').getByText('等待快照的正文X',{exact:true}).click()
+  await page.keyboard.press('Control+z')
+  await delayProse.waitFor()
+  // A lease can switch while focus is in an opened keyboard toolbar menu.
+  // That transient menu must dismiss without applying a stale heading.
+  await state('wysiwyg','# 保持不变\n\n接管前的正文。\n',false)
+  await editor.locator('.vditor-wysiwyg .vditor-reset p').getByText('接管前的正文。',{exact:true}).click()
+  const unlockedHeading=editor.getByRole('button',{name:'标题',exact:true})
+  await unlockedHeading.press('Space')
+  const leaseMenu=editor.getByRole('menu',{name:'标题级别',exact:true})
+  await leaseMenu.waitFor()
+  const staleOption=leaseMenu.getByRole('menuitem',{name:'一级标题',exact:true})
+  assert.ok(await staleOption.evaluate(el=>document.activeElement===el))
+  await page.evaluate(()=>window.postState({mode:'wysiwyg',readOnly:true}))
+  await editor.locator('#editor.locked').waitFor()
+  await leaseMenu.waitFor({state:'hidden'})
+  await page.keyboard.press('Enter')
+  assert.ok(await editor.locator('.vditor-wysiwyg p').getByText('接管前的正文。',{exact:true}).isVisible())
+  assert.equal(await page.evaluate(()=>window.messages.some(m=>m.type==='change')),false)
   await state('wysiwyg','| a | b |\n| --- | --- |\n| 1 | 2 |\n',false)
   const resizeTable=editor.locator('.vditor-wysiwyg table')
   await resizeTable.locator('td').first().click()
@@ -396,6 +436,7 @@ try {
   await resizeTable.locator('th').nth(2).waitFor()
   assert.equal(await resizeTable.locator('th').count(),3)
   await verifyCodeRules(page,editor,state)
+  await verifyLiteralHtml(page,editor,state)
   await verifyPopoverPlacement(page,editor,state,shotDir)
   assert.deepEqual(errors,[])
   console.log('Editor sandbox passed: hash, editing, Ctrl+S, modes, table fidelity, diagrams, images, uploads, read-only and remote blocking.')

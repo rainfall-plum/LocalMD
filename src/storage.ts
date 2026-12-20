@@ -24,6 +24,10 @@ function auxiliary(item: Item, token: string) {
 }
 
 type Observed = { revision: string; stamp: string; seen: number; verified: number };
+type PublicBody = { text: string; truncated: boolean; revision: string }
+type PublicStat = { etag: string; stamp: string; verified: number }
+type PublicSnapshot = { etag: string; stamp: string; body?: PublicBody }
+
 const observationTtlMs = 60_000, fullVerifyMs = 60_000;
 const statStamp = (s: BigIntStats) => [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs, s.mode, s.nlink].join(':');
 
@@ -35,6 +39,7 @@ export class Storage {
   private recoveryTimer?: NodeJS.Timeout;
   private activeCommit?: string;
   private openDocs = new Map<string, Observed>();
+  private publishedStamps = new Map<string, PublicStat>();
   private draftable = new Set<string>();
   private checking = new Set<string>();
   private recheck = new Set<string>();
@@ -85,7 +90,7 @@ export class Storage {
   }
 
   private async current(item: Item) {
-    return stableRead(item.root.path, item.filename, this.maxBytes, item.rootIdentity);
+    return stableRead(item.root.path, item.filename, this.maxBytes, item.rootIdentity, this.index.checkResolvedDocument);
   }
 
   private isPending(id: string) {
@@ -112,7 +117,7 @@ export class Storage {
       const item = this.index.get(id);
       if (item.meta.size > this.maxBytes || this.journal.blocked.has(id)) return;
       if (!watchEvent && Date.now() - previous.verified < fullVerifyMs &&
-          statStamp(await checkPath(item.root.path, item.filename, item.rootIdentity)) === previous.stamp) return;
+          statStamp(await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument)) === previous.stamp) return;
       const disk = await this.current(item);
       if (previous === this.openDocs.get(id) && !this.closing) {
         this.remember(id, disk.baseRev, disk.stat, previous.seen);
@@ -136,7 +141,7 @@ export class Storage {
   async pathFor(id: string, write = false) {
     const item = this.index.get(id);
     try {
-      const s = await checkPath(item.root.path, item.filename, item.rootIdentity);
+      const s = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
       if (write) {
         this.assertWritable(item);
         if (!(s.mode & 0o222n)) fail(403, 'READ_ONLY', '文件只读');
@@ -163,6 +168,47 @@ export class Storage {
 
   async read(id: string) { return (await this.readRecord(id)).doc; }
 
+  // Visitor validators cache only a bounded set of stamps, never saved content or owner state.
+  // ACL, path identity and existence are checked against disk before serving a conditional hit.
+  private async livePublishedStamp(item: Item) {
+    const live = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
+    await access(item.filename, constants.R_OK);
+    return this.publishedStamp(item, live);
+  }
+  private publishedStamp(item: Item, stat: BigIntStats) {
+    return statStamp(stat)+'\0'+item.meta.path;
+  }
+  async readPublished(id: string, match?: (tag: string) => boolean): Promise<PublicSnapshot> {
+    try {
+      const item = this.index.get(id);
+      const prev = this.publishedStamps.get(id);
+      if (prev && match?.(prev.etag) && Date.now() - prev.verified < fullVerifyMs &&
+          await this.livePublishedStamp(item) === prev.stamp) {
+        return { etag: prev.etag, stamp: prev.stamp };
+      }
+      const disk = await this.current(item);
+      // The guest must not receive internal device/inode/timestamp fields from baseRev.
+      const revision = hash(JSON.stringify([id, item.meta.path, disk.baseRev]));
+      const etag = '"' + revision + '"', stamp = this.publishedStamp(item, disk.stat);
+      this.publishedStamps.delete(id);
+      this.publishedStamps.set(id, { etag, stamp, verified: Date.now() });
+      if (this.publishedStamps.size > 64) this.publishedStamps.delete(this.publishedStamps.keys().next().value!);
+      return match?.(etag) ? { etag, stamp } : {
+        etag, stamp, body: { text: decode(disk.bytes, disk.large).text, truncated: disk.large, revision },
+      };
+    } catch (error) {
+      this.publishedStamps.delete(id);
+      fileError(error);
+    }
+  }
+  async confirmPublished(id: string, stamp: string) {
+    try { return await this.livePublishedStamp(this.index.get(id)) === stamp; }
+    catch (error) { this.publishedStamps.delete(id); fileError(error); }
+  }
+  publishedMeta(id: string) { return { ...this.index.get(id).meta }; }
+  get publishedGeneration() { return this.index.publishedGeneration; }
+  publishedEntries() { return this.index.visibleEntries(); }
+
   private policy(id: string, item: Item) {
     return [item.meta.access, this.journal.writable, this.isPending(id)].join(':');
   }
@@ -174,7 +220,7 @@ export class Storage {
     if (validator && previous && Date.now() - previous.verified < fullVerifyMs) {
       const item = this.index.get(id);
       try {
-        const s = await checkPath(item.root.path, item.filename, item.rootIdentity);
+        const s = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
         await access(item.filename, constants.R_OK);
         if (this.openDocs.get(id) === previous && previous.stamp === statStamp(s) &&
             validator === tag(previous, this.policy(id, item))) {

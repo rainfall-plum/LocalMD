@@ -41,7 +41,7 @@ export function validName(part: string) {
 }
 
 // Reject even in-root junctions. Never accept user input as an absolute path.
-export async function checkPath(root: string, filename: string, rootIdentity?: string) {
+export async function checkPath(root: string, filename: string, rootIdentity?: string, checkResolved?: (filename: string) => void) {
   if (!inside(root, filename)) fail(403, 'OUTSIDE', '路径超出授权目录');
   const parent = await checkRoot(root);
   if (rootIdentity && identity(parent) !== rootIdentity) fail(403, 'ROOT_CHANGED', '目录身份已改变');
@@ -57,7 +57,9 @@ export async function checkPath(root: string, filename: string, rootIdentity?: s
       fail(403, 'LINK', '仅允许访问无硬链接的普通文件');
     }
   }
-  if (norm(await realpath(filename)) !== norm(filename)) fail(403, 'REDIRECT', '文件发生重定向');
+  const resolved = await realpath(filename);
+  if (norm(resolved) !== norm(filename)) fail(403, 'REDIRECT', '文件发生重定向');
+  checkResolved?.(resolved);
   return lstat(filename, { bigint: true });
 }
 
@@ -69,10 +71,10 @@ export async function checkRoot(root: string) {
   return s;
 }
 
-export async function stableRead(root: string, filename: string, maxBytes: number, rootIdentity?: string) {
+export async function stableRead(root: string, filename: string, maxBytes: number, rootIdentity?: string, checkResolved?: (filename: string) => void) {
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await delay(80 * attempt);
-    const before = await checkPath(root, filename, rootIdentity);
+    const before = await checkPath(root, filename, rootIdentity, checkResolved);
     const handle = await open(filename, 'r');
     try {
       const s = await handle.stat({ bigint: true });
@@ -85,7 +87,7 @@ export async function stableRead(root: string, filename: string, maxBytes: numbe
         if (!bytesRead) break;
         offset += bytesRead;
       }
-      const after = await checkPath(root, filename, rootIdentity);
+      const after = await checkPath(root, filename, rootIdentity, checkResolved);
       if (offset !== bytes.length || identity(s) !== identity(after) || s.size !== after.size ||
           s.mtimeNs !== after.mtimeNs || s.ctimeNs !== after.ctimeNs) continue;
       const large = s.size > BigInt(maxBytes);

@@ -48,6 +48,16 @@ try{
       const snapshot=async tag=>{if(out)await page.screenshot({path:path.join(out,width+'-'+scheme+'-'+tag+'.png'),animations:'disabled'})}
       const visible=frame.locator('.vditor-wysiwyg > .vditor-reset:visible')
       await frame.locator('.vditor-wysiwyg > .vditor-reset[contenteditable=true]').waitFor();await visible.locator('h1').waitFor();await links.first().waitFor({state:'attached'})
+      if(!mobile && !baseline){
+        // A visible fixed-position rail must track the reader before it has
+        // ever been opened. Keep focus, Markdown and the popover untouched.
+        await rail.locator('i.is-current:first-child').waitFor()
+        await visible.evaluate(e=>{e.scrollTop=e.scrollHeight})
+        await rail.locator('i.is-current:last-child').waitFor()
+        assert.equal(await pane.isVisible(),false)
+        await visible.evaluate(e=>{e.scrollTop=0})
+        await rail.locator('i.is-current:first-child').waitFor()
+      }
       await open(mobile)
       const geometry=await pane.evaluate(p=>{
         const b=p.getBoundingClientRect(), nav=p.querySelector('nav'), long=nav.children[2],cs=getComputedStyle(long)
@@ -87,13 +97,19 @@ try{
       await page.keyboard.press('ArrowUp');assert.ok(await focused(links.first()))
       await pane.locator('.lmd-outline-head strong').click();assert.ok(await pane.isVisible())
       await links.last().click();assert.equal(await links.last().getAttribute('aria-current'),'location');assert.ok(await pane.isVisible())
-      await escape();await closed();assert.equal(await focused(mobile?more:rail),true)
+      await escape();await closed()
+      const launcher=mobile?more:rail
+      await launcher.and(mobile?page.locator(':focus'):frame.locator(':focus')).waitFor({timeout:5000})
+      assert.equal(await focused(launcher),true)
       if(!mobile){
         await open(false);await rail.click();await closed()
         await open(false);const search=page.getByRole('combobox',{name:'搜索文件'})
         await search.click();await closed();assert.ok(await focused(search));await escape()
       }
-      await open(true);await links.first().focus();await escape();await closed();assert.ok(await focused(more),'restore actual host launcher')
+      await open(true);await links.first().focus();await escape();await closed()
+      // The iframe closes locally and returns host focus via MessagePort.
+      await more.and(page.locator(':focus')).waitFor({timeout:5000})
+      assert.ok(await focused(more),'restore actual host launcher')
       await open(mobile);const footer=page.locator('footer:visible').first();await footer.click({position:{x:4,y:6}});await closed()
       for(const mode of ['wysiwyg','ir','sv']){
         await page.locator('.document-bar .selector button').nth(['wysiwyg','ir','sv'].indexOf(mode)).click()
@@ -142,7 +158,7 @@ try{
       const editor=page.frameLocator('iframe'), panel=editor.locator('#lmd-outline'), more=page.getByRole('button',{name:'更多',exact:true})
       await editor.locator('.vditor-wysiwyg > .vditor-reset[contenteditable=true]').waitFor()
       await more.click();await page.getByRole('menuitem',{name:'设置',exact:true}).click()
-      const toolbar=page.getByRole('dialog').getByLabel('编辑工具栏',{exact:true});if(await toolbar.count())await toolbar.selectOption('full');else await page.getByRole('dialog').getByText('完整',{exact:true}).click();await page.keyboard.press('Escape')
+      const editorTab=page.getByRole('dialog').getByRole('tab',{name:'编辑器',exact:true});if(await editorTab.count())await editorTab.click();const toolbar=page.getByRole('dialog').getByRole('radiogroup',{name:'编辑工具栏',exact:true});if(await toolbar.count())await toolbar.getByRole('radio',{name:'完整',exact:true}).click();else await page.getByRole('dialog').getByText('完整',{exact:true}).click();await page.keyboard.press('Escape')
       await editor.locator('html[data-toolbar=full]').waitFor({state:'attached'})
       for(const [index,mode] of ['wysiwyg','ir','sv'].entries()){
         await page.locator('.document-bar .selector button').nth(index).click()

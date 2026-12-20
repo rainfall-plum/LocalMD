@@ -72,6 +72,7 @@ async function main(){
   writeFileSync(keyfile,token)
   server=await createServer(cfg)
   await server.app.listen({port:cfg.server.port,host:'127.0.0.1'})
+  server.startLan() // Only the actual owner process starts discovery of a persisted LAN policy.
   console.log('LocalMD 已就绪',server.origin,'  按 Ctrl+C 停止。')
   process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown)
   open()

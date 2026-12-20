@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { BookOpen, Check, Clipboard, Copy, Ellipsis, FileText, Images, Keyboard, List, Maximize2, Settings2, X } from 'lucide-react'
 import type { BufferDoc } from './workspace'
 import { workspace as ws } from './workspace'
+import { DocumentShareItem } from './lanControls'
 import { DocumentInfo, Shortcuts } from './Dialogs'
 
 type Props = { doc?: BufferDoc; full: boolean; outline: boolean; reading: boolean; toggleFull:()=>void; toggleOutline:()=>void; toggleReading:()=>void }
@@ -26,6 +27,14 @@ function place(anchor:HTMLElement):Placement {
   }
 }
 const enabled=(el:HTMLDivElement|null)=>Array.from(el?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')??[])
+function showMenuItem(menu:HTMLDivElement|null,item:Element|null|undefined) {
+  if(!menu||!(item instanceof HTMLButtonElement)||!menu.contains(item))return
+  const menuTop=menu.getBoundingClientRect().top+menu.clientTop
+  const bottom=menuTop+menu.clientHeight
+  const target=item.getBoundingClientRect()
+  if(target.top<menuTop)menu.scrollTop+=target.top-menuTop
+  else if(target.bottom>bottom)menu.scrollTop+=target.bottom-bottom
+}
 export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,toggleReading}:Props) {
   const id=useId()
   const [placement,setPlacement]=useState<Placement>()
@@ -47,10 +56,12 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     if(!open)return
     const items=enabled(list.current)
     items[firstFocus.current==='last'?items.length-1:0]?.focus({preventScroll:true})
-    const selected=document.activeElement
-    if(selected instanceof HTMLElement&&list.current?.contains(selected)&&selected.offsetTop+selected.offsetHeight>list.current.clientHeight)
-      list.current.scrollTop=selected.offsetTop
   },[open])
+  // Placement can finish changing after a keyboard action or a visualViewport
+  // resize. Keep the active item visible without moving focus out of the editor.
+  useLayoutEffect(()=>{
+    if(placement)showMenuItem(list.current,document.activeElement)
+  },[placement])
   useEffect(()=>{
     if(!open)return
     const update=(event?:Event)=>{
@@ -97,12 +108,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
         e.preventDefault()
         const n=e.key==='Home'?0:e.key==='End'?buttons.length-1:(idx+(e.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length
         buttons[n]?.focus({preventScroll:true})
-        const button=buttons[n], viewport=list.current
-        if(button&&viewport){
-          const offset=button.offsetTop
-          if(offset<viewport.scrollTop)viewport.scrollTop=offset
-          else if(offset+button.offsetHeight>viewport.scrollTop+viewport.clientHeight)viewport.scrollTop=offset+button.offsetHeight-viewport.clientHeight
-        }
+        showMenuItem(list.current,buttons[n])
       }
     }}>
       {doc && <>
@@ -117,6 +123,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
           <div className="menu-caption" aria-hidden="true">文档</div>
           <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>ws.dialog('images'))}><Images/>文档图片</button>
           <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>setPanel('info'))}><FileText/>文档信息</button>
+          <DocumentShareItem key={doc.id} docId={doc.id}/>
           <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>{const root=ws.catalog.roots.find(r=>r.id===doc.file.rootId);const sep=root?.path.includes('\\')?'\\':'/';void copy(root ? root.path.replace(/[\\/]+$/,'')+sep+doc.file.path.replace(/[\\/]/g,sep) : doc.label)})}><Clipboard/>复制文件路径</button>
           <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>void copy(doc.text))}><Copy/>复制 Markdown 内容</button>
           <button tabIndex={-1} role="menuitem" disabled={doc.saving||!!doc.uploading||doc.composing||doc.acquiring} onClick={()=>run(()=>ws.close(doc))}><X/>关闭当前文档</button>

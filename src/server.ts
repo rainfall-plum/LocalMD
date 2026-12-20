@@ -9,6 +9,7 @@ import {Storage} from './storage.js'
 import {Leases,fail,secret} from './leases.js'
 import {Diagrams,archiveImage,inspectImageForArchive} from './media.js'
 import type {Config} from './config.js'
+import {LanAccess} from './lan-access.js'
 
 const key=z.string().min(1).max(256)
 const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:key,editSeq:z.number().int().nonnegative(),branch:key})
@@ -34,6 +35,8 @@ export async function createServer(cfg:Config){
   }
   const heartbeat=setInterval(()=>{for(const s of streams)s.write(': ping\n\n')},15000).unref()
   const files=new Storage(cfg,broadcast), locks=new Leases(cfg.lease.ttlSeconds*1000,broadcast),uml=new Diagrams(cfg)
+  const lan=new LanAccess(cfg,files)
+  app.addHook('onClose',async()=>{await lan.close()})
   await app.register(cookie)
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer',bodyLimit:cfg.storage.maxImageMiB*1048576},(_req,body,done)=>done(null,body))
   app.setErrorHandler((error:any,req,res)=>{
@@ -69,7 +72,11 @@ export async function createServer(cfg:Config){
       res.setCookie(cookieName,sid,{httpOnly:true,sameSite:'strict',path:'/'})
     }
     if(!sessions.has(sid))fail(401,'AUTH','请通过启动脚本打开')
-    return {csrf:sessions.get(sid),ui:cfg.ui,save:cfg.save,lease:cfg.lease}
+    // Only expose the effective, non-sensitive policy values shown in Settings.
+    // Filenames/patterns, local storage paths and tool commands are not needed.
+    return {csrf:sessions.get(sid),ui:cfg.ui,save:cfg.save,lease:cfg.lease,
+      policy:{recursive:cfg.scan.recursive,extensions:cfg.scan.extensions,excludedFiles:cfg.scan.excludeFiles?.length ?? 0,
+        excludedDirs:cfg.scan.excludeDirs.length,history:cfg.history}}
   })
   app.get('/api/events',async(req,res)=>{
     const stream=res.raw
@@ -150,9 +157,15 @@ export async function createServer(cfg:Config){
     }catch{res.header('X-LocalMD-Archive','unavailable')}
     return res.type('image/'+(extension==='jpg'?'jpeg':extension)).send(data)
   })
+  // All owner LAN management routes inherit the existing session/origin/CSRF checks.
+  app.get('/api/lan/status',async()=>lan.state())
+  app.put('/api/lan/status',async req=>lan.setEnabled(z.strictObject({enabled:z.boolean()}).parse(req.body).enabled))
+  app.get<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id))
+  app.put<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id,z.strictObject({shared:z.boolean()}).parse(req.body).shared))
   await files.start()
   return {
     app,origin,
+    startLan:()=>lan.start(),
     ticket(){
       for(const [k,v] of tickets)if(v<Date.now())tickets.delete(k)
       const t=secret();tickets.set(t,Date.now()+30000);return origin+'/#'+t

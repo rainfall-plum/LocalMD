@@ -43,7 +43,7 @@ try {
   await new Promise(resolve => probe.close(resolve))
   service = await createServer(cfg)
   await service.app.listen({ port: cfg.server.port, host: '127.0.0.1' })
-  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', headless: true })
+  browser = await chromium.launch({ ...(process.env.LOCALMD_BROWSER_EXECUTABLE ? {executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE} : {channel:process.env.BROWSER_CHANNEL || 'chrome'}), headless: true })
   const context = await browser.newContext({ viewport: { width: 1180, height: 820 } })
   const page = await context.newPage()
   await page.context().route(url => /^https?:/.test(url.href) && url.origin !== service.origin, route => route.abort())
@@ -57,6 +57,41 @@ try {
     if(phase==='before') return
     const fit=await dlg.evaluate(el=>{
       const b=el.getBoundingClientRect(), foot=el.querySelector(':scope > footer')
+      if(el.classList.contains('md-panel-settings')){
+        // Settings may have more preferences than fit in its independently scrollable body.
+        // An invisible reset still reserves height, but is not a currently available action.
+        const body=el.querySelector('.settings-content:not([inert])')
+        const header=el.querySelector(':scope > .panel-header')
+        const close=header?.querySelector('.panel-close')
+        const controls=[...el.querySelectorAll('button,select,input:not([type=hidden])')].filter(control=>
+          !control.closest('[inert]')&&control.getClientRects().length&&getComputedStyle(control).visibility==='visible')
+        const fits=b.left>=-1&&b.right<=innerWidth+1&&b.top>=-1&&b.bottom<=innerHeight+1
+        if(!body||!header||!close)return {fits,controls:false}
+        const beforeScroll=body.scrollTop, headerBox=header.getBoundingClientRect(), closeBox=close.getBoundingClientRect()
+        const inside=(r,box)=>r.left>=box.left-1&&r.right<=box.right+1&&r.top>=box.top-1&&r.bottom<=box.bottom+1
+        const fixed=(r,box)=>Math.abs(r.x-box.x)<1&&Math.abs(r.y-box.y)<1&&Math.abs(r.width-box.width)<1&&Math.abs(r.height-box.height)<1
+        const hit=(control,r)=>control.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+        const failures=[]
+        if(el.scrollWidth>el.clientWidth+1||body.scrollWidth>body.clientWidth+1)failures.push('horizontal overflow')
+        try {
+          for(const control of controls){
+            const target=control.matches('input[type=radio]')?control.closest('label')??control:control
+            const inBody=body.contains(target)
+            const region=inBody?body.getBoundingClientRect():b
+            if(inBody){
+              const before=target.getBoundingClientRect()
+              if(before.top<region.top)body.scrollTop+=before.top-region.top-1
+              else if(before.bottom>region.bottom)body.scrollTop+=before.bottom-region.bottom+1
+            }
+            const r=target.getBoundingClientRect(), currentClose=close.getBoundingClientRect()
+            if(!inside(r,region)||!inside(r,b)||r.height<30||!hit(target,r))
+              failures.push('not reachable: '+(control.getAttribute('aria-label')||control.id||target.textContent.trim()))
+            if(!fixed(header.getBoundingClientRect(),headerBox)||!fixed(currentClose,closeBox)||!inside(currentClose,b)||!hit(close,currentClose))
+              failures.push('heading or close button moved or was covered')
+          }
+        } finally {body.scrollTop=beforeScroll}
+        return {fits,controls:!foot&&controls.length>0&&failures.length===0,...(failures.length?{failures}:{})}
+      }
       if(!foot) return {fits:false,controls:false}
       const fb=foot.getBoundingClientRect()
       const buttons=[...foot.querySelectorAll('button')].filter(btn=>btn.getClientRects().length)
@@ -67,13 +102,14 @@ try {
   }
   const settings = page.getByRole('button', { name: /^(设置|工作区配置)$/ }).first()
   await settings.click()
-  let dlg = page.getByRole('dialog', { name: '工作区配置' })
+  let dlg = page.getByRole('dialog', { name: '设置',exact:true })
   await dlg.waitFor()
   assert.equal(await dlg.locator('h2').evaluate(el => el === document.activeElement), true, 'initial focus is a non-destructive heading')
   await panelLayout(dlg,'desktop settings')
   await shot('settings-light')
   await page.keyboard.press('Shift+Tab')
-  assert.equal(await dlg.getByRole('button', { name:'完成' }).evaluate(el => el === document.activeElement), true, 'reverse wraps to last control')
+  const lastControl = dlg.getByRole('button', { name:/^本机配置/ })
+  assert.equal(await lastControl.evaluate(el => el === document.activeElement), true, 'reverse wraps to the last visible control')
   await page.keyboard.press('Tab')
   assert.equal(await dlg.getByRole('button', { name:'关闭对话框' }).evaluate(el => el === document.activeElement), true, 'forward wraps to first control')
   await page.keyboard.press('Escape')
@@ -209,12 +245,16 @@ try {
     }
     await more.click()
     await page.getByRole('menuitem',{name:'设置',exact:true}).click()
-    dlg=page.getByRole('dialog',{name:'工作区配置'})
+    dlg=page.getByRole('dialog',{name:'设置',exact:true})
     if(phase==='before')await dlg.getByText('深色',{exact:true}).click()
-    else await dlg.getByLabel('主题',{exact:true}).selectOption('dark')
+    else await dlg.getByRole('radiogroup',{name:'主题',exact:true}).getByRole('radio',{name:'深色',exact:true}).click()
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark')
     await panelLayout(dlg,'dark settings 390px')
     await shot('settings-dark-narrow')
+    if(screenshots&&phase!=='before'){
+      await dlg.getByRole('switch',{name:'允许局域网访问',exact:true}).scrollIntoViewIfNeeded()
+      await shot('settings-dark-narrow-lan')
+    }
     await page.keyboard.press('Escape')
     await dlg.waitFor({state:'hidden'})
   }

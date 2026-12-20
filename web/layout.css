@@ -21,6 +21,8 @@
 .workspace-shell .count {color:var(--text-muted);background:none;padding:0 2px;font-size:11px}
 .workspace-shell .recent {margin:0 9px 14px;padding:0;border:0;max-height:37vh;min-height:32px}
 .workspace-shell .recent .section-heading {padding-left:10px}
+.workspace-shell .recent .tree-body {padding:0}
+.workspace-shell .recent .tree-row .file-row {padding-inline-start:9px}
 .workspace-shell .file-row,.workspace-shell .folder-row {color:var(--text-secondary);font-size:13px;border-radius:var(--control-radius,5px);font-weight:400;gap:7px }
 .workspace-shell .file-row:hover,.workspace-shell .folder-row:hover,.workspace-shell .file-row.highlighted { background:var(--bg-hover);color:var(--text-primary) }
 .workspace-shell .file-row.selected { color:var(--text-primary);background:var(--bg-active);font-weight:550 }
@@ -113,13 +115,18 @@
 .search-results {display:flex;flex:1;min-height:0;flex-direction:column;margin:0 10px 6px;background:var(--bg-primary);border:1px solid var(--border-subtle);border-radius:7px;overflow:hidden}
 .search-heading {display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:31px;padding:0 10px;color:var(--text-muted);font-size:11.5px;border-bottom:1px solid var(--border-subtle)}
 .workspace-shell .search-results .tree-body {padding:3px 4px;overscroll-behavior:contain}
-.search-results .file-row.highlighted {background:var(--bg-active)}
+.workspace-shell .search-results .file-row:hover:not(.highlighted) {background:transparent}
+.workspace-shell .search-results .file-row.highlighted {background:var(--bg-active);font-weight:550}
 .search-results .file-row>svg {width:14px}
+.workspace-shell .search-results .file-row .result-current {color:var(--accent)}
 .search-empty {padding:12px 10px;line-height:1.65;flex:1;overflow:auto}
 .search-empty .muted {margin-top:4px}
 .search-hints {display:flex;flex-wrap:wrap;gap:3px 8px;padding:5px 7px;font-size:10px;color:var(--text-muted);border-top:1px solid var(--border-subtle)}
 .search-hints kbd {font:inherit;background:var(--bg-sidebar);border:1px solid var(--border-subtle);padding:1px 2px;border-radius:3px;margin-inline-end:2px}
 @media (hover:none) {.search-hints {display:none}}
+@media (hover:none), (pointer:coarse) {
+  .workspace-shell .search .search-shortcut,.workspace-shell .empty-keyboard-hint {display:none}
+}
 
 /* Keep document actions separate from their neighboring mode switch. */
 .workspace-shell .top-controls > .icon,.workspace-shell .more-wrap > .icon {height:34px;width:34px}
@@ -195,3 +202,19 @@
 .empty-roots li>div {min-width:0}
 .empty-roots code {display:block;line-height:1.6}
 .root-offline {display:block;color:var(--warning-text);font-size:12px}
+.workspace-shell .empty-actions {display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-block-start:4px}
+.workspace-shell .empty-actions button {margin:0;min-height:36px}
+
+/* Preserve distinguishing filename tails without widening or wrapping file rows. */
+.workspace-shell .file-caption {display:inline-flex;align-items:baseline;flex:0 1 auto;min-width:0;max-width:100%;text-align:left}
+.workspace-shell .file-caption-short {min-width:0;text-align:left}
+.workspace-shell .file-caption>.truncate {flex:0 1 auto}
+.workspace-shell .file-caption-tail {flex:none;max-inline-size:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace-shell .result-text .file-caption {align-self:flex-start}
+.workspace-shell .tab-context {max-width:38%;flex:none;color:var(--text-muted);font-size:10px}
+
+.workspace-shell .tab-track {display:flex;flex:0 0 max-content;min-width:100%;gap:2px;align-items:stretch}
+.workspace-shell .tab-overflow {display:flex;align-items:center;flex:none;gap:1px;padding-inline-start:4px;border-inline-start:1px solid var(--border-subtle)}
+.workspace-shell .tab-overflow .icon {width:27px;height:27px}
+.workspace-shell .tab-overflow .icon svg {width:15px;height:15px}
+.workspace-shell .tab-overflow button[aria-disabled=true] {color:var(--text-muted);opacity:.55;cursor:default;background:none}

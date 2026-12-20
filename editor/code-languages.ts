@@ -14,6 +14,12 @@ export const grammarFor=(tag:string)=>Object.hasOwn(aliases,tag)?aliases[tag]:ta
 type Language={tag:string;label:string;group:string;keywords:string}
 let serial=0
 let dismissOpen:(()=>void)|undefined
+const pendingManual=new WeakMap<Element,()=>void>()
+/** Ctrl+S is intercepted in the sandbox before the focused field gets a keydown. */
+export function commitCodeLanguageDraft(){
+  const field=document.activeElement
+  if(field)pendingManual.get(field)?.()
+}
 function catalog(current:string){
   const entries:Language[]=[],known=new Set<string>()
   function add(tag:string,label:string,group:string){
@@ -48,15 +54,24 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
   trigger.type='button';trigger.className='lmd-code-rule';trigger.setAttribute('aria-haspopup','listbox')
   trigger.setAttribute('aria-expanded','false');trigger.setAttribute('aria-label','代码语言')
   trigger.title='选择代码语言（Alt+Enter）'
-  const name=document.createElement('span');trigger.append(name)
+  const instance=++serial
+  const name=document.createElement('span');name.id='lmd-code-language-value-'+instance
+  trigger.setAttribute('aria-describedby',name.id);trigger.append(name)
   input.setAttribute('aria-label','手动输入代码语言');input.hidden=true
-  wrap.insertBefore(trigger,input)
+  // Manual entry is a draft in the selector's own slot. Vditor's hidden input
+  // remains the only writer of the fence tag; Escape never alters Markdown.
+  const draft=document.createElement('input')
+  draft.type='text';draft.className='lmd-code-custom';draft.hidden=true
+  draft.autocomplete='off';draft.spellcheck=false
+  draft.setAttribute('aria-label','手动输入代码语言')
+  draft.title='输入语言标签，Enter 确定，Esc 取消'
+  wrap.insertBefore(trigger,input);wrap.insertBefore(draft,input)
   const flyout=document.createElement('div');flyout.className='lmd-code-language-menu';flyout.hidden=true
   const search=document.createElement('input')
   search.type='search';search.className='lmd-code-search';search.placeholder='搜索语言…';search.autocomplete='off'
   search.setAttribute('role','combobox');search.setAttribute('aria-label','搜索代码语言')
   search.setAttribute('aria-autocomplete','list');search.setAttribute('aria-expanded','false')
-  const list=document.createElement('div');list.className='lmd-code-language-list';list.id='lmd-code-languages-'+(++serial)
+  const list=document.createElement('div');list.className='lmd-code-language-list';list.id='lmd-code-languages-'+instance
   list.setAttribute('role','listbox');list.setAttribute('aria-label','语言列表')
   trigger.setAttribute('aria-controls',list.id);search.setAttribute('aria-controls',list.id)
   const status=document.createElement('div');status.className='lmd-code-language-empty';status.setAttribute('role','status');status.hidden=true
@@ -82,7 +97,17 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
   }
   function place(){
     const box=trigger.getBoundingClientRect()
-    flyout.style.setProperty('--code-menu-room',Math.max(40,box.top-16)+'px')
+    const gap=8, above=box.top-gap*2, below=innerHeight-box.bottom-gap*2
+    // Wrapped controls can put the trigger near the left edge. Keep the
+    // flyout in the editor viewport instead of aligning to its flex wrapper.
+    flyout.style.left=Math.max(gap,Math.min(innerWidth-gap-flyout.offsetWidth,box.right-flyout.offsetWidth))+'px'
+    // Leave room for search, at least one option and the manual action.
+    // If neither side fits (short landscape), let the menu cover its trigger.
+    const minimum=130, useBelow=above<minimum&&below>=minimum
+    const bottom=above>=minimum?Math.max(gap,innerHeight-box.top+gap):gap
+    flyout.style.top=useBelow?(box.bottom+gap)+'px':'auto'
+    flyout.style.bottom=useBelow?'auto':bottom+'px'
+    flyout.style.setProperty('--code-menu-room',Math.max(0,useBelow?below:innerHeight-bottom-gap)+'px')
   }
   function mark(i:number,scroll:boolean){
     rows[active]?.classList.remove('active')
@@ -133,17 +158,17 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
     list.replaceChildren(fragment);list.scrollTop=0
     status.hidden=items.length!==0;status.textContent=items.length?'':'没有匹配的语言'
     active=-1
-    mark(query?(items.length?0:-1):items.findIndex(x=>x.tag===input.value),false)
+    mark(query?(items.length?0:-1):items.findIndex(x=>x.tag===input.value),true)
   }
   function open(direction=0){
     if(!flyout.hidden)return
     dismissOpen?.();dismissOpen=close
-    search.value='';place();flyout.hidden=false
+    search.value='';flyout.hidden=false;place()
     trigger.setAttribute('aria-expanded','true');search.setAttribute('aria-expanded','true')
     render();search.focus({preventScroll:true})
     if(direction)mark(Math.max(0,Math.min(rows.length-1,active+direction)),true)
     scope=new AbortController()
-    addEventListener('resize',place,{signal:scope.signal})
+    addEventListener('resize',()=>{place();mark(active,true)},{signal:scope.signal})
     for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
       if(!wrap.contains(e.target as Node))close()
     },{capture:true,signal:scope.signal})
@@ -174,7 +199,26 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
       if(items[active])choose(items[active].tag)
     }
   })
-  manual.addEventListener('click',()=>{close();input.hidden=false;input.focus();input.select()})
+  function finishManual(apply:boolean,restore=false){
+    if(draft.hidden)return
+    const tag=draft.value.trim()
+    trigger.hidden=false;draft.hidden=true
+    if(apply)choose(tag)
+    if(restore&&trigger.isConnected)trigger.focus({preventScroll:true})
+  }
+  manual.addEventListener('click',()=>{
+    close();draft.value=input.value;trigger.hidden=true;draft.hidden=false
+    draft.focus({preventScroll:true});draft.select()
+  })
+  pendingManual.set(draft,()=>finishManual(true,true))
+  draft.addEventListener('blur',()=>finishManual(true))
+  draft.addEventListener('keydown',ev=>{
+    if(ev.isComposing||ev.keyCode===229)return
+    if(ev.key!=='Enter'&&ev.key!=='Escape')return
+    ev.preventDefault();ev.stopPropagation()
+    finishManual(ev.key==='Enter',true)
+    if(ev.altKey&&ev.key==='Enter')input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',altKey:true,cancelable:true}))
+  })
   input.addEventListener('input',display)
   display()
 }

@@ -9,7 +9,8 @@ export type Lease = { token: string; epoch: number }
 export type Version = { version: string; time: number; size: number }
 export type Session = {
   csrf: string
-  ui: { mode: Mode; maxFileMiB: number }
+  policy: { recursive: boolean; extensions: string[]; excludedFiles: number; excludedDirs: number; history: { maxVersions: number; maxDays: number; maxTotalMiB: number } }
+  ui: { mode: Mode; maxFileMiB: number; documentLinks: boolean }
   save: { mode: 'manual' | 'auto'; idleMs: number; draftDelayMs: number; draftMaxWaitMs: number }
   lease: { heartbeatSeconds: number; ttlSeconds: number }
 }
@@ -50,7 +51,7 @@ export async function startSession() {
   if (incoming) {
     pendingLaunchTicket = incoming
     launchAttempted = false
-    history.replaceState(null, '', location.pathname)
+    history.replaceState(history.state, '', location.pathname + location.search)
   }
   const accepted = (session: Session) => {
     pendingLaunchTicket = ''

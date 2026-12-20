@@ -68,21 +68,23 @@
   flex:none;white-space:nowrap;font:500 12px/1.35 var(--sans);
 }
 #editor .vditor-panel--none > span[data-lmd-language-picker][data-lmd-shortcut]::after{display:none}
-#editor .lmd-code-rule{
-  display:inline-flex;align-items:center;justify-content:space-between;gap:8px;
-  width:138px;max-width:calc(100vw - 96px);min-height:30px;min-width:0;
-  padding:4px 8px;box-sizing:border-box;text-align:left;cursor:pointer;border:1px solid var(--border-divider);
+#editor :is(.lmd-code-rule,.lmd-code-custom){
+  width:138px;max-width:calc(100vw - 96px);height:30px;min-height:30px;min-width:0;
+  padding:4px 8px;box-sizing:border-box;text-align:left;border:1px solid var(--border-divider);
   border-radius:var(--control-radius);background:var(--bg-sidebar);color:var(--text-primary);font:13px/1.35 var(--sans);
 }
+#editor .lmd-code-rule{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer}
+#editor .lmd-code-custom{background:var(--bg-primary)}
+#editor :is(.lmd-code-rule,.lmd-code-custom)[hidden]{display:none}
 #editor .lmd-code-rule > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #editor .lmd-code-rule::after{
   content:'';width:6px;height:6px;flex:none;border:solid var(--text-muted);border-width:0 1.5px 1.5px 0;
   transform:rotate(45deg);margin:0 2px 3px 0;
 }
 #editor .lmd-code-rule:is(:hover,[aria-expanded=true]){background:var(--bg-hover)}
-#editor :is(.lmd-code-rule,.lmd-code-search,.lmd-code-manual):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#editor :is(.lmd-code-rule,.lmd-code-custom,.lmd-code-search,.lmd-code-manual):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #editor .lmd-code-language-menu{
-  position:absolute;z-index:1;right:0;bottom:calc(100% + 8px);width:min(232px,calc(100vw - 36px));
+  position:fixed;z-index:1;width:min(232px,calc(100vw - 16px));
   max-height:min(320px,var(--code-menu-room,calc(100vh - 100px)));box-sizing:border-box;
   display:flex;flex-direction:column;min-height:0;gap:5px;padding:6px;overflow:auto;
   overscroll-behavior:contain;background:var(--bg-primary);border:1px solid var(--border-divider);
@@ -108,9 +110,31 @@
 #editor .lmd-code-manual{
   flex:none;width:100%;border:0;border-top:1px solid var(--border-subtle);background:transparent;font:12px/1.4 var(--sans);
 }
-#editor .vditor-panel--none > span[data-lmd-language-picker] > input:not([hidden]){flex:1 0 100%}
 
 #editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-action-strip]{
   position:fixed;z-index:12;left:var(--lmd-strip-x,6px)!important;top:var(--lmd-strip-y,6px)!important;
 }
 #editor .vditor-panel--none[data-lmd-action-strip][data-lmd-outside]{visibility:hidden}
+
+/* Always keep the language trigger reachable if the host toolbar wraps. */
+@media(max-height:220px) {
+  #editor .vditor-wysiwyg > .vditor-panel--none:has(>span[data-lmd-language-picker]) {
+    max-height:calc(100vh - 16px);overflow-y:auto;overscroll-behavior:contain;
+  }
+}
+
+/* Only these native property forms ask for an alternate fixed position. */
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions)[data-lmd-property-place]{
+  top:var(--lmd-property-y)!important;bottom:auto!important;
+}
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions)[data-lmd-property-place="beside"]{
+  left:var(--lmd-property-x)!important;right:auto!important;
+}
+#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions)[data-lmd-property-place]:not([data-lmd-property-place="beside"]){
+  max-height:var(--lmd-property-room,calc(100vh - 66px));
+  overflow-y:auto;overscroll-behavior:contain;align-content:flex-start;
+}
+#editor .vditor-toolbar__item .vditor-hint > button[data-tag]:focus-visible{
+  outline:2px solid var(--accent);outline-offset:-2px;
+  background:var(--bg-hover);color:var(--text-primary);
+}

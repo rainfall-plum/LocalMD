@@ -24,8 +24,10 @@ function apply(theme: ThemePreference) {
 }
 
 function setTheme(theme: ThemePreference) {
-  try { window.localStorage.setItem(key, theme) } catch { /* Still usable in this tab. */ }
+  let saved = true
+  try { window.localStorage.setItem(key, theme) } catch { saved = false }
   apply(theme)
+  return saved
 }
 
 apply(storedTheme())

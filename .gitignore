@@ -6,3 +6,4 @@ localmd.yaml
 *.log
 test-results/
 playwright-report/
+/localmd-shares.yaml

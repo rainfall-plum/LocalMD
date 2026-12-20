@@ -1,17 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  AlertTriangle, BookOpen, Check, ChevronRight, Columns2, FileText, FolderOpen, History,
-  LoaderCircle, LockKeyhole, PanelLeftOpen, PenLine, RefreshCcw, Save, SquarePen, X,
+  AlertTriangle, BookOpen, Check, ChevronLeft, ChevronRight, Columns2, FileText, FolderOpen, History,
+  LoaderCircle, LockKeyhole, PanelLeftOpen, PenLine, RefreshCcw, Save, Search, SquarePen, X,
 } from 'lucide-react'
 import Editor from '../editor/Editor'
 import { clock, diagram, image, nameOf } from './api'
 import { workspace as ws, type BufferDoc } from './workspace'
 import Sidebar from './Sidebar'
+import { FileCaption, distinctParentLabels } from './navigationLabels'
 import Dialogs, { Copy } from './Dialogs'
 import { LayoutMenu } from './LayoutMenu'
-import { readPref, writePref, asBool, asToolbar, type ToolbarMode } from './navPrefs'
-import { useTheme, type ThemePreference } from './theme'
+import { readPref, writePref, tryWritePref, asBool, asToolbar, type ToolbarMode } from './navPrefs'
+import { useTheme } from './theme'
 import './styles.css'
 import './layout.css'
 
@@ -22,19 +23,93 @@ const modes = [
 ] as const
 
 function Tabs() {
-  const active=useRef<HTMLDivElement>(null)
-  useEffect(()=>{active.current?.scrollIntoView({block:'nearest',inline:'nearest'})},[ws.active,ws.tabs.length])
-  if(ws.tabs.length<2)return null
-  return <nav className="tab-bar" aria-label="打开的文档"><div className="tabs">
-    {ws.tabs.map(doc=><div key={doc.id} ref={ws.active===doc?active:undefined} className={'tab'+(ws.active===doc?' current':'')}
-      onAuxClick={e=>{if(e.button===1){e.preventDefault();ws.close(doc)}}} onMouseDown={e=>{if(e.button===1)e.preventDefault()}}>
-      <button className="tab-name" title={doc.label} aria-current={ws.active===doc?'page':undefined} onClick={()=>void ws.open(doc.file)}>
-        <span className="truncate">{nameOf(doc.file)}</span>
-        {doc.conflict?<AlertTriangle className="bad" size={12}/>:doc.dirty?<i aria-label="未保存"/>:!doc.writable&&!doc.acquiring&&<LockKeyhole size={12}/>}
-      </button>
-      <button className="icon" disabled={doc.saving || !!doc.uploading || doc.acquiring || doc.composing} aria-label={'关闭 '+nameOf(doc.file)} onClick={()=>ws.close(doc)}><X/></button>
-    </div>)}
-  </div></nav>
+  const active = useRef<HTMLDivElement>(null)
+  const bar = useRef<HTMLElement>(null)
+  const rail = useRef<HTMLDivElement>(null)
+  const track = useRef<HTMLDivElement>(null)
+  const geometry = useRef({ width: 0, activeVisible: false })
+  const [edges, setEdges] = useState({ overflow: false, left: false, right: false })
+  const hasTabs = ws.tabs.length > 1
+  const selected = ws.active
+  const measure = useCallback(() => {
+    const viewport = rail.current, row = track.current, host = bar.current
+    if (!viewport || !row || !host) return
+    const previous = geometry.current
+    const hostStyle = getComputedStyle(host)
+    // Compare against the entire available bar so the controls don't keep
+    // themselves visible after the tab strip would fit without them.
+    const available = host.clientWidth - parseFloat(hostStyle.paddingInlineStart) - parseFloat(hostStyle.paddingInlineEnd)
+    const overflow = row.scrollWidth > available + 1
+    const tab = active.current
+    if (tab && viewport.clientWidth < previous.width && previous.activeVisible) revealTab(viewport, tab)
+    const left = viewport.scrollLeft > 1
+    const right = viewport.scrollWidth - viewport.clientWidth - viewport.scrollLeft > 1
+    geometry.current = { width: viewport.clientWidth, activeVisible: !!tab && visibleTab(viewport, tab) }
+    setEdges(old => old.overflow === overflow && old.left === left && old.right === right ? old : { overflow, left, right })
+    // A keyboard user should retain a useful focus target if all tabs now fit.
+    if (!overflow && (document.activeElement as HTMLElement | null)?.closest('.tab-overflow')?.parentElement === host) {
+      tab?.querySelector<HTMLButtonElement>('.tab-name')?.focus({ preventScroll: true })
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const viewport = rail.current, row = track.current, host = bar.current
+    if (!viewport || !row || !host) return
+    const resize = new ResizeObserver(measure)
+    resize.observe(host); resize.observe(viewport); resize.observe(row)
+    viewport.addEventListener('scroll', measure, { passive: true })
+    measure()
+    return () => {
+      resize.disconnect()
+      viewport.removeEventListener('scroll', measure)
+      geometry.current = { width: 0, activeVisible: false }
+    }
+  }, [hasTabs, measure])
+
+  useLayoutEffect(() => {
+    if (!rail.current || !active.current) return
+    revealTab(rail.current, active.current)
+    measure()
+  }, [selected, hasTabs, measure])
+
+  if (!hasTabs) return null
+  const context = distinctParentLabels(ws.tabs.map(doc => doc.file))
+  const advance = (direction: number) => {
+    const viewport = rail.current
+    if (!viewport || !(direction < 0 ? edges.left : edges.right)) return
+    viewport.scrollBy({ left: direction * Math.max(1, Math.floor(viewport.clientWidth * .82)) })
+  }
+  return <nav className="tab-bar" aria-label="打开的文档" ref={bar}>
+    <div className="tabs" id="localmd-open-tabs" ref={rail}><div className="tab-track" ref={track}>
+      {ws.tabs.map(doc => {
+        const name = nameOf(doc.file), note = context.get(doc.id)
+        return <div key={doc.id} ref={selected === doc ? active : undefined} className={'tab'+(selected === doc ? ' current' : '')}
+          onAuxClick={e=>{if(e.button===1){e.preventDefault();ws.close(doc)}}} onMouseDown={e=>{if(e.button===1)e.preventDefault()}}>
+          <button className="tab-name" title={doc.label} aria-label={note ? doc.label : name} aria-description={doc.conflict ? '存在外部修改' : doc.dirty ? '未保存' : !doc.writable && !doc.acquiring ? '只读' : undefined} aria-current={selected===doc?'page':undefined} onClick={()=>void ws.open(doc.file)}>
+            <FileCaption name={name} />
+            {note && <span className="tab-context truncate" aria-hidden="true">{note}</span>}
+            {doc.conflict?<AlertTriangle className="bad" size={12}/>:doc.dirty?<i aria-label="未保存"/>:!doc.writable&&!doc.acquiring&&<LockKeyhole size={12}/>}
+          </button>
+          <button className="icon" title={note ? '关闭 '+doc.label : undefined} disabled={doc.saving || !!doc.uploading || doc.acquiring || doc.composing} aria-label={'关闭 '+(note ? doc.label : name)} onClick={()=>ws.close(doc)}><X/></button>
+        </div>
+      })}
+    </div></div>
+    {edges.overflow && <div className="tab-overflow" role="group" aria-label="浏览打开的文档">
+      <button className="icon" type="button" aria-controls="localmd-open-tabs" aria-label="查看左侧的标签" title="查看左侧的标签" aria-disabled={!edges.left} onClick={()=>advance(-1)}><ChevronLeft aria-hidden="true" /></button>
+      <button className="icon" type="button" aria-controls="localmd-open-tabs" aria-label="查看右侧的标签" title="查看右侧的标签" aria-disabled={!edges.right} onClick={()=>advance(1)}><ChevronRight aria-hidden="true" /></button>
+    </div>}
+  </nav>
+}
+
+function visibleTab(rail: HTMLDivElement, tab: HTMLDivElement) {
+  const view = rail.getBoundingClientRect(), cell = tab.getBoundingClientRect()
+  return cell.left >= view.left - 1 && cell.right <= view.right + 1
+}
+
+function revealTab(rail: HTMLDivElement, tab: HTMLDivElement) {
+  const view = rail.getBoundingClientRect(), cell = tab.getBoundingClientRect()
+  if (cell.left < view.left - 1) rail.scrollLeft += cell.left - view.left
+  else if (cell.right > view.right + 1) rail.scrollLeft += cell.right - view.right
 }
 
 function Notices({ doc }: { doc: BufferDoc }) {
@@ -101,13 +176,16 @@ function Breadcrumb({label,search}:{label?:string;search:(term:string)=>void}) {
   </nav>
 }
 
-function Empty() {
+function Empty({search}:{search:()=>void}) {
   return <div className="empty">
     <div className="empty-icon"><FolderOpen size={34} /></div>
     <h1>{ws.catalog.docs.length ? '选择一份文档' : '等待 Markdown 文档'}</h1>
     {ws.catalog.docs.length ? <>
-      <p>从左侧打开文件，或按 Ctrl + K 搜索。</p>
-      <button className="plain" onClick={() => void ws.open(ws.catalog.docs[0])}><FileText size={16} />打开最近修改的文档</button>
+      <p>按文件名或路径查找，或继续最近修改的文档。<span className="empty-keyboard-hint"> 也可按 <kbd>Ctrl + K</kbd>。</span></p>
+      <div className="empty-actions">
+        <button className="primary" onClick={() => search()}><Search size={16} aria-hidden="true" />搜索文件</button>
+        <button className="plain" onClick={() => void ws.open(ws.catalog.docs[0])}><FileText size={16} aria-hidden="true" />打开最近修改的文档</button>
+      </div>
     </> : <>
       <p>将 .md 文件放入以下目录，LocalMD 会自动识别。</p>
       {ws.catalog.roots.length>0&&<ul className="empty-roots" aria-label="监听目录">
@@ -191,21 +269,8 @@ function App(){
     }
     document.addEventListener('keydown',handle);return()=>document.removeEventListener('keydown',handle)
   },[narrow,mobileOpen])
-  const prefs=<div className="settings-preferences">
-    <div className="settings-row">
-      <div><label htmlFor="localmd-pref-theme">主题</label><p id="localmd-pref-theme-note">设置工作区与编辑器的配色。</p></div>
-      <select id="localmd-pref-theme" aria-describedby="localmd-pref-theme-note" value={theme} onChange={e=>setTheme(e.currentTarget.value as ThemePreference)}>
-        <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
-      </select>
-    </div>
-    <div className="settings-row">
-      <div><label htmlFor="localmd-pref-toolbar">编辑工具栏</label><p id="localmd-pref-toolbar-note">选择编辑器顶部显示的工具。</p></div>
-      <select id="localmd-pref-toolbar" aria-describedby="localmd-pref-toolbar-note" value={toolbar} onChange={e=>{
-        const value=e.currentTarget.value
-        if(asToolbar(value)){setToolbar(value);writePref('toolbar',value)}
-      }}><option value="compact">精简</option><option value="full">完整</option><option value="hidden">隐藏</option></select>
-    </div>
-  </div>
+  function updateWidthPreference(value:boolean){setFull(value);return tryWritePref('fullWidth',value)}
+  function updateToolbarPreference(value:ToolbarMode){setToolbar(value);return tryWritePref('toolbar',value)}
   if (ws.loading || ws.fatal) return <div className="empty">
     <img src="/mark.svg" width={44} height={44} alt="" /><h1>LocalMD</h1>
     {ws.fatal ? <><p role="alert">{ws.fatal}</p><button className="plain" onClick={() => ws.retryInitialConnection()}>重新连接</button></> : <p role="status">正在读取文档目录…</p>}
@@ -236,14 +301,14 @@ function App(){
             </div>}
             <button className="icon" aria-label="版本历史" title="版本历史" onClick={()=>ws.dialog('history')}><History/></button>
           </>}
-          <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>{setFull(!full);writePref('fullWidth',!full)}} toggleOutline={()=>setOutline(!outline)} toggleReading={()=>{if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}setReading(!reading)}}/>
+          <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>updateWidthPreference(!full)} toggleOutline={()=>setOutline(!outline)} toggleReading={()=>{if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}setReading(!reading)}}/>
         </div>
       </header>
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
       <Tabs/>
-      {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar,resolvedTheme,setOutline,search}}/>:<Empty/>}
+      {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
-    <Dialogs preferences={prefs}/>
+    <Dialogs preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference}}/>
     {ws.notice&&<Toast notice={ws.notice}/>}
   </div>
 }
