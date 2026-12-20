@@ -1,14 +1,28 @@
-﻿$ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath $PSScriptRoot
-if (!(Get-Command node -ErrorAction SilentlyContinue) -or !(Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw '未找到 Node.js 或 npm，请先准备 Node.js 24.11 或更高版本。' }
-node -e "const [major,minor]=process.versions.node.split('.').map(Number); if(major<24||(major===24&&minor<11)) process.exit(1)"
-if ($LASTEXITCODE) { throw '需要 Node.js 24.11 或更高版本。' }
-npm.cmd ci --no-audit --no-fund --registry=https://registry.npmjs.org
-if ($LASTEXITCODE) { throw 'npm ci failed.' }
-node scripts/vendor.mjs
-if ($LASTEXITCODE) { throw 'PlantUML download failed.' }
-npm.cmd run build
-if ($LASTEXITCODE) { throw 'Build failed.' }
-node scripts/init.mjs
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-Write-Host 'Ready. Edit localmd.yaml and run start.bat.'
+﻿param()
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'scripts/windows-common.ps1')
+Push-Location -LiteralPath $LocalMDRoot
+try {
+    $node = Get-LocalMDNode
+    $npm = Get-LocalMDNpm
+    Assert-LocalMDProfile
+    & $node scripts/check-running.mjs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host '正在安装锁定的依赖……'
+    & $npm ci --no-audit --no-fund --registry=https://registry.npmjs.org
+    if ($LASTEXITCODE -ne 0) { throw 'npm 依赖安装失败。请查看上方错误，检查网络和可用磁盘空间后重试。' }
+    Write-Host '正在检查离线图表组件……'
+    & $node scripts/vendor.mjs
+    if ($LASTEXITCODE -ne 0) { throw '无法准备离线图表组件。请查看上方错误后重试。' }
+    Write-Host '正在构建 LocalMD……'
+    & $npm run build
+    if ($LASTEXITCODE -ne 0) { throw '构建失败。请查看上方错误后重试。' }
+    Initialize-LocalMDProfile $node
+    Write-Host '准备完成。运行 start.bat 启动。'
+    exit 0
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+} finally {
+    Pop-Location
+}

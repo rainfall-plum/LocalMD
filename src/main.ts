@@ -1,80 +1,180 @@
-import { createHash } from 'node:crypto'
-import { createServer as createPipe, connect } from 'node:net'
-import { spawn,execFileSync } from 'node:child_process'
-import { userInfo } from 'node:os'
-import { mkdirSync,existsSync,readFileSync,writeFileSync } from 'node:fs'
+import {createHash} from 'node:crypto'
+import {createServer as createPipe} from 'node:net'
+import {spawn,execFileSync} from 'node:child_process'
+import {userInfo} from 'node:os'
+import {mkdirSync,existsSync,readFileSync,writeFileSync,renameSync,rmSync} from 'node:fs'
+import {setTimeout as pause} from 'node:timers/promises'
 import path from 'node:path'
-import { createServer } from './server.js'
-import { loadConfig } from './config.js'
-import { secret } from './leases.js'
+import {createServer} from './server.js'
+import {loadConfig} from './config.js'
+import {secret} from './leases.js'
+import {controlRequest,readControlFrame,waitForProcessExit,waitForLegacyPortClose} from './local-control.js'
+import {createDiagnosticLog,type DiagnosticLog} from './logging.js'
 
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex')
-const configFile=process.env.LOCALMD_CONFIG
-  ? path.resolve(process.env.LOCALMD_CONFIG)
-  : path.resolve('localmd.yaml')
+const configFile=path.resolve(process.env.LOCALMD_CONFIG||'localmd.yaml')
 const customConfig=process.env.LOCALMD_CONFIG && configFile.toLowerCase()!==path.resolve('localmd.yaml').toLowerCase()
-const profile=customConfig ? '-'+hash(configFile.toLowerCase()).slice(0,20) : ''
+const profile=customConfig?'-'+hash(configFile.toLowerCase()).slice(0,20):''
 const pipe='\\\\.\\pipe\\localmd-'+hash(userInfo().homedir.toLowerCase()).slice(0,24)+profile
 const controlDir=path.join(process.env.LOCALAPPDATA!,'LocalMD','runtime'+profile)
+const keyfile=path.join(controlDir,'instance.key')
 const windows=path.join(process.env.SystemRoot!,'System32')
+const action=process.argv.includes('--stop')?'stop':process.argv.includes('--status')?'status':'open'
+
 function privateDir(dir:string){
   mkdirSync(dir,{recursive:true})
   const sid=execFileSync(path.join(windows,'whoami.exe'),['/user','/fo','csv','/nh'],{encoding:'utf8',windowsHide:true}).match(/S-1-\d+(?:-\d+)+/)?.[0]
   if(!sid)throw Error('无法识别当前账户')
   execFileSync(path.join(windows,'icacls.exe'),[dir,'/inheritance:r','/grant:r','*'+sid+':(OI)(CI)F','*S-1-5-18:(OI)(CI)F'],{windowsHide:true})
 }
-function remote(command:string,token:string){
-  return new Promise<boolean>((resolve,reject)=>{
-    const client=connect(pipe,()=>client.write(token+' '+command+'\n'))
-    client.setTimeout(5000,()=>client.destroy(Error('已有服务未响应')))
-    client.once('data',data=>{client.end();if(data.toString().trim()==='ok')resolve(true);else reject(Error('服务正在启动，或控制令牌不匹配'))})
-    client.once('error',(e:NodeJS.ErrnoException)=>e.code==='ENOENT'||e.code==='ECONNREFUSED'?resolve(false):reject(e))
-  })
+function reason(error:unknown){
+  switch((error as NodeJS.ErrnoException)?.code){
+    case 'EADDRINUSE':return 'port-in-use'
+    case 'EACCES':case 'EPERM':return 'access-denied'
+    default:return 'internal'
+  }
+}
+function key(){
+  try{return readFileSync(keyfile,'utf8')}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return '';throw error}
+}
+function writeKey(token:string){
+  const temp=keyfile+'.'+process.pid+'.tmp'
+  try{writeFileSync(temp,token,{flag:'wx'});renameSync(temp,keyfile)}finally{rmSync(temp,{force:true})}
+}
+async function controlExisting(){
+  // A duplicate headless launch must not ask the incumbent to open a window:
+  // its browser preference belongs to the first (possibly interactive) launch.
+  const headlessReuse=action==='open'&&process.env.LOCALMD_NO_BROWSER==='1'
+  const wireAction=headlessReuse?'status':action
+  const begin=performance.now()
+  for(;;){
+    const token=key()
+    let reply=await controlRequest(pipe,token,wireAction)
+    const legacy=reply.kind==='legacy-error'
+    if(legacy&&token&&wireAction!=='status')reply=await controlRequest(pipe,token,action,true)
+    if(reply.kind==='absent')return false
+    if(reply.kind==='ok'){
+      if(action==='stop'){
+        if(reply.pid){await waitForProcessExit(reply.pid);console.log('LocalMD 已停止。')}
+        else{await waitForLegacyPortClose(loadConfig(configFile).server.port);console.log('旧版 LocalMD 的本机端口已关闭。')}
+      }else if(action==='status')console.log('LocalMD 正在运行。')
+      else if(headlessReuse)console.log('LocalMD 已在运行；没有打开浏览器，也没有重启服务。')
+      else console.log('LocalMD 已在运行，已请求打开浏览器；没有重启服务。')
+      return true
+    }
+    if(action==='status'&&(reply.kind==='starting'||reply.kind==='stopping')){
+      console.log(reply.kind==='starting'?'LocalMD 正在启动。':'LocalMD 正在停止。');return true
+    }
+    if(reply.kind==='starting'||reply.kind==='stopping'){
+      if(performance.now()-begin>=20000)throw Error(reply.kind==='starting'?'LocalMD 启动尚未完成，请稍后重试':'LocalMD 停止尚未完成，请稍后重试')
+    }else if(performance.now()-begin>=1200){
+      if(legacy&&headlessReuse)throw Error('旧版 LocalMD 无法确认无浏览器启动；未请求打开浏览器，请先停止旧版')
+      if(legacy)throw Error(action==='status'?'旧版 LocalMD 无法提供状态；升级之前请先正常停止它':'旧版 LocalMD 没有接受控制请求；请确认使用同一 Windows 账户和同一配置')
+      throw Error('本机控制请求校验失败；请确认使用同一 Windows 账户和同一配置')
+    }
+    await pause(100)
+  }
 }
 async function main(){
-  const stop=process.argv.includes('--stop')
-  const keyfile=path.join(controlDir,'instance.key')
-  const previous=existsSync(keyfile)?readFileSync(keyfile,'utf8'):''
-  if(previous&&await remote(stop?'stop':'open',previous)){console.log(stop?'已通知 LocalMD 停止':'已在原服务打开新窗口');return}
-  if(stop){console.log('LocalMD 未运行');return}
+  if(await controlExisting())return
+  if(action!=='open'){
+    console.log('LocalMD 未运行。')
+    if(action==='status')process.exitCode=3
+    return
+  }
   const cfg=loadConfig(configFile)
   if(!existsSync(path.dirname(controlDir)))privateDir(path.dirname(controlDir))
   privateDir(controlDir)
-  for(const dir of [cfg.storage.stateDir,cfg.storage.imageDir]){
-    if(!existsSync(dir))try{privateDir(dir)}catch{console.warn('无法初始化私有目录，请检查权限：',dir)}
-  }
   const token=secret()
+  let phase:'starting'|'ready'|'stopping'='starting'
   let server:Awaited<ReturnType<typeof createServer>>|undefined
-  let stopping=false
+  let log:DiagnosticLog|undefined
+  let shutdownRequested=false
+  let closing:Promise<void>|undefined
   const open=()=>{
-    if(!server || process.env.LOCALMD_NO_BROWSER==='1')return
+    if(!server||process.env.LOCALMD_NO_BROWSER==='1')return
     spawn(path.join(process.env.SystemRoot!,'explorer.exe'),[server.ticket()],{windowsHide:true,stdio:'ignore'}).on('error',()=>console.error('浏览器启动失败，请重试 start.bat')).unref()
   }
   const ipc=createPipe(socket=>{
-    socket.setTimeout(3000,()=>socket.destroy())
+    const timer=setTimeout(()=>socket.destroy(),3000)
+    socket.once('close',()=>clearTimeout(timer))
     socket.on('error',()=>socket.destroy())
-    socket.once('data',data=>{
-      const command=data.toString().trim()
-      if(!server||stopping||![token+' open',token+' stop'].includes(command)){socket.end('error');return}
-      socket.end('ok')
-      if(command.endsWith(' stop'))void shutdown()
-      else open()
-    })
+    void readControlFrame(socket).then(line=>{
+      const [credential,command,...extra]=line.split(' ')
+      const legacy=command==='open'||command==='stop'
+      if(credential!==token||extra.length||!['open','stop','open2','stop2','status2'].includes(command??'')){
+        log?.record('control.rejected',{reason:'invalid'})
+        socket.end(legacy?'error':'denied\n');return
+      }
+      if(phase==='starting'){socket.end(legacy?'error':'starting\n');return}
+      if(phase==='stopping'&&command!=='stop2'&&command!=='stop'){socket.end(legacy?'error':'stopping\n');return}
+      // The owner PID is sent only to callers that proved they have this profile's key.
+      socket.end(legacy?'ok':'ok '+process.pid+'\n')
+      if(command.startsWith('stop')){log?.record('control.stop');requestShutdown()}
+      else if(command.startsWith('open')){log?.record('control.open');open()}
+    }).catch(()=>socket.destroy())
   })
-  async function shutdown(){
-    if(stopping)return
-    stopping=true
-    ipc.close()
-    await server?.close()
-    console.log('LocalMD 已停止')
+  const closePipe=()=>new Promise<void>(resolve=>ipc.close(()=>resolve()))
+  function requestShutdown(){
+    if(phase==='starting'){shutdownRequested=true;return}
+    if(closing)return
+    phase='stopping'
+    closing=(async()=>{
+      log?.record('service.stopping')
+      try{
+        await server?.close()
+        log?.record('service.stopped')
+        console.log('LocalMD 服务已退出。')
+      }catch(error){
+        process.exitCode=1
+        log?.record('service.stop-failed',{reason:reason(error)})
+        console.error('LocalMD 未能正常停止，请查看日志。')
+      }finally{
+        await log?.close()
+        await closePipe()
+        process.off('SIGINT',requestShutdown);process.off('SIGTERM',requestShutdown)
+      }
+    })()
   }
-  await new Promise<void>((resolve,reject)=>{ipc.once('error',reject);ipc.listen(pipe,resolve)})
-  writeFileSync(keyfile,token)
-  server=await createServer(cfg)
-  await server.app.listen({port:cfg.server.port,host:'127.0.0.1'})
-  server.startLan() // Only the actual owner process starts discovery of a persisted LAN policy.
-  console.log('LocalMD 已就绪',server.origin,'  按 Ctrl+C 停止。')
-  process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown)
-  open()
+  try{
+    await new Promise<void>((resolve,reject)=>{
+      ipc.once('error',reject)
+      ipc.listen(pipe,()=>{ipc.off('error',reject);resolve()})
+    })
+  }catch(error){
+    if((error as NodeJS.ErrnoException).code==='EADDRINUSE'&&await controlExisting())return
+    throw error
+  }
+  ipc.on('error',()=>log?.record('control.rejected',{reason:'internal'}))
+  process.on('SIGINT',requestShutdown);process.on('SIGTERM',requestShutdown)
+  try{
+    if(cfg.logging.enabled)log=createDiagnosticLog(path.join(controlDir,'logs'),{
+      maxBytes:cfg.logging.maxFileMiB*1024*1024,archives:cfg.logging.retainedFiles,
+    })
+    log?.record('service.starting')
+    writeKey(token)
+    for(const dir of [cfg.storage.stateDir,cfg.storage.imageDir]){
+      if(!existsSync(dir))try{privateDir(dir)}catch{console.warn('无法初始化私有目录，请检查配置和权限。')}
+    }
+    server=await createServer(cfg,log)
+    await server.app.listen({port:cfg.server.port,host:'127.0.0.1'})
+    phase='ready'
+    if(shutdownRequested){requestShutdown();return}
+    server.startLan()
+    log?.record('service.ready')
+    console.log('LocalMD 已启动并就绪：',server.origin,' 按 Ctrl+C 停止。')
+    open()
+  }catch(error){
+    log?.record('service.start-failed',{reason:reason(error)})
+    try{await server?.close()}catch{/* preserve original startup cause */}
+    await log?.close()
+    await closePipe()
+    throw error
+  }
 }
-main().catch(e=>{console.error('LocalMD 启动失败：',e.code==='EADDRINUSE'?'服务已启动或端口被占用':e.message);process.exit(1)})
+main().catch((e:NodeJS.ErrnoException)=>{
+  const stage=action==='stop'?'停止':action==='status'?'读取状态':'启动'
+  const description=e.code==='EADDRINUSE'?'控制通道或监听端口已被占用，请检查冲突进程或修改端口。':e.message
+  console.error('LocalMD '+stage+'失败：',description)
+  process.exit(1)
+})

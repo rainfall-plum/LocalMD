@@ -29,6 +29,17 @@ const examples=[
 ]
 const id=process.env.FOLD_TEST_PHASE||'test'
 let browser,service
+async function readSavedFixture(){
+  // Windows may briefly deny a direct fixture read while File.Replace owns
+  // the file. Retry only that transient error; keep the exact disk assertion.
+  for(let attempt=0;;attempt++){
+    try{return await readFile(file,'utf8')}
+    catch(error){
+      if(attempt>=9||!['EBUSY','EPERM','ENOENT'].includes(error.code))throw error
+      await new Promise(resolve=>setTimeout(resolve,40))
+    }
+  }
+}
 try{
   await mkdir(notes);await writeFile(file,'# Scratch\n')
   const cfg=parse(await readFile(new URL('../localmd.example.yaml',import.meta.url),'utf8'))
@@ -53,8 +64,8 @@ try{
     await tool.click()
     const actual=await area.inputValue()
     await area.focus();await page.keyboard.press('Control+s')
-    for(let j=0;j<50&&await readFile(file,'utf8')!==actual;j++)await page.waitForTimeout(80)
-    const disk=await readFile(file,'utf8')
+    for(let j=0;j<50&&await readSavedFixture()!==actual;j++)await page.waitForTimeout(80)
+    const disk=await readSavedFixture()
     if(actual!==expect||disk!==expect)failures.push({label,expectedFold:allow,actualFold:actual.includes(marker),diskMatchedUI:disk===actual})
     if(process.env.LOCALMD_FOLD_CONTEXT_EVIDENCE && (i===0||i===3||i===5))await page.screenshot({path:path.join(process.env.LOCALMD_FOLD_CONTEXT_EVIDENCE,id+'-'+i+'.png')})
     console.log(actual===expect&&disk===expect?'PASS':'FAIL',label)

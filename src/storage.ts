@@ -3,6 +3,7 @@ import type { BigIntStats } from 'node:fs';
 import { access, constants, lstat, mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from './config.js';
+import type { DiagnosticLog } from './logging.js';
 import { Catalog, type Emit, type Item } from './storage/catalog.js';
 import { checkPath, decode, durableCreate, encode, fail, fileError, hash, inside, replaceExisting, stableRead, validName } from './storage/files.js';
 import { Journal, type Draft, type Pending, type Result, type Submission } from './storage/journal.js';
@@ -46,9 +47,14 @@ export class Storage {
   private queue: Promise<void> = Promise.resolve();
   private closing = false;
 
-  constructor(private config: Config, private emit: Emit = noop) {
+  constructor(private config: Config, private emit: Emit = noop, private readonly log?: DiagnosticLog) {
     this.index = new Catalog(config, emit, id => { void this.checkOpen(id, true); });
     this.maxBytes = config.ui.maxFileMiB * 1048576;
+  }
+
+  private storageWarning(event: 'storage.read-only' | 'storage.recovery-deferred' | 'storage.prune-failed', message: string) {
+    if (this.log) this.log.record(event);
+    else console.warn(message);
   }
 
   async start() {
@@ -57,7 +63,7 @@ export class Storage {
       this.journal = new Journal(this.config, true);
     } catch {
       this.journal = new Journal(this.config, false);
-      console.warn('状态库不可写，LocalMD 将以只读模式运行');
+      this.storageWarning('storage.read-only', '状态库不可写，LocalMD 将以只读模式运行');
     }
     await this.index.start();
     for (const p of this.journal.pending()) await this.recover(p);
@@ -65,7 +71,7 @@ export class Storage {
       if (!this.journal.blocked.size || this.closing) return;
       this.queue = this.queue.then(async () => {
         for (const p of this.journal.pending()) await this.recover(p);
-      }).catch(() => console.warn('未决保存暂时无法检查，已保留恢复记录'));
+      }).catch(() => this.storageWarning('storage.recovery-deferred', '未决保存暂时无法检查，已保留恢复记录'));
     }, this.config.scan.reconcileSeconds * 1000);
     this.periodic = setInterval(() => {
       for (const id of this.openDocs.keys()) void this.checkOpen(id);
@@ -399,7 +405,7 @@ export class Storage {
           fail(423, 'PENDING', '替换结果未确认，已保留恢复记录');
         }
         const result = await this.complete(item, p);
-        await this.journal.prune().catch(() => console.warn('历史清理未完成，保留已有版本'));
+        await this.journal.prune().catch(() => this.storageWarning('storage.prune-failed', '历史清理未完成，保留已有版本'));
         return result;
       } catch (error) {
         if (this.activeCommit === id && this.journal.blocked.has(id)) {

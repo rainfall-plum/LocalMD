@@ -1,10 +1,10 @@
 # LocalMD
 
-Windows 上的本地 Markdown 编辑器。Node.js 负责读写已有文档并监听目录，默认浏览器运行隔离的 Vditor。只监听 127.0.0.1。
+Windows 上的本地 Markdown 编辑器。Node.js 负责读写已有文档并监听目录，默认浏览器运行隔离的 Vditor。编辑入口始终只监听本机（127.0.0.1）；独立的局域网只读入口默认关闭。
 
 ## 开始使用
 
-当前工作区已经准备好依赖和构建产物。双击 [start.bat](./start.bat)，保留服务窗口。默认浏览器会打开最新的文档。第一次使用可以直接修改 [欢迎使用.md](./notes/欢迎使用.md)，按 **Ctrl+S** 写回原文件。
+首次克隆先运行 [setup.bat](./setup.bat) 准备依赖和构建，之后双击 [start.bat](./start.bat)，保留服务窗口。默认浏览器会打开最新的文档。第一次使用可以直接修改 [欢迎使用.md](./notes/欢迎使用.md)，按 **Ctrl+S** 写回原文件。
 
 把已有文档或整个文件夹放进项目里的 **notes** 目录，左侧的目录树和最近修改会自动更新。新文件沿用磁盘修改时间，拖进来的旧文件可能排在下方。按 Ctrl+K 可按文件名或路径搜索。
 
@@ -117,6 +117,8 @@ Windows x64，使用 Node.js 24.11 或更新的 24.x、npm、Windows PowerShell�
 .\stop.ps1
 ```
 
+日常操作见[启动、重启和日志](./docs/OPERATIONS.md)。拉取代码后可用 `restart.bat -Build` 重新构建并重启；直接点 `start.bat` 不会替换已经运行的进程。
+
 启动失败请查看窗口提示。端口占用可修改 server.port。没有图表时检查 Java、jar、dot 配置以及原始围栏语言 plantuml 或 puml。禁止远程资源、预处理指令和外部引用，每块一张图。仅支持白名单图片类型与本地图表，不加载 Vditor 的其他在线插件。当前 Node 版本可能显示 SQLite 实验性提示。
 
 ## 开发与测试
@@ -124,7 +126,7 @@ Windows x64，使用 Node.js 24.11 或更新的 24.x、npm、Windows PowerShell�
 - npm run check 检查 TypeScript。npm run build 构建 dist/server 和 dist/web，并校验 Vditor 离线补丁。
 - npm test 运行 Windows 文件与服务测试。需先构建，因为集成测试使用真实静态资源和 CSP 摘要。
 - npm run test:browser 使用本机 Chrome 进行无头浏览器验证。如需 Edge，先执行 `$env:BROWSER_CHANNEL='msedge'`。
-- `npm run verify` 依次执行类型检查、构建、单元与集成测试、两份设置专项和浏览器回归。测试无需下载浏览器。
+- `npm run verify` 依次执行类型检查、构建、单元与集成测试、Windows 启停脚本、两份设置专项和浏览器回归。发布前可用 `npm run verify:release`，另外跑文档链接、撤销、压力和独立的局域网浏览器专项。测试使用已安装的浏览器。
 - 单独验证设置时，先运行 `npm run build`。用 `npm run test:settings` 检查四种窗口尺寸、偏好持久化和存储失败；用 `npm run test:settings:desktop` 检查桌面交互。两份专项均使用临时数据和随机回环端口。
 - [DESIGN.md](./DESIGN.md) 记录目标规格。当前采用单进程 SQLite 和串行写入队列，图表超时用 Windows 进程树终止。大于默认 8 MiB 的文件只显示受限内容，非 UTF-8 或混合换行文件只读。文件锁只约束本应用，外部程序仍可改写原件。
 

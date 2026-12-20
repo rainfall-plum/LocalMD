@@ -10,13 +10,14 @@ import {Leases,fail,secret} from './leases.js'
 import {Diagrams,archiveImage,inspectImageForArchive} from './media.js'
 import type {Config} from './config.js'
 import {LanAccess} from './lan-access.js'
+import type {DiagnosticLog} from './logging.js'
 
 const key=z.string().min(1).max(256)
 const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:key,editSeq:z.number().int().nonnegative(),branch:key})
 const readBody=z.object({text:z.string(),baseText:z.string(),baseRev:key,editSeq:z.number().int().nonnegative()})
 const common="default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
 const mainPolicy=common+"script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; worker-src 'self'"
-export async function createServer(cfg:Config){
+export async function createServer(cfg:Config,log?:DiagnosticLog){
   const addr='127.0.0.1:'+cfg.server.port, origin='http://'+addr, cookieName='localmd_'+cfg.server.port
   const app=Fastify({bodyLimit:Math.max(6*cfg.ui.maxFileMiB*2+1,cfg.storage.maxImageMiB)*1048576,logger:false})
   const web=path.resolve('dist/web')
@@ -34,14 +35,21 @@ export async function createServer(cfg:Config){
     for(const stream of streams)if(!stream.write(msg))stream.end()
   }
   const heartbeat=setInterval(()=>{for(const s of streams)s.write(': ping\n\n')},15000).unref()
-  const files=new Storage(cfg,broadcast), locks=new Leases(cfg.lease.ttlSeconds*1000,broadcast),uml=new Diagrams(cfg)
-  const lan=new LanAccess(cfg,files,()=>broadcast('lan.status'))
+  const files=new Storage(cfg,broadcast,log), locks=new Leases(cfg.lease.ttlSeconds*1000,broadcast),uml=new Diagrams(cfg)
+  const lan=new LanAccess(cfg,files,()=>{
+    const {enabled,error}=lan.state()
+    log?.record('lan.status-changed',{reason:error?'unavailable':enabled?'enabled':'disabled'})
+    broadcast('lan.status')
+  })
   app.addHook('onClose',async()=>{await lan.close()})
   await app.register(cookie)
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer',bodyLimit:cfg.storage.maxImageMiB*1048576},(_req,body,done)=>done(null,body))
   app.setErrorHandler((error:any,req,res)=>{
     const status=error instanceof z.ZodError?400:error.statusCode??500
-    if(status>=500)console.error('LocalMD',req.id,error.code??error.name,error.message)
+    if(status>=500){
+      if(log)log.record('http.server-error',{status})
+      else console.error('LocalMD request failed',status)
+    }
     res.code(status).send({code:error.code??'BAD_REQUEST',message:status===500?'本机服务异常，请查看控制台':error instanceof z.ZodError?'参数格式错误':error.message,requestId:req.id})
   })
   app.addHook('onRequest',async(req,res)=>{

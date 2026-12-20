@@ -13,6 +13,11 @@ const schema = z.strictObject({
   server:z.strictObject({port:num(65535)}),
   lan:z.strictObject({host:str.default('auto'),port:num(65535).default(17681),sharesFile:str.default('localmd-shares.yaml'),
     tls:z.strictObject({certFile:str,keyFile:str}).optional()}).optional(),
+  logging:z.strictObject({
+    enabled:z.boolean().default(true),
+    maxFileMiB:num(16).default(1),
+    retainedFiles:z.number().int().min(0).max(20).default(3)
+  }).default({enabled:true,maxFileMiB:1,retainedFiles:3}),
   ui:z.strictObject({navigation:z.literal('tree-and-recent'),openOnStart:z.literal('latest'),mode:z.enum(['wysiwyg','ir','sv']),maxFileMiB:num(128),documentLinks:z.boolean().default(true)}),
   save:z.strictObject({mode:z.enum(['manual','auto']),idleMs:num(),draftDelayMs:num(),draftMaxWaitMs:num()}),
   lease:z.strictObject({heartbeatSeconds:num(3600),ttlSeconds:num(86400)}),

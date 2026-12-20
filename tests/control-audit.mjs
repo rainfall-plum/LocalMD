@@ -95,7 +95,7 @@ async function cell(w,h,z){
   await attempt(['loading','empty','error','one-doc'],async()=>{let release;const gate=new Promise(r=>release=r);const mock=async r=>{await gate;return r.fulfill({status:200,json:{docs:[],roots:[{id:'docs',path:notes,online:true,access:'edit'}]}})};
    await p.route('**/api/catalog',mock);await p.reload({waitUntil:'domcontentloaded'});await p.getByText('正在读取文档目录…').waitFor();await snap('loading');release();await p.getByRole('heading',{name:'等待 Markdown 文档'}).waitFor();await snap('empty');await p.unroute('**/api/catalog',mock)
    const fail=async r=>r.fulfill({status:503,json:{message:'夹具错误：暂时不可用'}});await p.route('**/api/catalog',fail);await p.reload({waitUntil:'domcontentloaded'});await p.getByRole('alert').waitFor();await snap('error');await p.unroute('**/api/catalog',fail);
-   await p.route('**/api/catalog',async r=>{const resp=await r.fetch(),d=await resp.json();d.docs=d.docs.filter(x=>x.path.includes('Fixture-01'));await r.fulfill({response:resp,json:d})});await p.reload({waitUntil:'domcontentloaded'});await p.locator('.breadcrumb [aria-current=page]').filter({hasText:'Fixture-01'}).waitFor();await snap('one-doc')})
+   await p.route('**/api/catalog',async r=>{const resp=await r.fetch(),d=await resp.json();d.docs=d.docs.filter(x=>x.path.includes('Fixture-01'));await r.fulfill({response:resp,json:d})});await p.goto(new URL('/',p.url()).href,{waitUntil:'domcontentloaded'});await p.locator('.breadcrumb [aria-current=page]').filter({hasText:'Fixture-01'}).waitFor();await snap('one-doc')})
   }
  }catch(e){errors.push(String(e.message).split('\n').slice(0,3).join(' '));console.log(key,'failed:',errors.at(-1))}
  finally{for(const s of states)if(!sets.has(s)&&!missed[s])missed[s]='未执行或上游状态未就绪'

@@ -31,6 +31,10 @@ lan:
   sharesFile: localmd-shares.yaml  # 相对于当前配置文件
   # 仅在可信网络上使用 HTTP。已有受信任证书时可使用 HTTPS：
   # tls: {certFile: lan-cert.pem, keyFile: lan-key.pem}
+logging:
+  enabled: true     # 关闭后不再写入日志；不删除已存在的日志
+  maxFileMiB: 1     # 单个日志文件大小，整数 1–16 MiB
+  retainedFiles: 3  # 保留旧日志数量，0–20（不含当前日志）
 ui:
   navigation: tree-and-recent
   openOnStart: latest

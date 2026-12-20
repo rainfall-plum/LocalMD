@@ -1,0 +1,3 @@
+# Markdown test fixtures are LF byte references, independent of core.autocrlf.
+tests/fixtures/*.md text eol=lf
+scripts/welcome.md text eol=lf
