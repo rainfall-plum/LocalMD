@@ -23,7 +23,8 @@ export class LanAccess {
   private closed=false
   // Stop takes priority even if a malformed/unwritable policy cannot be persisted.
   private heldOff=false
-  constructor(cfg:Config,private files:Storage){
+  private confirmed:ReturnType<LanAccess['view']>
+  constructor(cfg:Config,private files:Storage,private readonly statusChanged:()=>void=()=>{}){
     this.localAddress='http://127.0.0.1:'+cfg.server.port
     // loadConfig resolves against the actual YAML. Embedders can also supply a raw
     // example-derived config without a profile path; normalize it before constructing
@@ -31,9 +32,22 @@ export class LanAccess {
     const opts=cfg.lan??{host:'auto',port:17681,sharesFile:path.join(cfg.storage.stateDir,'localmd-shares.yaml')}
     this.conf={...opts,sharesFile:path.resolve(opts.sharesFile)}
     this.policy=new LanPolicy(this.conf.sharesFile)
+    this.confirmed=this.view()
+  }
+  private publish(){
+    const next=this.view(), was=this.confirmed
+    if(was.enabled===next.enabled && was.address===next.address &&
+       was.requestedEnabled===next.requestedEnabled && was.error===next.error)return
+    this.confirmed=next
+    if(!this.closed){
+      // A disconnected notification stream cannot undo a confirmed listener change.
+      try{this.statusChanged()}catch{ /* reopened owner controls read the snapshot again */ }
+    }
   }
   private serial<T>(fn:()=>Promise<T>):Promise<T>{
-    const run=this.busy.then(fn)
+    // Only lifecycle work enters this queue. Publish one coherent display snapshot
+    // on success or rollback, never the halfway state of an asynchronous transition.
+    const run=this.busy.then(fn).finally(()=>this.publish())
     this.busy=run.catch(()=>{})
     return run
   }
@@ -98,7 +112,8 @@ export class LanAccess {
     // Only carry an override when a validated persistent intention differs from the actual listener.
     ...(this.configuredEnabled!==undefined&&this.configuredEnabled!==!!this.listener?{requestedEnabled:this.configuredEnabled}:{}),
     ...(this.error?{error:this.error}:{})}}
-  state(){return this.serial(async()=>{if(this.poll)await this.sync();return this.view()})}
+  // Display only. Visitor requests validate the current policy independently.
+  state(){return {...this.confirmed}}
   setEnabled(enabled:boolean){
     return this.serial(async()=>{
       if(this.closed||!this.poll)fail(503,'LAN_CLOSED','当前实例未启用共享服务管理')

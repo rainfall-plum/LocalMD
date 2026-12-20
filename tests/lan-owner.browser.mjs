@@ -174,10 +174,15 @@ try {
     await d.getByRole('button',{name:'重新读取'}).click();await active(sw,false)
     await d.getByText(service.origin,{exact:true}).waitFor()
     assert.match(await readFile(cfg.lan.sharesFile,'utf8'),/enabled: false/)
-    await p.keyboard.press('Escape')
+    // Leave Settings open: background reconciliation notifies the owner without a
+    // focus change, a dialog reopen, a polling GET, or an optimistic permission value.
     const yaml=await readFile(cfg.lan.sharesFile,'utf8');await writeFile(cfg.lan.sharesFile,yaml.replace('enabled: false','enabled: true'))
-    await settings.click();await active(sw,true)
+    await active(sw,true)
     await d.getByText(service.origin,{exact:true}).waitFor();await d.getByRole('alert').getByText(/已设为允许，但当前未开放/).waitFor()
+    // Editing the policy in the other direction must also refresh a focused page.
+    await writeFile(cfg.lan.sharesFile,yaml);await active(sw,false)
+    await d.getByRole('alert').waitFor({state:'hidden'})
+    await writeFile(cfg.lan.sharesFile,yaml.replace('enabled: false','enabled: true'));await active(sw,true)
     await timedPut(()=>sw.click(),'disable configured sharing');await active(sw,false);await d.getByRole('alert').waitFor({state:'hidden'})
     assert.match(await readFile(cfg.lan.sharesFile,'utf8'),/enabled: false/)
     await p.keyboard.press('Escape');assert.equal(await readFile(path.join(noteDir,'example.md'),'utf8'),fixture)

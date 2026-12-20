@@ -83,7 +83,10 @@ class Workspace {
         connected: () => {
           this.online = true
           this.eventStreamInterrupted = this.eventSessionExpired = false
-          if (!this.loading) this.resync()
+          if (!this.loading) {
+            this.resync()
+            window.dispatchEvent(new Event('localmd:lan-status'))
+          }
           this.update()
         },
         interrupted: expired => {
@@ -94,6 +97,11 @@ class Workspace {
         },
         message: event => {
           const data: DiskEvent = JSON.parse(event.data)
+          if (data.type === 'lan.status') {
+            // No document or catalog changed. Only mounted owner settings need to re-read.
+            window.dispatchEvent(new Event('localmd:lan-status'))
+            return
+          }
           const doc = this.tabs.find(d => d.id === data.docId)
           if (data.type === 'lease.revoked') {
             if (doc?.lease && (data.epoch === undefined || data.epoch > doc.lease.epoch)) doc.revoke()

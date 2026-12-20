@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { loadConfig } from '../src/config'
 import { createServer } from '../src/server'
 import { LanPolicy } from '../src/lan-policy'
+import { LanAccess } from '../src/lan-access'
 
 // All sockets stay on real loopback interfaces. Map the two observed endpoint identities
 // to a synthetic private subnet solely inside this test; still use the real classifier.
@@ -110,6 +111,56 @@ test('opt-in, direct host redirect, visitor/owner boundaries, persistence and ma
   await wait(async()=>!(await canConnect(guestURL)))
   expect((await manage('/api/lan/status')).json().enabled).toBe(false)
 },30000)
+test('idle owner status reads do not read the share policy or send lifecycle notifications',async()=>{
+  const changed=vi.fn(), access=new LanAccess(cfg,{},changed)
+  // The periodic reconciler is deliberately paused: only calls triggered by a read count.
+  vi.useFakeTimers({toFake:['setInterval','clearInterval']})
+  const policy={enabled:false}
+  const read=vi.spyOn(access.policy,'read').mockResolvedValue(policy)
+  vi.spyOn(access.policy,'updateEnabled').mockResolvedValue(policy)
+  try{
+    access.start()
+    await access.setEnabled(false) // drain initial reconciliation and confirm state
+    read.mockClear()
+    for(let i=0;i<32;i++){
+      expect(await access.state()).toEqual({enabled:false,address:ownerURL,localAddress:ownerURL})
+    }
+    expect(read).not.toHaveBeenCalled();expect(changed).not.toHaveBeenCalled()
+    // Notification failures must not turn a completed lifecycle action into a failed PUT.
+    changed.mockImplementation(()=>{throw Error('notification stream closed')})
+    read.mockRejectedValueOnce(Error('fixture policy unreadable'))
+    expect((await access.setEnabled(false)).error).toBeTruthy()
+    expect(await access.setEnabled(false)).toEqual({enabled:false,address:ownerURL,localAddress:ownerURL})
+    expect(changed).toHaveBeenCalledTimes(2)
+  }finally{await access.close();vi.useRealTimers()}
+})
+test('an authenticated status GET returns the last completed transition while an owner PUT is held',async()=>{
+  const ready=Promise.withResolvers(), release=Promise.withResolvers()
+  const update=LanPolicy.prototype.updateEnabled
+  const writer=vi.spyOn(LanPolicy.prototype,'updateEnabled').mockImplementationOnce(async function(value){
+    ready.resolve();await release.promise
+    return update.call(this,value)
+  })
+  let pending
+  try{
+    // Turn on just the test's second loopback interface, never a physical LAN.
+    pending=manage('/api/lan/status',{enabled:true})
+    void pending.catch(()=>{}) // awaited below; attach now in case the transport times out
+    await Promise.race([ready.promise,pending.then(()=>{throw Error('expected a paused policy write')})])
+    const reads=await Promise.all(Array.from({length:8},()=>manage('/api/lan/status')))
+    for(const r of reads){
+      expect(r.status).toBe(200)
+      expect(r.json()).toEqual({enabled:false,address:ownerURL,localAddress:ownerURL})
+    }
+    expect(await canConnect(guestURL)).toBe(false)
+    release.resolve()
+    expect((await pending).json().enabled).toBe(true)
+    expect((await manage('/api/lan/status')).json().address).toBe(guestURL)
+  }finally{
+    release.resolve();writer.mockRestore()
+    try{await pending}finally{await manage('/api/lan/status',{enabled:false})}
+  }
+},20000)
 test('explicit HTTPS with a bad local certificate does not fall back to HTTP',async()=>{
   await owner.close();owner=undefined
   cfg.lan.tls={certFile:path.join(dir,'missing-cert.pem'),keyFile:path.join(dir,'missing-key.pem')}
@@ -126,12 +177,15 @@ test('configured busy port stays closed when it later becomes free until explici
   try{
     await new Promise((r,j)=>busy.once('error',j).listen(cfg.lan.port,'127.0.0.2',r))
     await start()
+    await wait(async()=>(await manage('/api/lan/status')).json().requestedEnabled===true)
     const blocked=(await manage('/api/lan/status')).json()
     expect(blocked.enabled).toBe(false);expect(blocked.error).toBeTruthy()
     expect(blocked.requestedEnabled).toBe(true)
     const disabled=(await manage('/api/lan/status',{enabled:false})).json()
     expect(disabled).toEqual({enabled:false,address:ownerURL,localAddress:ownerURL})
     await new LanPolicy(cfg.lan.sharesFile).updateEnabled(true)
+    // Only the background reconciler observes manual YAML edits; GET cannot cause a bind.
+    await wait(async()=>(await manage('/api/lan/status')).json().requestedEnabled===true)
     expect((await manage('/api/lan/status')).json().requestedEnabled).toBe(true)
   }finally{await new Promise(r=>busy.close(r))}
   await new Promise(r=>setTimeout(r,2800))

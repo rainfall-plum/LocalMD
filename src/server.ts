@@ -35,7 +35,7 @@ export async function createServer(cfg:Config){
   }
   const heartbeat=setInterval(()=>{for(const s of streams)s.write(': ping\n\n')},15000).unref()
   const files=new Storage(cfg,broadcast), locks=new Leases(cfg.lease.ttlSeconds*1000,broadcast),uml=new Diagrams(cfg)
-  const lan=new LanAccess(cfg,files)
+  const lan=new LanAccess(cfg,files,()=>broadcast('lan.status'))
   app.addHook('onClose',async()=>{await lan.close()})
   await app.register(cookie)
   app.addContentTypeParser('application/octet-stream',{parseAs:'buffer',bodyLimit:cfg.storage.maxImageMiB*1048576},(_req,body,done)=>done(null,body))

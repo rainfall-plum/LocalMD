@@ -21,7 +21,9 @@ function notifyOpenControls(url:string){
 function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
   const [state,setState]=useState<Resource<T>>({busy:true})
   const revision=useRef(0)
+  const needsRetry=useRef(false)
   const refresh=useCallback(async () => {
+    needsRetry.current=false
     const run=++revision.current
     setState(old=>({...old,busy:true,error:undefined}))
     try {
@@ -38,8 +40,16 @@ function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
     const channel=openChannel()
     if(channel)channel.onmessage=e=>{if(e.data?.url===url&&e.data.sender!==senderId)void refresh()}
     window.addEventListener('focus',focus)
-    return ()=>{++revision.current;window.removeEventListener('focus',focus);channel?.close()}
-  },[url,refresh])
+    // A rollback/poll event must not dismiss a failed click's explanation and Retry
+    // button before the owner can read them. Explicit retry/focus still re-check.
+    const lifecycle=()=>{if(!needsRetry.current)focus()}
+    if(field==='enabled')window.addEventListener('localmd:lan-status',lifecycle)
+    return ()=>{
+      ++revision.current;window.removeEventListener('focus',focus)
+      if(field==='enabled')window.removeEventListener('localmd:lan-status',lifecycle)
+      channel?.close()
+    }
+  },[url,field,refresh])
   const change=async(target:boolean)=>{
     // A background GET (e.g. on window focus) must not swallow a click. The PUT sends
     // an explicit target based on what was displayed; revision rejects older GET replies.
@@ -55,7 +65,10 @@ function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
     } catch(err) {
       // A lost response doesn't prove that the write failed. Require a re-read
       // before retrying the toggle, rather than guessing its current value.
-      if(run===revision.current)setState({busy:false,error:message(err)})
+      if(run===revision.current){
+        needsRetry.current=true
+        setState({busy:false,error:message(err)})
+      }
     } finally {
       if(writes.get(url)===write)writes.delete(url)
       // An interrupted response may already have reached disk; re-read either way.
