@@ -158,8 +158,6 @@ dialog.md-panel-settings {
   dialog.md-panel-settings { height: min(calc(var(--settings-width) * 0.71875), calc(100dvh - 32px)); }
   .md-panel-settings .settings-surface, .md-panel-settings .settings-content { flex: 1 1 auto; }
   .md-panel-settings > .panel-header { padding-block: 12px; }
-  .md-panel-settings .settings-content { padding-inline: max(20px, calc((100% - 520px) / 2)); }
-  .md-panel-settings .settings-footer { padding-inline: max(8px, calc((100% - 544px) / 2)); }
   .md-panel-settings .settings-row { min-height: 43px; padding-block: 1px; }
   .md-panel-settings .settings-section-label { margin-top: 8px; }
   .md-panel-settings .settings-support { margin-block: -1px 1px; }

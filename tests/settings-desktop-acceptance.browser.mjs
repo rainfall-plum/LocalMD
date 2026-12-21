@@ -185,6 +185,19 @@ try {
       const main=await inspect(d,'main')
       assert.ok(Math.abs(main.frame.width-680)<1,JSON.stringify(main.frame))
       assert.ok(Math.abs(main.frame.height-488.75)<1,JSON.stringify(main.frame))
+      const gutters=await d.evaluate(modal=>{
+        const shell=modal.getBoundingClientRect()
+        const row=modal.querySelector('[data-setting=theme]')
+        const label=row.querySelector('.settings-row-label').getBoundingClientRect()
+        const controls=row.querySelector('.settings-options').getBoundingClientRect()
+        const footer=modal.querySelector('.settings-navigation > span').getBoundingClientRect()
+        return {label:label.left-shell.left,options:shell.right-controls.right,footer:footer.left-shell.left,gap:controls.left-label.right}
+      })
+      assert.ok(Math.abs(gutters.label-21)<1,JSON.stringify(gutters))
+      assert.ok(gutters.options>=20 && gutters.options<=38,JSON.stringify(gutters))
+      assert.ok(Math.abs(gutters.footer-gutters.label)<1,JSON.stringify(gutters))
+      assert.ok(gutters.gap>420,JSON.stringify(gutters))
+      if(width===1440&&theme==='light')console.log('Settings horizontal alignment: '+JSON.stringify(gutters))
       if(width===1440 && theme==='light'){
         const density=await d.evaluate(modal=>{
           const content=modal.querySelector('.settings-content')
