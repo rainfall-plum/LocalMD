@@ -45,8 +45,15 @@ try {
     let ctx
     try {
       await srv.app.listen({host:'127.0.0.1',port:config.server.port})
-      ctx=await chromium.launchPersistentContext(path.join(home,'chrome-'+slot),{...launch,headless:true,viewport:{width:w,height:h},colorScheme:w===1024?'dark':'light',hasTouch:touch,locale:'en-US'})
-      if(zoom!==100) {
+      const profile=path.join(home,'browser-'+slot), edge=process.env.BROWSER_CHANNEL==='msedge'
+      if(zoom!==100&&edge) {
+        // Native Edge page zoom in the disposable profile, verified below
+        // with devicePixelRatio and visualViewport, not CSS zoom.
+        await mkdir(path.join(profile,'Default'),{recursive:true})
+        await writeFile(path.join(profile,'Default','Preferences'),JSON.stringify({partition:{default_zoom_level:{x:Math.log(zoom/100)/Math.log(1.2)}}}))
+      }
+      ctx=await chromium.launchPersistentContext(profile,{...launch,headless:true,viewport:{width:w,height:h},colorScheme:w===1024?'dark':'light',hasTouch:touch,locale:'en-US'})
+      if(zoom!==100&&!edge) {
         const pref=await ctx.newPage();await pref.goto('chrome://settings/appearance')
         await pref.locator('select').filter({has:pref.locator('option').filter({hasText:'125%'})}).first().selectOption({label:zoom+'%'})
         await pref.close()
@@ -116,8 +123,13 @@ try {
           await activeVisible()
         }
         const railBox=await rail.boundingBox(), before=await scroll()
-        await page.mouse.move(railBox.x+railBox.width/2,railBox.y+10);await page.mouse.wheel(0,-400);await page.waitForTimeout(150)
-        assert.equal((await scroll()).left,before.left,'vertical wheel remains untouched')
+        assert.ok(before.left>20,'the fixture must have earlier tabs to scroll toward')
+        const origY=await page.evaluate(()=>window.scrollY)
+        await page.mouse.move(railBox.x+railBox.width/2,railBox.y+10)
+        await page.mouse.wheel(0,-400)
+        await page.waitForFunction(left=>document.querySelector('.tabs').scrollLeft<left-20,before.left)
+        await currentHeading('记录 12')
+        assert.equal(await page.evaluate(()=>window.scrollY),origY,'scrolling the rail does not scroll the page')
       } else {
         // Overflow controls work with touch, and the drawer doesn't steal the tab rail.
         await next.tap()
