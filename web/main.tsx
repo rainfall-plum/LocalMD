@@ -224,7 +224,8 @@ function App(){
   const [outline,setOutline]=useState(false)
   const [reading,setReading]=useState(false)
   const {theme,setTheme,resolvedTheme}=useTheme()
-  const show=narrow?mobileOpen:desktopOpen
+  const [readingSidebarOpen,setReadingSidebarOpen]=useState(false)
+  const show=reading?readingSidebarOpen:narrow?mobileOpen:desktopOpen
   const focusAfterClose=useRef(false)
   useLayoutEffect(()=>{
     if(!show&&focusAfterClose.current){
@@ -234,7 +235,9 @@ function App(){
   },[show])
   function showSidebar(value:boolean){
     focusAfterClose.current=!value
-    if(narrow)setMobileOpen(value);else {setDesktopOpen(value);writePref('sidebarOpen',value)}
+    if(reading)setReadingSidebarOpen(value)
+    else if(narrow)setMobileOpen(value)
+    else {setDesktopOpen(value);writePref('sidebarOpen',value)}
     if(!value)setRequest(undefined)
   }
   function documentOpened(){
@@ -250,7 +253,16 @@ function App(){
   const finishDrag=()=>{if(drag.current){changeWidth(drag.current.last,true);drag.current=null;setDragging(false)}}
   const searchRef=useRef(search);searchRef.current=search
   const doc=ws.active
-  useEffect(()=>{const q=matchMedia('(max-width:799px)');const update=()=>{setNarrow(q.matches);setMobileOpen(false);setRequest(undefined)}
+  function toggleReading(){
+    if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}
+    if(!reading){
+      // Reading has a temporary sidebar state, independent of the editing preference.
+      setReadingSidebarOpen(false)
+      setRequest(undefined)
+    }
+    setReading(!reading)
+  }
+  useEffect(()=>{const q=matchMedia('(max-width:799px)');const update=()=>{setNarrow(q.matches);setMobileOpen(false);setReadingSidebarOpen(false);setRequest(undefined)}
     q.addEventListener('change',update);return()=>q.removeEventListener('change',update)},[])
   useEffect(()=>{
     const shortcut=(e:KeyboardEvent)=>{
@@ -264,7 +276,7 @@ function App(){
     window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut)
   },[])
   useEffect(()=>{
-    if(!narrow||!mobileOpen)return
+    if(!narrow||!show)return
     const pane=document.querySelector<HTMLElement>('aside.sidebar')
     if(!pane)return
     if(!pane.contains(document.activeElement))pane.querySelector<HTMLButtonElement>('.brand button')?.focus()
@@ -278,7 +290,7 @@ function App(){
       }
     }
     document.addEventListener('keydown',handle);return()=>document.removeEventListener('keydown',handle)
-  },[narrow,mobileOpen])
+  },[narrow,show])
   function updateWidthPreference(value:boolean){setFull(value);return tryWritePref('fullWidth',value)}
   function updateToolbarPreference(value:ToolbarMode){setToolbar(value);return tryWritePref('toolbar',value)}
   if (ws.loading || ws.fatal) return <div className="empty">
@@ -295,7 +307,7 @@ function App(){
         onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag} onDoubleClick={()=>changeWidth(initialWidth,true)}
         onKeyDown={e=>{if(['Home','End','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();changeWidth(e.key==='Home'?minWidth:e.key==='End'?maxWidth:width+(e.key==='ArrowRight'?8:-8)*(e.shiftKey?4:1),true)}}}/>}
     </>}
-    <main inert={narrow&&mobileOpen || undefined}>
+    <main inert={narrow&&show || undefined}>
       <header className="document-bar">
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
         <Breadcrumb doc={doc} search={search}/>
@@ -311,7 +323,7 @@ function App(){
             </div>}
             <button className="icon" aria-label="版本历史" title="版本历史" onClick={()=>ws.dialog('history')}><History/></button>
           </>}
-          <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>updateWidthPreference(!full)} toggleOutline={()=>setOutline(!outline)} toggleReading={()=>{if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}setReading(!reading)}}/>
+          <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>updateWidthPreference(!full)} toggleOutline={()=>setOutline(!outline)} toggleReading={toggleReading}/>
         </div>
       </header>
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
