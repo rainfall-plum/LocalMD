@@ -47,6 +47,7 @@ class Workspace {
   private toastTimer?: number
   private refreshSeq = 0
   private openingSeq = 0
+  private recyclingIds = new Set<string>()
 
   subscribe = (callback: () => void) => {
     this.listeners.add(callback)
@@ -351,6 +352,10 @@ class Workspace {
     this.update()
   }
   private canOpen(file: Entry) {
+    if (this.recyclingIds.has(file.docId)) {
+      this.notify('文档正在移到回收站，请稍后重试。')
+      return false
+    }
     if (this.active?.composing && this.active.id !== file.docId) {
       this.notify('请先完成正在输入的文字，再打开其他文档。')
       return false
@@ -413,7 +418,7 @@ class Workspace {
     this.rememberSession()
     this.update()
   }
-  closingBusy(doc: BufferDoc) { return doc.saving || !!doc.uploading || doc.acquiring || doc.composing }
+  closingBusy(doc: BufferDoc) { return doc.recycling || doc.saving || !!doc.uploading || doc.acquiring || doc.composing }
   rememberClosed(doc: BufferDoc) {
     this.closedFiles=[doc.file,...this.closedFiles.filter(f=>f.docId!==doc.id)].slice(0,20)
   }
@@ -421,6 +426,29 @@ class Workspace {
     const file=this.closedFiles.find(f=>this.catalog.docs.some(e=>e.docId===f.docId)&&!this.tabs.some(d=>d.id===f.docId))
     if(file && await this.open(file))this.closedFiles=this.closedFiles.filter(f=>f.docId!==file.docId)
     this.update()
+  }
+  async recycleDocument(root: string, source: string) {
+    const tab = this.tabs.find(d => d.file.rootId === root && d.file.path === source)
+    const file = tab?.file ?? this.catalog.docs.find(f => f.rootId === root && f.path === source)
+    if (!file || this.opening === file.docId || this.recyclingIds.has(file.docId) || this.closeReview)
+      throw new Error('文档状态正在变化，请稍后重试。')
+    const move = async () => {
+      try { await api('/library/files', 'POST', {action:'trash', root, source}) }
+      catch (e) {
+        if (e instanceof ApiError && e.code === 'BUSY')
+          throw new Error('文档仍被占用。请在持有编辑权的页面操作，或稍后重试。')
+        throw e
+      }
+    }
+    // A restored workspace may have an unopened placeholder with no buffer or
+    // lease. Let the server enforce ownership just like a closed document.
+    this.recyclingIds.add(file.docId)
+    try {
+      if (tab && !tab.lazy) await tab.saveAndRecycle(move)
+      else await move()
+      this.closedFiles = this.closedFiles.filter(f => f.docId !== file.docId)
+      if (tab && this.tabs.includes(tab)) await this.finishClose([tab], false)
+    } finally { this.recyclingIds.delete(file.docId) }
   }
   close(doc: BufferDoc) {
     this.requestClose([doc], 'single')
@@ -470,7 +498,7 @@ class Workspace {
     } catch(e){review.error=message(e)}
     finally{review.busy=false;this.update()}
   }
-  private async finishClose(docs: BufferDoc[]) {
+  private async finishClose(docs: BufferDoc[], remember = true) {
     // Undo can restore the disk text before the queued draft DELETE runs.
     // Release cancels timers, so complete this branch's cleanup first.
     const review = this.closeReview
@@ -493,7 +521,7 @@ class Workspace {
       ?? this.tabs.slice(0, Math.max(0, at)).reverse().find(d => !closed.has(d))
     for (const d of docs) {
       d.release()
-      this.rememberClosed(d)
+      if (remember) this.rememberClosed(d)
     }
     this.tabs = this.tabs.filter(d => !closed.has(d))
     this.rememberSession()

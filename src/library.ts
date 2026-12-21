@@ -9,8 +9,9 @@ import type { Config } from './config.js'
 import type { Storage } from './storage.js'
 import type { Leases } from './leases.js'
 import { LanPolicy, allows } from './lan-policy.js'
-import { checkRoot, durableCreate, fail, fileError, inside, norm, stableRead, validName } from './storage/files.js'
+import { checkPath, checkRoot, durableCreate, fail, fileError, inside, norm, stableRead, validName } from './storage/files.js'
 import type { Hit } from './contracts.js'
+import { createRecycleFiles, transferRecycleFile } from './storage/recycle.js'
 import safeRegex from 'safe-regex2'
 
 const name=z.string().max(4096)
@@ -43,7 +44,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   let cache:SearchCache|undefined
   app.addHook('onClose',async()=>cache?.close())
   const templates=path.resolve('templates/zh-CN')
-  const bin=path.join(cfg.storage.stateDir,'recycle')
+  const bin=createRecycleFiles(cfg.storage.stateDir)
   app.get('/api/library/settings',async()=>({value:files.preferences()}))
   app.put('/api/library/settings',async req=>{
     const {revision,...value}=prefs.parse(req.body)
@@ -220,11 +221,12 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       } else if(entry){
         const key=index.pathId(root,to)
         if((index.aliases.get(key)??key)!==entry.doc)fail(409,'IDENTITY','原目录身份已改变，无法恢复到原路径。')
-        await checkRoot(bin)
-        const file=path.join(bin,data.token!)
-        await stableRead(bin,file,1)
-        await moveUnique(file,to)
-        journal.forget(data.token!)
+        const token=data.token!
+        await transferRecycleFile(bin.filename(token),to,()=>bin.stat(token),async()=>{
+          await index.requireOnlineRoot(root.id)
+          await checkDir(path.dirname(to))
+        })
+        journal.forget(token)
       } else {
         if(!source)fail(400,'SOURCE','缺少原路径')
         await checkDir(path.dirname(from))
@@ -261,11 +263,13 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             }
           }
           if(action==='trash' && doc){
-            await mkdir(bin,{recursive:true})
-            await checkRoot(bin)
+            await bin.check(true)
             const token=randomUUID()
+            const item=index.get(doc.docId)
             journal.recycle(token,root.id,source,doc.docId)
-            try {await moveUnique(from,path.join(bin,token))}catch(e){journal.forget(token);throw e}
+            try {
+              await transferRecycleFile(from,bin.filename(token),()=>checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument),()=>bin.check())
+            }catch(e){journal.forget(token);throw e}
           }else{
             const move=doc?moveUnique:rename
             await move(from,to)

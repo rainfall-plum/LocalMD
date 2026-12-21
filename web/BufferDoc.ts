@@ -30,6 +30,7 @@ export class BufferDoc {
   missing = false
   acquiring = false
   saving = false
+  recycling = false
   private restoring = false
   uploading = 0
   composing = false
@@ -61,11 +62,11 @@ export class BufferDoc {
   get url() { return docPath(this.id) }
   get dirty() { return this.disk.text !== this.text }
   get writable() { return this.disk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
-  get editable() { return this.writable && !this.conflict && !this.restoring }
+  get editable() { return this.writable && !this.conflict && !this.restoring && !this.recycling }
   get label() { return fullPath(this.file) }
 
   async acquire(takeover = false) {
-    if (this.acquiring || this.disk.access !== 'edit') return
+    if (this.acquiring || this.recycling || this.disk.access !== 'edit') return
     this.acquiring = true
     workspace.update()
     try {
@@ -80,7 +81,7 @@ export class BufferDoc {
     }
   }
   async renew() {
-    if (!this.lease || this.renewing) return
+    if (!this.lease || this.renewing || this.recycling) return
     this.renewing = true
     const ticket = this.lease
     try {
@@ -116,6 +117,44 @@ export class BufferDoc {
     if (this.lease) {
       void api(this.url + '/lease', 'POST', { action: 'release', tabId, token: this.lease.token }, true).catch(() => {})
       this.lease = undefined
+    }
+  }
+
+  /** Keep this buffer mounted until the server has actually moved the original. */
+  async saveAndRecycle(move: () => Promise<void>) {
+    if (this.conflict) throw new Error('文档有外部修改。请先处理冲突，再移到回收站。')
+    if (workspace.closingBusy(this)) throw new Error('文档正在输入、保存或上传。请完成后重试。')
+    if (!this.editable) throw new Error('当前标签没有编辑权，无法自动保存。请在持有编辑权的页面操作。')
+    const seq = this.seq, token = this.lease!.token
+    if (this.dirty && !await this.save())
+      throw new Error(this.error || '未能保存原文件，已保留编辑标签。')
+    // Undo can leave a pending draft deletion even when the buffer looks clean.
+    if (seq > 0 && this.draftSeq !== seq && !await this.flush())
+      throw new Error('草稿尚未同步，已保留编辑标签。')
+    if (this.seq !== seq || this.dirty || !this.editable || this.lease?.token !== token ||
+        workspace.closingBusy(this) || !workspace.tabs.includes(this))
+      throw new Error('编辑内容或编辑权已变化，本次未移动文档。')
+
+    this.recycling = true
+    this.cancelTimers()
+    workspace.update()
+    try {
+      // Normal tab teardown sends release without waiting. A file operation MUST
+      // wait for its acknowledgement; never take over or release a foreign lease.
+      await api(this.url + '/lease', 'POST', { action: 'release', tabId, token })
+      this.lease = undefined
+      await move()
+    } catch (error) {
+      this.lease = undefined
+      this.recycling = false
+      // A network failure need not mean the move failed. Reconcile the path
+      // before trying to regain our own lease. No second move is issued.
+      await this.check()
+      if (!this.missing && workspace.tabs.includes(this)) await this.acquire(false)
+      throw error
+    } finally {
+      this.recycling = false
+      workspace.update()
     }
   }
 

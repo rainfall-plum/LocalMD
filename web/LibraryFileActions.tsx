@@ -56,10 +56,12 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
     if(lock.current || !allowed)return
     lock.current=true;setBusy(true);setError('')
     try {
-      const res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined})
+      let res: {file?: Entry} | undefined
+      if (trash) await ws.recycleDocument(root,source)
+      else res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined})
       done()
       await ws.refresh()
-      if(res.file && (action==='create'||action==='copy'))void ws.open(res.file)
+      if(res?.file && (action==='create'||action==='copy'))void ws.open(res.file)
       ws.notify(labels[action]+'成功')
     } catch(e){setError(message(e))}
     finally{lock.current=false;setBusy(false)}
@@ -69,7 +71,7 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
     '用 / 分隔已有目录；同名文件不会被覆盖。'
   return <Panel title={labels[action]} variant={trash?'confirm':'form'} lightDismiss subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
     <div className="dialog-content file-action-content">
-      {trash ? <><p className="file-trash-path">{root}/{source}</p><p>可在「文库与工作区 → 回收站」还原此文档。</p></> :
+      {trash ? <><p className="file-trash-path">{root}/{source}</p><p>本页已打开的文档会先保存再关闭。可在「文库与工作区 → 回收站」还原。</p></> :
         <form id={formId} className="file-action-form" onSubmit={e=>{e.preventDefault();void submit()}}>
           <div className="file-field">
             <label htmlFor={id}>目标相对路径</label>
