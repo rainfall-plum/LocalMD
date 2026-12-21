@@ -8,6 +8,8 @@ dialog.md-panel {
 }
 dialog.md-panel[open] { display:flex; flex-direction:column; }
 dialog.md-panel.wide { width:min(880px,calc(100vw - 40px)); }
+dialog.md-panel-form { width:min(460px,calc(100vw - 40px)); }
+dialog.md-panel-search { width:min(568px,calc(100vw - 40px)); }
 dialog.md-panel::backdrop { background:var(--overlay-bg); }
 .md-panel > .panel-header {
   display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:12px;

@@ -1,0 +1,21 @@
+.file-action-form {display:grid; gap:12px; min-width:0}
+.file-field {display:grid; gap:6px; min-width:0}
+.file-field label,.file-choice-row > span {font-size:13px;color:var(--text-primary)}
+.file-field input {
+  width:100%;min-width:0;height:36px;padding:0 10px;border:1px solid var(--border-divider);
+  border-radius:var(--control-radius);background:var(--bg-primary);color:var(--text-primary);font-size:14px
+}
+.file-field input::placeholder,.file-field small {color:var(--text-muted)}
+.file-field small,.file-template-error {font-size:12px;line-height:1.5}
+.file-choice-row {display:grid;grid-template-columns:minmax(6em,1fr) minmax(0,1.6fr);gap:12px;align-items:center}
+.file-choice-row .choice-trigger {width:100%;justify-content:space-between}
+.file-template-error {display:flex;align-items:baseline;gap:6px;color:var(--danger)}
+.file-template-error button {color:var(--accent);text-decoration:underline}
+.file-error {margin:12px 0 0}
+.layout-menu .file-destructive:enabled svg {color:var(--danger)}
+.workspace-context .menu-next {margin-inline-start:auto}
+@media (max-width:560px){
+  .file-field input,.file-choice-row [role=combobox] {min-height:44px}
+}
+
+.md-panel .file-trash-path {margin:0 0 6px;overflow-wrap:anywhere;font-size:14px;color:var(--text-primary)}

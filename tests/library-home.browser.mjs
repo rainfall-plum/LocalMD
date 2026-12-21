@@ -1,0 +1,123 @@
+// Built LocalMD + real Chrome, no personal documents, settings or LAN listener.
+// Optional positional argument: directory for individual, unmodified screenshots.
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import path from 'node:path'
+import { tmpdir } from 'node:os'
+import { mkdir,mkdtemp,readFile,rm,writeFile } from 'node:fs/promises'
+import { chromium } from 'playwright'
+import { createServer } from '../dist/server/server.js'
+import { loadConfig } from '../dist/server/config.js'
+
+const out=process.argv[2], temp=await mkdtemp(path.join(tmpdir(),'LocalMD-library-home-')), notes=path.join(temp,'notes')
+const file='设计评审与交接说明.md', body='# 设计评审与交接说明\n\n## 排版记录\n\n合成测试文档。\n', retired='待还原.md', restoredBytes='# 待还原\n\n仅用于隔离测试。\n'
+const sizes=[[1920,1080],[1440,900],[1366,768],[1024,768],[390,844]]
+let browser,service
+try {
+  await mkdir(notes);await writeFile(path.join(notes,retired),restoredBytes);await writeFile(path.join(notes,file),body)
+  const cfg=loadConfig('localmd.example.yaml')
+  const s=net.createServer();await new Promise((res,rej)=>s.once('error',rej).listen(0,'127.0.0.1',res))
+  cfg.server.port=s.address().port; await new Promise(res=>s.close(res)); cfg.roots=[{id:'notes',path:notes,access:'edit'}]
+  Object.assign(cfg.storage,{stateDir:path.join(temp,'state'),imageDir:path.join(temp,'images')});cfg.plantuml.enabled=false
+  service=await createServer(cfg);await service.app.listen({port:cfg.server.port,host:'127.0.0.1'})
+  browser=await chromium.launch({headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE?{executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE}:{channel:process.env.BROWSER_CHANNEL||'chrome'})})
+  if(out)await mkdir(out,{recursive:true})
+  let functional=false
+  for(const [width,height] of sizes) for(const colorScheme of ['light','dark']) {
+    const ctx=await browser.newContext({viewport:{width,height},colorScheme})
+    try {
+      const page=await ctx.newPage();page.setDefaultTimeout(10000);const errors=[]
+      page.on('pageerror',e=>errors.push(e.message))
+      let usage=0;page.on('request',r=>{if(new URL(r.url()).pathname==='/api/library/usage')usage++})
+      await page.goto(service.ticket());await page.locator('.breadcrumb [aria-current=page]').waitFor()
+      const dialog=page.getByRole('dialog'), b=(n,root=dialog)=>root.getByRole('button',{name:n,exact:true})
+      const enter=async()=>{
+        const launch=b('文库',page)
+        if(!await launch.isVisible())await b('展开侧栏',page).click()
+        await launch.click();await dialog.getByRole('heading',{name:'文库与工作区',exact:true}).waitFor()
+      }
+      const snap=async label=>{if(out)await page.screenshot({path:path.join(out,'workspace-'+width+'-'+colorScheme+'-'+label+'.png'),animations:'disabled'})}
+      const geometry=async label=>{
+        const value=await dialog.evaluate(d=>{
+          const r=d.getBoundingClientRect(),c=d.querySelector('.library-home')
+          return {x:r.left,y:r.top,width:r.width,height:r.height,overflow:c.scrollWidth-c.clientWidth}
+        })
+        assert.ok(value.x>=0 && value.y>=0 && value.x+value.width<=width+1 && value.y+value.height<=height+1 && value.overflow<=1,label+' '+JSON.stringify(value))
+        return value
+      }
+      await enter();assert.equal(usage,0,'opening the workspace must not scan storage')
+      assert.equal(await page.locator('html').getAttribute('data-theme'),colorScheme)
+      for(const n of ['新建文档','新建文件夹','全文搜索','前进','后退','生成或更新目录','专注写作','存储与维护','回收站'])assert.equal(await b(n).count(),1,n)
+      const combo=dialog.getByRole('combobox',{name:'启动时'}), toggle=dialog.getByRole('switch',{name:'高亮当前段落'})
+      const box=await geometry('home');assert.equal(await dialog.getByRole('radiogroup',{name:'独立图片对齐'}).getByRole('radio').count(),3)
+      await snap('home')
+      await combo.press('Space');const list=dialog.getByRole('listbox');await list.waitFor()
+      const rect=await list.boundingBox();assert.ok(rect.x>=0&&rect.y>=0&&rect.x+rect.width<=width+1&&rect.y+rect.height<=height+1)
+      await combo.press('Escape');await list.waitFor({state:'hidden'});assert.ok(await dialog.isVisible())
+      await toggle.focus();await page.keyboard.press('Space');assert.equal(await toggle.getAttribute('aria-checked'),'true')
+      const left=dialog.getByRole('radio',{name:'左对齐',exact:true}),center=dialog.getByRole('radio',{name:'居中',exact:true})
+      await left.focus();await page.keyboard.press('ArrowRight');assert.equal(await center.isChecked(),true)
+      await b('存储与维护').click();await dialog.getByText('Markdown 文档',{exact:true}).waitFor()
+      assert.equal(usage,1);for(const n of ['数据库','版本快照','草稿与基线','图片库','运行日志','文件监听','离线目录'])assert.equal(await dialog.getByText(n,{exact:true}).count(),1)
+      await geometry('maintenance');await snap('maintenance')
+      await b('检查文档和图片').click();await dialog.getByText(/份不可读或过大/).waitFor()
+      if (!functional) {
+        const [download]=await Promise.all([page.waitForEvent('download'), b('导出诊断摘要').click()])
+        const report=JSON.parse(await readFile(await download.path(),'utf8'))
+        assert.equal(download.suggestedFilename(),'localmd-diagnostics.json')
+        assert.equal(report.documents,2);assert.equal(report.unreadable,0);assert.equal(typeof report.watching,'boolean')
+        for(const key of ['recycled','draftDocs'])assert.equal(key in report,false,'export omits file lists')
+        assert.equal(typeof report.offline,'number')
+        assert.ok(!JSON.stringify(report).includes(file)&&!JSON.stringify(report).includes(notes))
+      }
+      await b('返回文库与工作区').click();assert.equal(await b('存储与维护').evaluate(el=>document.activeElement===el),true)
+      await b('回收站').click();await dialog.getByText('回收站为空',{exact:true}).waitFor()
+      await geometry('empty trash')
+      if(!functional) {
+        functional=true
+        // Set up one synthetic recycled document using the normally authenticated
+        // app API after confirming the active file is not the one being removed.
+        const active=await page.locator('.breadcrumb [aria-current=page]').innerText()
+        const original=active.includes(retired)?file:retired
+        const bytes=await readFile(path.join(notes,original),'utf8')
+        await b('返回文库与工作区').click()
+        const prepared=await page.evaluate(async original=>{
+          const session=await fetch('/api/session',{method:'POST',headers:{'content-type':'application/json'},body:'{"ticket":""}'})
+          const {csrf}=await session.json()
+          const r=await fetch('/api/library/files',{method:'POST',headers:{'content-type':'application/json','x-csrf-token':csrf},body:JSON.stringify({action:'trash',root:'notes',source:original})})
+          return r.status
+        },original)
+        assert.equal(prepared,200,'seed synthetic recycle entry')
+        await b('回收站').click();await dialog.getByText(original,{exact:true}).waitFor()
+        await b('还原').click();await dialog.getByText('回收站为空',{exact:true}).waitFor()
+        assert.equal(await readFile(path.join(notes,original),'utf8'),bytes,'restore preserves original bytes')
+        await b('返回文库与工作区').click()
+        await page.route('**/api/library/usage',route=>route.fulfill({status:503,contentType:'application/json',body:'{"message":"统计暂不可用"}'}),{times:1})
+        await b('存储与维护').click();await dialog.getByRole('alert').filter({hasText:'统计暂不可用'}).waitFor()
+        await b('重试').click();await dialog.getByText('Markdown 文档',{exact:true}).waitFor()
+        await b('返回文库与工作区').click()
+        // Only this disposable tab denies the write. The switch must not claim
+        // a persisted new value, and must allow another attempt afterwards.
+        await page.evaluate(()=>{window.__restoreStorageSet=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){
+          if(k==='localmd.ui.highlightLine')throw new DOMException('disabled','SecurityError')
+          return window.__restoreStorageSet.call(this,k,v)
+        }})
+        await toggle.click();await dialog.getByRole('alert').filter({hasText:'浏览器未保存'}).waitFor()
+        assert.equal(await toggle.getAttribute('aria-checked'),'true')
+        await page.evaluate(()=>{Storage.prototype.setItem=window.__restoreStorageSet;delete window.__restoreStorageSet})
+        await toggle.click();assert.equal(await toggle.getAttribute('aria-checked'),'false');await toggle.click()
+        await b('回收站').click();await dialog.getByText('回收站为空').waitFor()
+      }
+      await b('返回文库与工作区').click();assert.equal(await b('回收站').evaluate(el=>document.activeElement===el),true)
+      await combo.click();await dialog.getByRole('option',{name:'恢复上次工作区'}).click()
+      await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+      await enter();assert.ok(await combo.getAttribute('title')==='恢复上次工作区');assert.equal(await toggle.getAttribute('aria-checked'),'true');assert.equal(await center.isChecked(),true)
+      assert.deepEqual(errors,[])
+      console.log('PASS',width+'×'+height,colorScheme,'home',box.width+'×'+box.height,'usage-on-demand, subviews, audit, keyboard and persistent controls')
+    } finally {await ctx.close()}
+  }
+  console.log('PASS 10 workspace configurations; trash restore byte check; usage failure with retry')
+} finally {
+  await browser?.close();await service?.close()
+  if(path.dirname(temp)===tmpdir()&&path.basename(temp).startsWith('LocalMD-library-home-'))await rm(temp,{recursive:true,force:true,maxRetries:3})
+}

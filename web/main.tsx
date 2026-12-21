@@ -152,7 +152,7 @@ function status(doc: BufferDoc) {
   return doc.savedAt ? '已写入原文件 ' + clock(doc.savedAt) : '已同步'
 }
 
-type Presentation={ full:boolean; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
+type Presentation={ exitFocus?:()=>void; full:boolean; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
 function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const {warning}=doc.disk
   const large=doc.file.size>ws.session.ui.maxFileMiB*1048576
@@ -167,7 +167,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
         <Editor docId={doc.id} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href)}
-          onFullSearch={()=>tools({action:'search'})} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
+          onFullSearch={()=>tools({action:'search'})} onExitFocus={view.exitFocus} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
@@ -240,7 +240,7 @@ function App(){
   const [focusMode,setFocusMode]=useState(false)
   useEffect(()=>{
     function toggle(){setFocusMode(v=>!v)}
-    function exit(e:KeyboardEvent){if(e.key==='Escape'&&!document.querySelector('dialog[open]'))setFocusMode(false)}
+    function exit(e:KeyboardEvent){if(e.key==='Escape'&&!e.isComposing&&e.keyCode!==229&&!e.defaultPrevented&&!document.querySelector('dialog[open]'))setFocusMode(false)}
     window.addEventListener('localmd:focus',toggle)
     window.addEventListener('keydown',exit)
     return ()=>{window.removeEventListener('localmd:focus',toggle);window.removeEventListener('keydown',exit)}
@@ -351,7 +351,7 @@ function App(){
       </header>
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
       {!focusMode&&<Tabs/>}
-      {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {doc?<DocumentView doc={doc} view={{exitFocus:focusMode?()=>setFocusMode(false):undefined,full,reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>

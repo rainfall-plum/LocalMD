@@ -86,7 +86,7 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-lan-hint { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
 .md-panel-settings .settings-lan-error { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; color: var(--danger); }
 .md-panel-settings .settings-lan-error button { min-height: 32px; text-decoration: underline; }
-.md-panel-settings .settings-switch[aria-disabled=true] { opacity: .65; cursor: default; }
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-disabled=true] { opacity: .65; cursor: default; }
 .layout-menu .lan-menu-state { flex: none; margin-inline-start: auto; min-inline-size: 3em; text-align: end; color: var(--text-muted); font-size: 12px; }
 /* Keep permission text and its box unchanged. Only slower writes need an extra cue. */
 .layout-menu .lan-menu-state[data-writing] { text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: transparent; animation: lan-write-hint 0s .25s forwards; }
@@ -121,32 +121,32 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-option:has(input:disabled) { cursor: not-allowed; }
 
 /* The switch hit area is larger than the visible track. */
-.md-panel-settings .settings-switch {
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch {
   display: grid; place-items: center;
   width: 44px; height: 36px; flex: none;
   padding: 0; border: 0; border-radius: 5px; background: transparent;
 }
-.md-panel-settings .settings-switch:hover .settings-switch-track { border-color: var(--text-muted); }
-.md-panel-settings .settings-switch-track {
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch:hover .settings-switch-track { border-color: var(--text-muted); }
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track {
   position: relative; display: block;
   width: 34px; height: 20px;
   border: 1px solid var(--border-divider); border-radius: 10px;
   background: var(--bg-sidebar);
   transition: background-color .12s, border-color .12s;
 }
-.md-panel-settings .settings-switch-track::before {
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track::before {
   content: ""; position: absolute; top: 3px; left: 3px;
   width: 12px; height: 12px; border-radius: 50%;
   background: var(--text-muted);
   transition: transform .12s, background-color .12s;
 }
-.md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track {
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track {
   border-color: var(--accent); background: var(--accent);
 }
-.md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track::before {
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track::before {
   transform: translateX(14px); background: var(--bg-primary);
 }
-.md-panel-settings .settings-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 /* The footer entry is navigation, not another preference. */
 .md-panel-settings .settings-navigation {
@@ -215,7 +215,7 @@ dialog.md-panel-settings {
     gap: 7px; min-height: 0; padding: 10px 0;
   }
   .md-panel-settings .settings-row-label { width: 100%; }
-  .md-panel-settings .settings-switch { align-self: flex-start; height: 44px; }
+  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch { align-self: flex-start; height: 44px; }
   .md-panel-settings .settings-lan-pending { order: 1; }
   .md-panel-settings .settings-option { min-height: 44px; }
   .md-panel-settings .settings-support { min-height: 44px; }
@@ -227,14 +227,14 @@ dialog.md-panel-settings {
 }
 
 @media (forced-colors: active) {
-  .md-panel-settings .settings-switch-track {
+  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track {
     forced-color-adjust: none; border-color: ButtonText; background: ButtonFace;
   }
-  .md-panel-settings .settings-switch-track::before { background: ButtonText; }
-  .md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track {
+  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track::before { background: ButtonText; }
+  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track {
     border-color: Highlight; background: Highlight;
   }
-  .md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track::before { background: HighlightText; }
+  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track::before { background: HighlightText; }
   .md-panel-settings .settings-option { border-color: ButtonText; }
   .md-panel-settings .settings-option:has(input:checked) {
     outline: 2px solid ButtonText; outline-offset: -3px;

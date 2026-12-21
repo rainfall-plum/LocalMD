@@ -1,5 +1,5 @@
 import { FileCommands } from './LibraryTools'
-import { Star, Pin, ListOrdered } from 'lucide-react'
+import { ArrowDownAZ, ArrowDownZA, ArrowLeft, Clock3, Star, Pin, ListOrdered } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Clipboard, FileText, Folder, FolderOpen, LocateFixed, Network, Undo2, X } from 'lucide-react'
 import { fullPath, nameOf, dateTime, timestamp, type Entry } from './api'
@@ -38,11 +38,23 @@ function FolderActions({folder,run,info}:{folder:Folder;run:(f:()=>void)=>void;i
   const share=useOwnerSetting<FolderState>(folder.id?'/lan/folders/'+encodeURIComponent(folder.id):'','shared')
   const [confirm,setConfirm]=useState(false)
   const [sorting,setSorting]=useState(false)
-  if(sorting)return <>
-    <button role="menuitem" onClick={()=>setSorting(false)}>返回目录菜单</button>
-    {Object.entries({pin:'固定当前目录排序',restore:'恢复当前目录排序',asc:'名称升序',desc:'名称降序',time:'最近修改优先'}).map(([by,label])=>
-      <button role="menuitem" key={by} onClick={()=>run(()=>window.dispatchEvent(new CustomEvent('localmd:sort',{detail:{key:folder.key,by}})))}>{label}</button>)}
-  </>
+  const sortTrigger=useRef<HTMLButtonElement>(null), sortBack=useRef<HTMLButtonElement>(null)
+  const wasSorting=useRef(false)
+  useLayoutEffect(()=>{
+    if(sorting)sortBack.current?.focus({preventScroll:true})
+    else if(wasSorting.current)sortTrigger.current?.focus({preventScroll:true})
+    wasSorting.current=sorting
+  },[sorting])
+  if(sorting)return <div role="group" aria-label="目录排序" onKeyDown={e=>{
+    if(e.key==='ArrowLeft'||e.key==='Escape'){
+      e.preventDefault();e.stopPropagation();setSorting(false)
+    }
+  }}>
+    <button tabIndex={-1} ref={sortBack} role="menuitem" onClick={()=>setSorting(false)}><ArrowLeft/>返回目录菜单</button>
+    <hr role="separator"/>
+    {([['pin','固定当前目录排序',Pin],['restore','恢复当前目录排序',Undo2],['asc','名称升序',ArrowDownAZ],['desc','名称降序',ArrowDownZA],['time','最近修改优先',Clock3]] as const).map(([by,label,Icon])=>
+      <button role="menuitem" tabIndex={-1} key={by} onClick={()=>run(()=>window.dispatchEvent(new CustomEvent('localmd:sort',{detail:{key:folder.key,by}})))}><Icon/>{label}</button>)}
+  </div>
   const disabled=!folder.id||!share.data||share.busy||!!share.data.inherited||!folder.online
   return <>
     <div className="menu-caption" title={folder.key}>{folder.label}</div>
@@ -50,7 +62,7 @@ function FolderActions({folder,run,info}:{folder:Folder;run:(f:()=>void)=>void;i
     <button role="menuitem" onClick={()=>run(()=>void copyValue(folder.label))}><Clipboard/>复制目录名称</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(folder.rootId,folder.path)))}><Clipboard/>复制目录路径</button>
     {[true,false].map(open=><button role="menuitem" key={String(open)} onClick={()=>run(()=>window.dispatchEvent(new CustomEvent('localmd:folder-disclosure',{detail:{key:folder.key,open}})))}>{open?<ChevronsUpDown/>:<ChevronsDownUp/>}{open?'展开全部子目录':'折叠全部子目录'}</button>)}
-    <button role="menuitem" onClick={()=>setSorting(true)}><ListOrdered/>目录排序…</button>
+    <button ref={sortTrigger} role="menuitem" aria-haspopup="menu" onKeyDown={e=>{if(e.key==='ArrowRight'){e.preventDefault();setSorting(true)}}} onClick={()=>setSorting(true)}><ListOrdered/>目录排序…<ChevronRight className="menu-next" aria-hidden="true"/></button>
     <FileCommands root={folder.rootId} path={folder.path} folder run={run}/>
     <hr role="separator"/>
     <button role="menuitemcheckbox" aria-checked={share.data?.shared??'mixed'} disabled={disabled} onClick={()=>setConfirm(c=>!c)}>

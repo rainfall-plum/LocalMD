@@ -1,13 +1,7 @@
 import { documentHeadings, resolveHeading, revealHeading } from './document-anchors'
 
-const commands = [
-  ['一级标题 h1 biaoti','# 标题'],['二级标题 h2 biaoti','## 标题'],['三级标题 h3 biaoti','### 标题'],
-  ['引用 quote yinyong','> 引用'],['代码 code daima','\x60\x60\x60text\n代码\n\x60\x60\x60'],
-  ['表格 table biaoge','| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |'],
-  ['任务 task renwu','- [ ] 任务'],['折叠 toggle zhedie','- \x60lmd:toggle\x60 标题\n  - 内容'],
-  ['公式 math gongshi','$$\nx^2\n$$'],['图表 mermaid tubiao','\x60\x60\x60mermaid\ngraph LR\nA --> B\n\x60\x60\x60'],
-  ['分隔线 divider fengexian','---']
-]
+import { installSlashCommands } from './slash-commands'
+
 export function spreadsheet(value:string){
   const lines=value.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n')
   if(lines.length<2 || lines.length>1000 || !lines[0].includes('\t'))return
@@ -18,70 +12,11 @@ export function spreadsheet(value:string){
 }
 
 export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>boolean,insert:(s:string)=>void){
-  const menu=document.createElement('div')
-  menu.className='lmd-slash'
-  menu.hidden=true
-  document.body.append(menu)
-  const query=document.createElement('input')
-  query.placeholder='搜索块类型 · Esc 输入 /'
-  query.setAttribute('aria-label','搜索块类型')
-  const list=document.createElement('div')
-  menu.append(query,list)
-  let selected=0
-  let target:HTMLElement|null=null
-  let saved:Range|undefined
-  function finish(value?:string){
-    menu.hidden=true
-    if(!target?.isConnected || !canEdit())return
-    target.focus({preventScroll:true})
-    if(saved && saved.startContainer.isConnected){
-      const s=getSelection()
-      s?.removeAllRanges();s?.addRange(saved)
-    }
-    if(value)insert(value)
-  }
-  function draw(){
-    list.replaceChildren()
-    const items=commands.filter(c=>c[0].includes(query.value.toLowerCase()))
-    selected=(selected+items.length)%Math.max(1,items.length)
-    items.forEach(([label,text],i)=>{
-      const b=document.createElement('button')
-      b.textContent=label.split(' ')[0]
-      b.setAttribute('aria-selected',String(i===selected))
-      b.onmousedown=e=>e.preventDefault()
-      b.onclick=()=>finish(text)
-      list.append(b)
-    })
-    list.children[selected]?.scrollIntoView({block:'nearest'})
-  }
-  query.oninput=()=>{selected=0;draw()}
-  query.onkeydown=e=>{
-    if(e.isComposing)return
-    if(e.key==='Escape')finish('/')
-    else if(e.key==='Enter')(list.children[selected] as HTMLElement)?.click()
-    else if(['ArrowDown','ArrowUp'].includes(e.key)){selected+=e.key==='ArrowDown'?1:-1;draw()}
-    else return
-    e.preventDefault();e.stopPropagation()
-  }
-  window.addEventListener('pointerdown',e=>{if(!menu.contains(e.target as Node))menu.hidden=true},true)
+  installSlashCommands(root,canEdit,insert)
   window.addEventListener('keydown',e=>{
-    if(e.isComposing||!menu.hidden)return
-    if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==='f'){
-      e.preventDefault();send({type:'fullSearch'});return
+    if(!e.isComposing && !(e.target instanceof Element && e.target.closest('.lmd-slash')) && (e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==='f'){
+      e.preventDefault();send({type:'fullSearch'})
     }
-    if(e.key!=='/'||!canEdit()||e.ctrlKey||e.metaKey||e.altKey)return
-    const s=getSelection()
-    const el=s?.focusNode instanceof Element?s.focusNode:s?.focusNode?.parentElement
-    const p=el?.closest('p')
-    if(!p||!root.contains(p)||p.textContent?.replace(/\u200b/g,'').trim()||!p.isContentEditable||!s?.isCollapsed||!s.rangeCount)return
-    e.preventDefault();e.stopImmediatePropagation()
-    saved=s.getRangeAt(0).cloneRange()
-    target=p.closest('[contenteditable=true]')
-    const rect=p.getBoundingClientRect()
-    menu.hidden=false
-    menu.style.left=Math.max(6,Math.min(rect.left,innerWidth-224))+'px'
-    menu.style.top=Math.max(6,Math.min(rect.bottom,innerHeight-296))+'px'
-    selected=0;query.value='';draw();query.focus()
   },true)
   window.addEventListener('click',e=>{
     const el=e.target as Element

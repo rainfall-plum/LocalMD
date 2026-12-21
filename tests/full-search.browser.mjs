@@ -1,0 +1,112 @@
+// Production host, real Markdown search API, disposable notes and Chromium profile.
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import net from 'node:net'
+import {tmpdir} from 'node:os'
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {chromium} from 'playwright'
+import {createServer} from '../dist/server/server.js'
+import {loadConfig} from '../dist/server/config.js'
+
+const temp=await mkdtemp(path.join(tmpdir(),'LocalMD-fullsearch-')), notes=path.join(temp,'notes')
+const shots=process.env.LOCALMD_SEARCH_SCREENSHOTS
+const folder='交接资料', name='收尾检查与验收清单.md'
+let service,browser
+try{
+  await mkdir(path.join(notes,folder),{recursive:true})
+  await writeFile(path.join(notes,folder,name),'# 收尾检查\n\n本周交接：按计划完成。\n交接前将原始记录归档。\n')
+  await writeFile(path.join(notes,'项目进度.md'),'# 项目进度\n\n'+Array.from({length:45},(_,i)=>'交接记录 '+(i+1)+'：已核对编号和签名。').join('\n'))
+  // Enough indexed folders to exercise the windowed selector, without reading production directories.
+  await Promise.all(Array.from({length:84},async(_,i)=>{const d=path.join(notes,'分组'+String(i).padStart(2,'0'));await mkdir(d);await writeFile(path.join(d,'样本.md'),'无匹配')}))
+  const cfg=loadConfig('localmd.example.yaml')
+  cfg.roots=[{id:'资料库',path:notes,access:'edit'}]
+  Object.assign(cfg.storage,{stateDir:path.join(temp,'state'),imageDir:path.join(temp,'images')})
+  Object.assign(cfg.lan,{sharesFile:path.join(temp,'shares.yaml')})
+  cfg.plantuml.enabled=false
+  const server=net.createServer()
+  const port=await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>{const address=server.address();server.close(()=>resolve(address.port))})})
+  cfg.server.port=port
+  const cwd=process.cwd();if(process.env.LOCALMD_STAGED_ROOT)process.chdir(path.resolve(process.env.LOCALMD_STAGED_ROOT));
+  try{service=await createServer(cfg)}finally{process.chdir(cwd)};await service.app.listen({host:'127.0.0.1',port})
+  browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'chrome'})
+  if(shots)await mkdir(shots,{recursive:true})
+  const screens=[[1920,1080],[1440,900],[1366,768],[1024,768],[390,844]]
+  const verdicts=[]
+  for(const [width,height] of screens)for(const colorScheme of ['light','dark']){
+    const ctx=await browser.newContext({viewport:{width,height},colorScheme})
+    try{
+      const errors=[]
+      const page=await ctx.newPage();page.setDefaultTimeout(7500);page.on('pageerror',e=>errors.push(e.message))
+      await page.goto(service.ticket());await page.locator('.breadcrumb [aria-current="page"]').waitFor()
+      const open=async()=>{await page.keyboard.press('Control+Shift+f');await page.getByRole('dialog',{name:'全文搜索'}).waitFor()}
+      await open()
+      const dialog=page.getByRole('dialog',{name:'全文搜索'}), input=dialog.getByRole('textbox',{name:'搜索正文'})
+      const scope=dialog.getByRole('combobox',{name:'搜索范围'}), hits=dialog.locator('[data-hit]')
+      assert.equal(await input.evaluate(el=>el===document.activeElement),true)
+      const empty=await dialog.boundingBox()
+      assert.ok(width<600||empty.width>=520&&empty.width<=600,'desktop search width')
+      assert.ok(empty.height<290&&empty.width<=width-12,'compact empty panel')
+      assert.equal(await page.locator('html').getAttribute('data-theme'),colorScheme)
+      if(shots&&width===1440&&colorScheme==='light')await page.screenshot({path:path.join(shots,'search-empty-1440-light.png')})
+      await scope.click()
+      const menu=dialog.getByRole('listbox',{name:'搜索范围'})
+      await menu.waitFor()
+      await scope.press('End')
+      const last=await scope.getAttribute('aria-activedescendant')
+      assert.ok(await page.locator('[role=option]').evaluateAll((nodes,id)=>nodes.some(el=>el.id===id),last))
+      assert.ok(await menu.getByRole('option').count()<30,'large folders windowed')
+      const box=await menu.boundingBox()
+      assert.ok(box.x>=0&&box.y>=0&&box.x+box.width<=width&&box.y+box.height<=height)
+      assert.equal(await menu.evaluate(e=>{const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.left+12,b.top+14))}),true)
+      await scope.press('Escape');await menu.waitFor({state:'hidden'});assert.ok(await dialog.isVisible())
+      await scope.click();await input.click();await menu.waitFor({state:'hidden'})
+      await input.fill('交接');await input.press('Enter')
+      await dialog.getByRole('status').filter({hasText:'47 行匹配'}).waitFor()
+      assert.equal(await dialog.locator('.search-document').count(),2)
+      assert.equal(await dialog.locator('mark').count(),47)
+      assert.ok(await dialog.locator('.full-search-results').evaluate(el=>el.scrollHeight>el.clientHeight&&el.scrollWidth<=el.clientWidth+1))
+      const many=await dialog.boundingBox()
+      assert.ok(many.height>empty.height&&many.height<=height-15)
+      assert.ok(await dialog.getByRole('heading',{name:'全文搜索'}).isVisible())
+      if(shots&&(width===1440||width===390))await page.screenshot({path:path.join(shots,'search-results-'+width+'-'+colorScheme+'.png')})
+      await input.press('ArrowDown');assert.equal(await hits.nth(0).evaluate(e=>e===document.activeElement),true)
+      await hits.nth(0).press('End');assert.equal(await hits.last().evaluate(e=>e===document.activeElement),true)
+      const viewport=await dialog.locator('.full-search-results').boundingBox(),lastHit=await hits.last().boundingBox()
+      assert.ok(lastHit.y+lastHit.height<=viewport.y+viewport.height+1)
+      await hits.last().press('Home');await hits.first().press('ArrowUp');assert.equal(await input.evaluate(el=>el===document.activeElement),true)
+      await input.fill('不存在的编号');await input.press('Enter');await dialog.getByRole('status').filter({hasText:'没有找到'}).waitFor()
+      assert.equal(await hits.count(),0)
+      await scope.click()
+      await scope.press('Home')
+      await scope.press('ArrowDown')
+      await scope.press('Enter');assert.equal(await scope.textContent(),'资料库')
+      for(const label of ['区分大小写','全词匹配','正则表达式']){
+        const b=dialog.getByRole('button',{name:label,exact:true})
+        await b.click();assert.equal(await b.getAttribute('aria-pressed'),'true')
+      }
+      await input.fill('[');await input.press('Enter');await dialog.getByRole('alert').waitFor()
+      await dialog.getByRole('button',{name:'清空搜索内容'}).click()
+      assert.equal(await input.inputValue(),'');assert.ok(await dialog.getByRole('button',{name:'清空记录'}).isVisible())
+      await dialog.getByRole('button',{name:'清空记录'}).click()
+      if(width===1440&&colorScheme==='light'){
+        // Delayed local response verifies cancellation and that a late job cannot restore stale results.
+        let resume,started
+        const hold=new Promise(r=>resume=r),seen=new Promise(r=>started=r)
+        await page.route('**/api/library/search',async route=>{started();await hold;try{await route.continue()}catch{}},{times:1})
+        await input.fill('复核');await input.press('Enter');await seen;await dialog.getByRole('button',{name:'停止'}).click();resume()
+        await dialog.getByRole('status').filter({hasText:'搜索已停止'}).waitFor()
+      }
+      await input.press('Escape');await dialog.waitFor({state:'hidden'})
+      await open();await input.fill('本周交接');await input.press('Enter')
+      await dialog.getByRole('status').filter({hasText:'1 行匹配'}).waitFor()
+      await input.press('ArrowDown');await hits.first().press('Enter');await dialog.waitFor({state:'hidden'})
+      const source=page.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible')
+      await source.waitFor();await page.waitForFunction(()=>document.title.includes('收尾检查'))
+      await source.evaluate(t=>new Promise((resolve,reject)=>{let tries=0;const check=()=>{if(t.value.slice(t.selectionStart,t.selectionEnd)==='本周交接')resolve(true);else if(tries++>90)reject(Error('未选中命中的正文'));else requestAnimationFrame(check)};check()}))
+      assert.deepEqual(errors,[])
+      verdicts.push([width,height,colorScheme,Math.round(empty.width),Math.round(empty.height),Math.round(many.height)])
+    }finally{await ctx.close()}
+  }
+  console.table(verdicts)
+  console.log('PASS search geometry/themes, windowed scope, visible keyboard choice, filters/history/abort/error and actual split-source navigation')
+}finally{await browser?.close();await service?.close();await rm(temp,{recursive:true,force:true,maxRetries:3})}

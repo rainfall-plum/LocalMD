@@ -2,7 +2,7 @@ import {documentHeadings,headingTitle,installDocumentAnchors,revealHeading} from
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
-type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
+type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitFocus?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
 export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void) {
   const html=document.documentElement
   const button=(label:string,fn:()=>void) => {
@@ -245,15 +245,26 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   }
   document.addEventListener('pointerover',e=>{if(e.target instanceof Element && !codeTools.contains(e.target))showCode(e.target)})
   document.addEventListener('pointerout',e=>{if(!e.relatedTarget)hideCode()})
-  let canSearch=false
+  let canSearch=false, canExitFocus=false
   window.addEventListener('keydown',e=>{
     if(canSearch&&!e.isComposing && (e.ctrlKey||e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='k') {e.preventDefault();e.stopImmediatePropagation();emit({type:'search'})}
     else if(e.key==='Escape'&&!e.isComposing&&!outline.hidden&&!viewer.open){
       if(outline.contains(e.target as Node)){e.preventDefault();e.stopPropagation()}
       toggle(false,true,true)
+    } else if(canExitFocus && e.key==='Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode!==229 &&
+      !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !viewer.open && e.target instanceof HTMLElement &&
+      e.target.matches('.vditor-reset[contenteditable],textarea.vditor-sv')){
+      // The editor is a separate browsing context. Its IME, completion, code source
+      // and block property panels own Escape first, before the writing surface exits.
+      const point=getSelection()?.anchorNode
+      const element=point instanceof HTMLElement?point:point?.parentElement
+      if(element?.closest('.vditor-wysiwyg__pre,.vditor-ir__marker--pre'))return
+      if(Array.from(root.querySelectorAll<HTMLElement>('.vditor-hint,.vditor-panel--none')).some(el=>el.offsetHeight>0))return
+      e.preventDefault();e.stopImmediatePropagation();emit({type:'exitFocus'})
     }
   },true)
   function apply(a:Appearance) {
+    canExitFocus=!!a.canExitFocus
     const reader=a.reading?'yes':'no'
     if(html.dataset.reading!==reader)resetHeadings()
     html.dataset.reading=reader

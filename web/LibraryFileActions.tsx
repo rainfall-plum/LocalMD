@@ -1,0 +1,110 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { CopyPlus, FilePenLine, FilePlus2, FolderInput, FolderOpen, FolderPlus, Search, Trash2 } from 'lucide-react'
+import type { FileAction } from '../src/contracts'
+import { api, message, type Entry } from './api'
+import { ChoiceSelect } from './ChoiceSelect'
+import { Panel, PanelActions } from './Panel'
+import { workspace as ws } from './workspace'
+import { tools, type View } from './libraryToolsEvent'
+import './libraryFileActions.css'
+
+const labels = { create:'新建文档', copy:'复制文档', move:'移动文档', rename:'重命名', folder:'新建文件夹', trash:'移到回收站', restore:'还原', reveal:'在资源管理器中打开' }
+const actionIcons = { create:FilePlus2, folder:FolderPlus, copy:CopyPlus, move:FolderInput, rename:FilePenLine, trash:Trash2 }
+const fileApi = '/library/files'
+
+export function FileTools({view,done}:{view:View;done:()=>void}) {
+  const writableRoots = ws.catalog.roots.filter(r=>r.access==='edit')
+  const [root,setRoot] = useState(view.root ?? writableRoots[0]?.id ?? '')
+  const source = view.path ?? ''
+  const action = view.action as FileAction
+  const creating = action==='create' || action==='folder'
+  const trash = action==='trash'
+  const [value,setValue] = useState(creating ? (source ? source+'/' : '') : source)
+  const [templates,setTemplates] = useState<string[]>([])
+  const [template,setTemplate] = useState('')
+  const [error,setError] = useState('')
+  const [templateError,setTemplateError] = useState('')
+  const [templateAttempt,setTemplateAttempt] = useState(0)
+  const [busy,setBusy] = useState(false)
+  const lock = useRef(false)
+  const input = useRef<HTMLInputElement>(null)
+  const formId = useId()
+  const hintId = useId()
+  useEffect(()=>{
+    if(action!=='create')return
+    const controller = new AbortController()
+    setTemplateError('')
+    api<string[]>('/library/templates','GET',undefined,false,controller.signal)
+      .then(values=>{if(!controller.signal.aborted)setTemplates(values)})
+      .catch(e=>{if(!controller.signal.aborted)setTemplateError(message(e))})
+    return ()=>controller.abort()
+  },[action,templateAttempt])
+  useEffect(()=>{
+    const el = input.current
+    if(!el)return
+    el.focus({preventScroll:true})
+    if (!creating && !trash) {
+      const end = !view.folder && /\.(?:md|markdown)$/i.test(source) ? source.lastIndexOf('.') : source.length
+      el.setSelectionRange(source.lastIndexOf('/')+1,end)
+    }
+  },[creating,trash,view.folder,source])
+  const target = value.trim()
+  const completed = !view.folder && !['folder','trash'].includes(action) && !/\.(?:md|markdown)$/i.test(target) ? target+'.md' : target
+  const allowed = !!root && (trash ? !!source : !!target && !target.endsWith('/') && (creating || completed!==source))
+  const id = useId()
+  async function submit(){
+    if(lock.current || !allowed)return
+    lock.current=true;setBusy(true);setError('')
+    try {
+      const res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined})
+      done()
+      await ws.refresh()
+      if(res.file && (action==='create'||action==='copy'))void ws.open(res.file)
+      ws.notify(labels[action]+'成功')
+    } catch(e){setError(message(e))}
+    finally{lock.current=false;setBusy(false)}
+  }
+  const pathHint = action==='rename' && view.folder ? '文件夹只能在同一目录内改名。请先关闭其中已打开的编辑标签。' :
+    action==='move'||action==='rename' ? '请先关闭相关编辑标签。更改路径后，请检查文档中的相对链接。' :
+    '用 / 分隔已有目录；同名文件不会被覆盖。'
+  return <Panel title={labels[action]} variant={trash?'confirm':'form'} subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
+    <div className="dialog-content file-action-content">
+      {trash ? <><p className="file-trash-path">{root}/{source}</p><p>可在「文库与工作区 → 回收站」还原此文档。</p></> :
+        <form id={formId} className="file-action-form" onSubmit={e=>{e.preventDefault();void submit()}}>
+          <div className="file-field">
+            <label htmlFor={id}>目标相对路径</label>
+            <input id={id} ref={input} aria-describedby={hintId} disabled={busy} autoComplete="off" spellCheck={false}
+              placeholder={action==='folder'?'例如：工作记录':'例如：工作记录/周报'} value={value}
+              onKeyDown={e=>{if(e.key==='Enter' && (e.nativeEvent.isComposing||e.nativeEvent.keyCode===229))e.preventDefault()}}
+              onChange={e=>{setValue(e.target.value);setError('')}}/>
+            <small id={hintId}>{pathHint}</small>
+          </div>
+          {creating && <div className="file-choice-row"><span>文档根目录</span>
+            <ChoiceSelect label="文档根目录" options={writableRoots.map(r=>({value:r.id,label:r.id}))} value={root} disabled={busy||!writableRoots.length}
+              onChange={v=>{setRoot(v);setError('')}}/></div>}
+          {action==='create' && <div className="file-choice-row"><span>文档模板</span>
+            <ChoiceSelect label="文档模板" options={[{value:'',label:'空白文档'},...templates.map(t=>({value:t,label:t.replace(/\.md$/i,'')}))]} value={template}
+              disabled={busy} onChange={v=>{setTemplate(v);setError('')}}/></div>}
+          {templateError && <div className="file-template-error" role="alert"><span>模板未能载入：{templateError}</span>
+            <button type="button" onClick={()=>setTemplateAttempt(n=>n+1)} disabled={busy}>重试</button></div>}
+        </form>}
+      {error && <p role="alert" className="panel-error-text file-error">{error}</p>}
+    </div>
+    <PanelActions><button type="button" className="plain" disabled={busy} onClick={done}>取消</button>
+      {trash ? <button type="button" className="plain danger" disabled={busy||!allowed} onClick={()=>void submit()}>{busy?'正在移入…':labels[action]}</button> :
+      <button type="submit" form={formId} className="primary" disabled={busy||!allowed}>{busy?'正在处理…':labels[action]}</button>}
+    </PanelActions>
+  </Panel>
+}
+
+export function FileCommands({root,path,folder,run}:{root:string;path:string;folder?:boolean;run:(f:()=>void)=>void}){
+  const writable=ws.catalog.roots.find(r=>r.id===root)?.access==='edit'
+  const actions:(keyof typeof actionIcons)[] = folder ? (path?['create','folder','rename']:['create','folder']) : ['copy','move','rename','trash']
+  return <>
+    <hr role="separator"/>
+    {folder && <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>tools({action:'search',root,path}))}><Search/>在此目录搜索</button>}
+    {writable && actions.map(action=>{const Icon=actionIcons[action];return <button key={action} role="menuitem" tabIndex={-1}
+      className={action==='trash'?'file-destructive':undefined} onClick={()=>run(()=>tools({root,path,folder:folder&&action==='rename',action}))}><Icon/>{labels[action]}</button>})}
+    <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>void api(fileApi,'POST',{action:'reveal',root,source:path}).catch(e=>ws.notify(message(e),true)))}><FolderOpen/>{labels.reveal}</button>
+  </>
+}

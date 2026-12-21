@@ -1,0 +1,100 @@
+/* Workspace tools use settings-like rows; quantities and deleted items are
+   secondary views, not forms. Only the inside of the dialog scrolls. */
+dialog.md-panel:has(> .library-home) {
+  width: min(608px, calc(100vw - 32px));
+}
+.md-panel .library-home {
+  --lh-row: 38px;
+  padding-block: 14px 16px;
+  line-height: 1.5;
+}
+.library-home .lh-group + .lh-group,
+.library-home .lh-group + .lh-detail,
+.library-home .lh-detail + .lh-group { margin-block-start: 16px; }
+.library-home h3 {
+  margin: 0 0 5px; font-size: 12px; font-weight: 600;
+  line-height: 1.5; color: var(--text-muted);
+}
+.library-home .lh-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px;
+  margin-inline-start: -6px;
+}
+.library-home :is(.lh-actions button,.lh-text) {
+  min-height: 32px; padding: 3px 7px;
+  font-size: 13px; color: var(--text-secondary);
+}
+.library-home .lh-actions svg { width: 16px; height: 16px; }
+.library-home :is(.lh-actions button,.lh-text,.lh-nav,.lh-draft):hover:not(:disabled) {
+  background: var(--bg-hover); color: var(--text-primary);
+}
+.md-panel .library-home button:disabled { background: none; opacity: .65; }
+.library-home .lh-row, .library-home .lh-nav, .library-home .lh-recycle {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-width: 0; min-height: var(--lh-row);
+}
+.library-home .lh-control {
+  min-width: 0; max-width: min(70%, 338px);
+  display: inline-flex; align-items: center; justify-content: flex-end;
+}
+.library-home .lh-control > * { max-inline-size: 100%; }
+.library-home .lh-travel { margin: 0; gap: 4px; }
+.library-home .lh-nav {
+  width: calc(100% + 12px); padding: 3px 6px; margin-inline: -6px;
+  font-size: 13px; text-align: start;
+}
+.library-home .lh-nav > svg { width: 16px; height: 16px; color: var(--text-muted); }
+.library-home .lh-subpages { margin-block-start: 12px; padding-block-start: 6px; border-block-start: 1px solid var(--border-subtle); }
+.library-home .lh-subpages .lh-nav { min-height: 36px; }
+.library-home .lh-align {
+  display: inline-flex; gap: 2px; padding: 2px;
+  border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-sidebar);
+}
+.library-home .lh-align label {
+  position: relative; display: grid; place-items: center; cursor: pointer;
+  inline-size: 34px; block-size: 28px; border: 1px solid transparent;
+  border-radius: var(--control-radius); color: var(--text-secondary);
+}
+.library-home .lh-align label:hover { background: var(--bg-hover); }
+.library-home .lh-align label:has(:checked) {
+  background: var(--bg-primary); color: var(--text-primary); border-color: var(--border-divider);
+}
+.library-home .lh-align label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+.library-home .lh-align input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.library-home .lh-align svg { pointer-events: none; }
+.library-home .lh-facts {
+  margin: 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 1px 28px; font-variant-numeric: tabular-nums;
+}
+.library-home .lh-facts > div {
+  min-height: 33px; display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; padding: 6px 0; min-width: 0;
+}
+.library-home .lh-facts :is(dt,dd) { margin: 0; overflow-wrap: anywhere; }
+.library-home .lh-facts dt { flex: none; color: var(--text-secondary); }
+.library-home .lh-facts dd { text-align: end; }
+.library-home .lh-detail { padding-block: 6px; }
+.library-home summary { cursor: pointer; padding-block: 5px; color: var(--text-secondary); }
+.library-home .lh-detail p, .library-home .lh-feedback, .library-home small {
+  color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere;
+}
+.library-home .lh-draft { display: grid; justify-items: start; width: 100%; min-width: 0; padding: 6px; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.library-home .lh-recycle + .lh-recycle { border-block-start: 1px solid var(--border-subtle); }
+.library-home .lh-recycle { padding-block: 6px; }
+.library-home .lh-recycle > div { min-width: 0; }
+.library-home .lh-recycle strong, .library-home .lh-recycle small { display: block; overflow-wrap: anywhere; }
+.library-home .lh-recycle strong { font-weight: 500; }
+.library-home .lh-recycle button { flex-shrink: 0; }
+.library-home .lh-empty, .library-home .lh-status {
+  display: flex; align-items: center; gap: 10px; min-height: 56px; color: var(--text-secondary);
+}
+.library-home .lh-empty svg { color: var(--text-muted); }
+.library-home .lh-feedback { margin-top: 8px; }
+@media (max-width:560px) {
+  dialog.md-panel:has(> .library-home) { width: calc(100vw - 16px); }
+  .md-panel .library-home { --lh-row: 46px; padding-block: 10px 12px; }
+  .library-home .lh-group + .lh-group { margin-block-start: 12px; }
+  .library-home :is(.lh-actions button,.lh-text,.lh-subpages .lh-nav) { min-height: 44px; }
+  .library-home .lh-facts { grid-template-columns: 1fr; }
+  .library-home .lh-align label { inline-size: 40px; block-size: 40px; }
+  .library-home .lh-actions { gap: 2px; }
+}

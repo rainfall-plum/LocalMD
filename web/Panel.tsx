@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { X } from 'lucide-react'
 import { CopyPath } from './filePaths'
 import { workspace as ws } from './workspace'
@@ -7,10 +7,10 @@ import './dialogs.css'
 const dismiss = () => ws.dialog()
 
 type PanelProps = {
-  title: ReactNode; children: ReactNode; subtitle?: string; copySubtitle?: string; subtitleAction?: string; context?: string; wide?: boolean; variant?: 'settings' | 'confirm'
-  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string
+  title: ReactNode; children: ReactNode; subtitle?: string; copySubtitle?: string; subtitleAction?: string; context?: string; wide?: boolean; variant?: 'settings' | 'confirm' | 'form' | 'search'
+  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string; initialFocus?: RefObject<HTMLElement | null>
 }
-export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey }: PanelProps) {
+export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey, initialFocus }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const pointerOutside = useRef(false)
@@ -19,7 +19,8 @@ export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, 
     const el = ref.current!
     const opener = document.activeElement
     el.showModal()
-    heading.current?.focus({ preventScroll: true })
+    const first = initialFocus?.current ?? heading.current
+    first?.focus({ preventScroll: true })
     return () => {
       el.close()
       const fallback = document.querySelector<HTMLElement>('[data-dialog-return]') ?? document.querySelector<HTMLElement>('main button:not(:disabled)')

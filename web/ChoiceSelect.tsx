@@ -1,0 +1,106 @@
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { Check, ChevronDown } from 'lucide-react'
+import './choiceSelect.css'
+
+type Choice = { value: string; label: string }
+type Props = {
+  label: string; value: string; options: readonly Choice[]; onChange: (value: string) => void
+  disabled?: boolean; id?: string; className?: string
+}
+const rowHeight = 32
+const listHeight = 250
+const edge = 8
+
+/** Native top layer keeps the list in its modal's accessibility tree without clipping it to a scroller. */
+export function ChoiceSelect({label, value, options, onChange, disabled, id, className}: Props) {
+  const name = useId(), trigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false), [active, setActive] = useState(0), [offset, setOffset] = useState(0)
+  const selected = options.findIndex(o => o.value === value)
+  const buffer = useRef({text: '', at: 0})
+  const count = options.length
+  const expand = () => {setActive(Math.max(0, selected)); setOpen(true)}
+  function choose(i: number) {
+    if (!options[i]) return
+    setOpen(false)
+    if (options[i].value !== value) onChange(options[i].value)
+    trigger.current?.focus({preventScroll:true})
+  }
+  useLayoutEffect(() => {
+    if (!open) return
+    const button = trigger.current!, menu = list.current!
+    if (disabled || !count) {setOpen(false); return}
+    menu.showPopover?.()
+    function place() {
+      const r = button.getBoundingClientRect()
+      const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight
+      if (!button.checkVisibility() || r.bottom < 0 || r.top > h) {setOpen(false); return}
+      const above = Math.max(0, r.top - edge - 4), below = Math.max(0, h - edge - r.bottom - 4)
+      const height = Math.min(listHeight, count * rowHeight + 10)
+      const upward = below < height && above > below
+      const maxHeight = Math.min(height, upward ? above : below)
+      const width = Math.min(Math.max(r.width, 192), w - 2 * edge)
+      Object.assign(menu.style, {width: width+'px', maxHeight:maxHeight+'px',
+        left:Math.max(edge,Math.min(r.left,w-edge-width))+'px', top:(upward?r.top-4-maxHeight:r.bottom+4)+'px'})
+    }
+    place()
+    let raf = 0
+    const schedule = (e?: Event) => {if (e?.target===menu || raf) return; raf=requestAnimationFrame(()=>{raf=0;place()})}
+    const outside = (e: Event) => {if(e.target instanceof Node && !button.contains(e.target) && !menu.contains(e.target))setOpen(false)}
+    const ro = new ResizeObserver(()=>schedule());ro.observe(button)
+    window.addEventListener('resize',schedule); document.addEventListener('scroll',schedule,true)
+    document.addEventListener('pointerdown',outside,true); document.addEventListener('focusin',outside,true)
+    return () => {
+      cancelAnimationFrame(raf);ro.disconnect();window.removeEventListener('resize',schedule)
+      document.removeEventListener('scroll',schedule,true); document.removeEventListener('pointerdown',outside,true);document.removeEventListener('focusin',outside,true)
+      if(menu.matches(':popover-open'))menu.hidePopover()
+      buffer.current.text=''
+    }
+  }, [open, count, disabled])
+  useLayoutEffect(()=>{
+    const el=list.current
+    if(!open || !el)return
+    const top=active*rowHeight, bottom=top+rowHeight
+    if(top<el.scrollTop)el.scrollTop=top
+    else if(bottom>el.scrollTop+el.clientHeight-8)el.scrollTop=bottom-el.clientHeight+8
+    setOffset(el.scrollTop)
+  },[open,active,count])
+  function key(e: KeyboardEvent<HTMLButtonElement>){
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) return
+    if(e.key==='Tab'){setOpen(false);return}
+    if(e.key==='Escape'&&open){e.preventDefault();e.stopPropagation();setOpen(false);return}
+    if(e.key==='Enter' || e.key===' ' || e.key==='ArrowDown' || e.key==='ArrowUp' || e.key==='Home' || e.key==='End'){
+      e.preventDefault(); e.stopPropagation()
+      if(!open){expand();return}
+      if(e.key==='Enter'||e.key===' '){choose(active);return}
+      setActive(e.key==='Home'?0:e.key==='End'?count-1: Math.min(count-1, Math.max(0,active+(e.key==='ArrowDown'?1:-1))))
+    } else if(open && e.key.length===1 && !e.ctrlKey && !e.metaKey && !e.altKey){
+      const now=performance.now(), key=e.key.toLocaleLowerCase()
+      const prefix=(now-buffer.current.at<700?buffer.current.text:'')+key
+      buffer.current={text:prefix,at:now}
+      for(let n=1;n<=count;n++){const i=(active+n)%count;if(options[i].label.toLocaleLowerCase().startsWith(prefix)){setActive(i);break}}
+    }
+  }
+  const windowed=count>80
+  const first=windowed?Math.max(0,Math.floor(offset/rowHeight)-3):0
+  const last=windowed?Math.min(count,first+Math.ceil(listHeight/rowHeight)+7):count
+  const text=options[selected]?.label??'未选择'
+  return <span className={'choice-select'+(className?' '+className:'')}>
+    <button id={id} ref={trigger} type="button" className="choice-trigger" role="combobox" aria-label={label}
+      aria-haspopup="listbox" aria-expanded={open} aria-controls={open?name:undefined}
+      aria-activedescendant={open?name+'-'+active:undefined} title={text}
+      disabled={disabled||!count} onClick={()=>open?setOpen(false):expand()} onKeyDown={key}>
+      <span>{text}</span><ChevronDown size={15} aria-hidden="true"/>
+    </button>
+    {open&&<div ref={list} id={name} popover="manual" role="listbox" aria-label={label}
+      className="choice-list" onScroll={windowed?e=>setOffset(e.currentTarget.scrollTop):undefined}>
+      {windowed&&<div aria-hidden="true" style={{height:first*rowHeight}}/>}
+      {options.slice(first,last).map((o,j)=>{const i=first+j;return <div key={o.value} id={name+'-'+i} role="option"
+        aria-selected={i===selected} aria-setsize={count} aria-posinset={i+1} title={o.label}
+        className={'choice-option'+(i===active?' current':'')}
+        onMouseDown={e=>e.preventDefault()} onClick={()=>choose(i)}>
+        <span>{o.label}</span>{i===selected&&<Check size={15} aria-hidden="true"/>}
+      </div>})}
+      {windowed&&<div aria-hidden="true" style={{height:(count-last)*rowHeight}}/>}
+    </div>}
+  </span>
+}
