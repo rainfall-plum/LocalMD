@@ -10,7 +10,7 @@ export function DocumentActions({file,currentLabel,run,onPanel}:{
   const open=ws.tabs.find(d=>d.id===file.docId)
   // An unopened target is read on demand; this snapshot acquires no lease and never becomes active.
   const load=async(fn:(doc:BufferDoc)=>void)=>{
-    try{const d=ws.tabs.find(item=>item.id===file.docId)??new BufferDoc(file,await readSnapshot(docPath(file.docId)));fn(d)}
+    try{const d=ws.tabs.find(item=>item.id===file.docId&&!item.lazy)??new BufferDoc(file,await readSnapshot(docPath(file.docId)));fn(d)}
     catch(e){ws.notify(nameOf(file)+'：'+message(e),true)}
   }
   return <div role="group" aria-label="文档">

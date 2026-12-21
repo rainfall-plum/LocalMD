@@ -23,6 +23,7 @@ export function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
   const revision=useRef(0)
   const needsRetry=useRef(false)
   const refresh=useCallback(async () => {
+    if(!url){setState({busy:false});return}
     needsRetry.current=false
     const run=++revision.current
     setState(old=>({...old,busy:true,error:undefined}))

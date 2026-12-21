@@ -1,22 +1,15 @@
+import { generateContents } from './outlineText'
+import { LibraryState, remember, resume, startup } from './libraryState'
 import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
 import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
-import {
-  api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, startSession, upload,
-  type Catalog, type Draft, type Entry, type Lease, type Mode, type Session, type Snapshot,
-} from './api'
+import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Session } from './api'
+import { BufferDoc } from './BufferDoc'
+export { BufferDoc } from './BufferDoc'
 
-type Saving = { baseRev: string; mtimeNs: string; unchanged?: boolean; pending?: boolean }
-type DiskEvent = { type: string; docId?: string; epoch?: number }
-export type DialogKind = 'history' | 'drafts' | 'conflict' | 'close' | 'takeover' | 'images' | 'settings'
+type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number }
+export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'images' | 'settings'
 export type Notice = { text: string; error: boolean; file?: Entry }
-
-const tabId = crypto.randomUUID()
-
-// Browser fetch rejects on a dropped connection. A server refusal is different:
-// never turn a confirmed lost lease into a retry/acquire/takeover.
-const temporarilyUnavailable = (error: unknown) => error instanceof TypeError ||
-  (error instanceof ApiError && (error.status >= 500 || error.status === 408 || error.status === 429))
 
 class Workspace {
   session!: Session
@@ -28,7 +21,7 @@ class Workspace {
   fatal = ''
   tabs: BufferDoc[] = []
   active?: BufferDoc
-  closeReview?: { docs: BufferDoc[]; busy: boolean; error: string }
+  closeReview?: { docs: BufferDoc[]; busy: boolean; error: string; single: boolean }
   closedFiles: Entry[] = []
   modal?: DialogKind
   notice?: Notice
@@ -78,14 +71,42 @@ class Workspace {
     if (reviewed?.conflict) void reviewed.check()
   }
 
+  library = new LibraryState(this.update,(text,error)=>this.notify(text,error))
+  private seq = -1
+  private instance = ''
+  private pendingEntries = new Map<string, Entry>()
+  private applyDelta(data: DiskEvent) {
+    const id=data.docId
+    if (!id || !data.rootId || !data.path || !data.access || !data.mtimeNs || data.size===undefined) return false
+    const {rootId,path,access,mtimeNs,size}=data
+    const current=this.catalog.docs.find(d=>d.docId===id)
+    // New paths may include new ancestors or permission changes. Reconcile those in one batch.
+    if(!current || current.path!==path || current.access!==access)return false
+    this.pendingEntries.set(id,{docId:id,rootId,path,access,mtimeNs,size})
+    if(this.pendingEntries.size===1)window.setTimeout(()=>{
+      if(!this.pendingEntries.size)return
+      const docs=this.catalog.docs.map(d=>this.pendingEntries.get(d.docId)??d)
+      docs.sort((a,b)=>a.mtimeNs===b.mtimeNs?a.rootId.localeCompare(b.rootId,'en')||a.path.localeCompare(b.path,'en'):BigInt(a.mtimeNs)>BigInt(b.mtimeNs)?-1:1)
+      for(const tab of this.tabs) {
+        const fresh=this.pendingEntries.get(tab.id)
+        if(fresh){tab.file=fresh;void tab.check()}
+      }
+      this.pendingEntries.clear()
+      this.catalog={...this.catalog,docs}
+      this.update()
+    },100)
+    return true
+  }
   async init() {
     try {
       this.session = await startSession()
+      await this.library.load().catch(e=>this.notify(message(e),true))
       watchEvents({
         connected: () => {
           this.online = true
           this.eventStreamInterrupted = this.eventSessionExpired = false
           if (!this.loading) {
+            this.library.sync()
             this.resync()
             window.dispatchEvent(new Event('localmd:lan-status'))
           }
@@ -99,6 +120,10 @@ class Workspace {
         },
         message: event => {
           const data: DiskEvent = JSON.parse(event.data)
+          const continuous=this.instance===data.instanceId && this.seq+1===data.seq
+          if (!continuous && !this.loading)this.scheduleCatalog()
+          this.seq=data.seq
+          if(data.type==='library.settings'){this.library.sync();return}
           if (data.type === 'lan.status') {
             // No document or catalog changed. Only mounted owner settings need to re-read.
             window.dispatchEvent(new Event('localmd:lan-status'))
@@ -108,7 +133,8 @@ class Workspace {
           if (data.type === 'lease.revoked') {
             if (doc?.lease && (data.epoch === undefined || data.epoch > doc.lease.epoch)) doc.revoke()
           } else {
-            if (data.type === 'doc.changed') void doc?.check()
+            if (data.type === 'doc.changed') {void doc?.check();return}
+            if (continuous && data.type==='catalog.upsert' && this.applyDelta(data))return
             this.scheduleCatalog()
           }
         },
@@ -137,10 +163,21 @@ class Workspace {
           event.returnValue = true
         }
       })
-      window.addEventListener('pagehide', () => this.tabs.forEach(doc => doc.release()))
+      let resume: BufferDoc[] = []
+      window.addEventListener('pagehide', event => {
+        this.rememberSession()
+        resume = event.persisted ? this.tabs.filter(d => d.lease) : []
+        for (const doc of this.tabs) { void doc.flush(); doc.release() }
+      })
+      window.addEventListener('pageshow', event => {
+        if (!event.persisted) return
+        for (const doc of resume) if (this.tabs.includes(doc)) void doc.acquire(false)
+        resume = []
+        this.resync()
+      })
     } catch (error) {
       this.fatal = !this.session && error instanceof ApiError && error.status === 401
-        ? '请在本机运行 start.bat 授权此浏览器。可直接使用新开的页面；如要回到本页，请点下方按钮。'
+        ? '请在本机运行启动脚本 start.bat 授权此浏览器。可直接使用新开的页面；如要回到本页，请点下方按钮。'
         : message(error)
     }
     finally { this.loading = false; this.update() }
@@ -173,8 +210,12 @@ class Workspace {
   }
   async refresh() {
     const serial = ++this.refreshSeq
-    const catalog = await api<Catalog>('/catalog')
+    const catalog = await api<Catalog & {instanceId:string;eventSeq:number}>('/catalog')
     if (serial !== this.refreshSeq) return
+    if(this.instance===catalog.instanceId && this.seq>catalog.eventSeq)this.scheduleCatalog()
+    this.seq=catalog.eventSeq
+    this.instance=catalog.instanceId
+    this.pendingEntries.clear()
     const previous = new Set(this.catalog.docs.map(item => item.docId))
     this.catalog = catalog
     const byId = new Map(catalog.docs.map(item => [item.docId, item]))
@@ -189,6 +230,31 @@ class Workspace {
     }
     this.update()
     const linked = this.opened ? null : incomingDocument()
+    const preference=this.opened?'':startup()
+    if(linked===null && preference.startsWith('doc:')){
+      const file=byId.get(preference.slice(4))
+      this.opened=true
+      if(file)await this.open(file)
+      else this.notify('指定的启动文档不可用，请从文库重新选择。',true)
+      return
+    }
+    if(preference==='resume'){
+      const state=resume()
+      for(const saved of state.tabs){
+        const file=byId.get(saved.id)
+        if(!file || this.tabs.some(t=>t.id===saved.id))continue
+        const doc=new BufferDoc(file,{text:'',access:'read',baseRev:'',drafts:[]})
+        doc.lazy=true
+        doc.mode=saved.mode
+        this.tabs.push(doc)
+      }
+      if(linked===null && this.tabs.length){
+        this.opened=true
+        await this.open(this.tabs.find(t=>t.id===state.active)?.file??this.tabs[0].file)
+        return
+      }
+    }
+    if (linked===null && preference==='blank')this.opened=true
     if (linked !== null) {
       this.opened = true
       if (!this.documentLinks || !linked) showDocumentInAddress()
@@ -207,14 +273,75 @@ class Workspace {
       if (fresh.length) this.notify(fresh.length === 1 ? '刚发现 ' + nameOf(fresh[0]) : '刚发现 ' + fresh.length + ' 份文档', false, fresh[0])
     }
   }
+  back:string[]=[]
+  forward:string[]=[]
+  private navigating=false
+  async travel(direction:number) {
+    const [from,to]=direction<0?[this.back,this.forward]:[this.forward,this.back]
+    const target=from.pop(), previous=this.active?.id
+    const file=this.catalog.docs.find(d=>d.docId===target)
+    if(!file)return this.notify('该文档已不可用')
+    this.navigating=true
+    try {
+      if(await this.open(file)){if(previous)to.push(previous)}
+      else from.push(file.docId)
+    }finally{this.navigating=false;this.update()}
+  }
+  makeToc() {
+    const d=this.active
+    if(!d?.editable||d.composing||d.uploading)return
+    try{
+      const next=generateContents(d.text)
+      if(next===d.text)return this.notify('目录已是最新')
+      d.mode='sv'
+      d.edit(next,true)
+      this.notify('目录已更新，请在分屏中核对后保存。')
+    }catch(error){this.notify(message(error),true)}
+  }
+  async jump(file:Entry,line:number,match:string){
+    if(!await this.open(file)||this.active?.id!==file.docId)return
+    const doc=this.active
+    const lines=doc.text.split('\n')
+    if(!lines[line-1]?.includes(match))return this.notify('内容已发生变化，请重新搜索。',true)
+    const offset=lines.slice(0,line-1).reduce((n,s)=>n+s.length+1,0)+lines[line-1].indexOf(match)
+    doc.mode='sv'
+    doc.jump={offset,length:match.length,seq:Date.now()}
+    this.update()
+  }
+  async follow(href:string) {
+    const doc=this.active
+    if(!doc)return
+    const [link,anchor]=href.split('#')
+    const parts=doc.file.path.split('/').slice(0,-1)
+    try {
+      for(const part of decodeURIComponent(link).split('/')){
+        if(part==='..'){if(!parts.length)throw Error();parts.pop()}
+        else if(part!=='.')parts.push(part)
+      }
+    }catch{return this.notify('链接路径无效。',true)}
+    const path=parts.join('/')
+    const file=this.catalog.docs.find(f=>f.rootId===doc.file.rootId&&f.path===path)
+    if(!file)return this.notify('链接对应的文档不在当前文库中。',true)
+    if(await this.open(file)&&anchor&&this.active?.id===file.docId){
+      this.active.jump={anchor:'#'+anchor,seq:Date.now()}
+      this.update()
+    }
+  }
+  rememberSession() { remember(this.tabs,this.active?.id) }
   select(doc?: BufferDoc) {
+    if(doc?.lazy){void this.open(doc.file);return}
     if (this.active !== doc && this.active?.composing) {
       this.notify('请先完成正在输入的文字，再切换文档。')
       return
     }
+    if(!this.navigating && this.active && doc && this.active!==doc){
+      this.back=[...this.back.slice(-99),this.active.id]
+      this.forward=[]
+    }
     if (this.active !== doc) void this.active?.flush()
     this.modal = undefined
     this.active = doc
+    this.rememberSession()
     this.syncDocumentAddress()
     if (doc) {
       const filename = nameOf(doc.file)
@@ -223,7 +350,7 @@ class Workspace {
     } else document.title = 'LocalMD'
     this.update()
   }
-  async open(file: Entry, silent = false, onSelected?: () => void) {
+  private canOpen(file: Entry) {
     if (this.active?.composing && this.active.id !== file.docId) {
       this.notify('请先完成正在输入的文字，再打开其他文档。')
       return false
@@ -232,29 +359,59 @@ class Workspace {
       this.notify('图片正在写入，请稍后切换文档。')
       return false
     }
+    return true
+  }
+  async open(file: Entry, silent = false, onSelected?: () => void) {
+    if (!this.canOpen(file)) return false
     const serial = ++this.openingSeq
     this.opening = undefined
     const existing = this.tabs.find(doc => doc.id === file.docId)
-    if (existing) { this.select(existing); onSelected?.(); void existing.check(); return true }
+    if (existing && !existing.lazy) { this.select(existing); onSelected?.(); void existing.check(); return true }
     this.opening = file.docId
     this.update()
     try {
       const disk = await readSnapshot(docPath(file.docId))
-      if (serial !== this.openingSeq) return false
+      if (serial !== this.openingSeq || !this.canOpen(file)) return false
       const doc = new BufferDoc(file, disk)
-      this.tabs.push(doc)
+      if(existing) {
+        const i=this.tabs.indexOf(existing)
+        if(i<0)return false
+        doc.mode=existing.mode
+        this.tabs[i]=doc
+      }else this.tabs.push(doc)
+      this.sortPinned()
       this.select(doc)
       // Navigation finishes when the file is displayed, not when its independent edit lease settles.
       if (this.active === doc) onSelected?.()
       if (disk.access === 'edit') await doc.acquire()
       return true
     } catch (error) {
-      if (!silent) this.notify(message(error), true)
+      if (!silent && serial===this.openingSeq) this.notify(message(error), true)
       return false
     } finally {
       if (serial === this.openingSeq) this.opening = undefined
       this.update()
     }
+  }
+  isPinned(id:string){return this.library.value.tabs.includes(id)}
+  sortPinned(){this.tabs.sort((a,b)=>Number(this.isPinned(b.id))-Number(this.isPinned(a.id)))}
+  togglePin(id:string) {
+    void this.library.toggle(id,'tabs')
+    this.sortPinned()
+    this.rememberSession()
+    this.update()
+  }
+  moveTab(from: string, to: string, after: boolean) {
+    const doc = this.tabs.find(d => d.id === from)
+    if (!doc || from === to || this.closeReview) return
+    const rest = this.tabs.filter(d => d !== doc)
+    const index = rest.findIndex(d => d.id === to)
+    if (index < 0) return
+    rest.splice(index + Number(after), 0, doc)
+    this.tabs = rest
+    this.sortPinned()
+    this.rememberSession()
+    this.update()
   }
   closingBusy(doc: BufferDoc) { return doc.saving || !!doc.uploading || doc.acquiring || doc.composing }
   rememberClosed(doc: BufferDoc) {
@@ -265,14 +422,28 @@ class Workspace {
     if(file && await this.open(file))this.closedFiles=this.closedFiles.filter(f=>f.docId!==file.docId)
     this.update()
   }
-  requestClose(docs: BufferDoc[]) {
+  close(doc: BufferDoc) {
+    this.requestClose([doc], 'single')
+  }
+  requestClose(docs: BufferDoc[], scope: 'single' | 'all' | 'group' = 'group') {
     if (this.closeReview || !docs.length) return
-    const targets=[...new Set(docs)].filter(d=>this.tabs.includes(d))
-    if (targets.some(d=>this.closingBusy(d))) { this.notify('请等待文档完成当前操作。'); return }
-    if (targets.some(d=>d.dirty||d.conflict)) {
-      this.closeReview={docs:targets,busy:false,error:''};this.update();return
+    const targets = [...new Set(docs)].filter(d => this.tabs.includes(d))
+    if (!targets.length) return
+    if (targets.some(d => this.closingBusy(d))) {
+      this.notify('请等待文档完成当前操作。')
+      return
     }
-    this.finishClose(targets)
+    if (scope === 'all') {
+      // A late snapshot must not reopen the workspace after Close All.
+      this.openingSeq++
+      this.opening = undefined
+    }
+    if (targets.some(d => d.dirty || d.conflict)) {
+      this.closeReview = { docs: targets, busy: false, error: '', single: scope === 'single' }
+      this.update()
+      return
+    }
+    void this.finishClose(targets)
   }
   cancelCloseReview() {
     if(!this.closeReview?.busy){this.closeReview=undefined;this.update()}
@@ -295,375 +466,43 @@ class Workspace {
       if(this.closeReview!==review || review.docs.some(d=>!this.tabs.includes(d)||d.seq!==confirmed.get(d)||this.closingBusy(d)||
         ((d.dirty||d.conflict)&&(mode==='save'||d.draftSeq!==d.seq))))
         throw new Error('文档在处理期间发生变化，本次未关闭标签。')
-      this.closeReview=undefined
-      this.finishClose(review.docs)
+      await this.finishClose(review.docs)
     } catch(e){review.error=message(e)}
     finally{review.busy=false;this.update()}
   }
-  private finishClose(docs:BufferDoc[]) {
-    const closed=new Set(docs)
-    const at=this.active ? this.tabs.indexOf(this.active) : -1
-    const replacement=this.tabs.slice(at+1).find(d=>!closed.has(d)) ?? this.tabs.slice(0,Math.max(0,at)).reverse().find(d=>!closed.has(d))
-    for(const d of docs){d.release();this.rememberClosed(d)}
-    this.tabs=this.tabs.filter(d=>!closed.has(d))
-    if(this.active && closed.has(this.active)){this.active=undefined;this.select(replacement)}
-    else this.update()
-  }
-  close(doc: BufferDoc, confirmed = false) {
-    if (doc.saving || doc.uploading || doc.acquiring || doc.composing) {
-      this.notify('正在处理文档，请稍后关闭。')
-      return
+  private async finishClose(docs: BufferDoc[]) {
+    // Undo can restore the disk text before the queued draft DELETE runs.
+    // Release cancels timers, so complete this branch's cleanup first.
+    const review = this.closeReview
+    const pending = docs.filter(d => !d.dirty && d.seq > 0 && d.draftSeq !== d.seq)
+    if (pending.length) {
+      const versions = docs.map(d => d.seq)
+      const results = await Promise.all(pending.map(d => d.flush()))
+      const changed = docs.some((d, i) => !this.tabs.includes(d) || d.seq !== versions[i] || this.closingBusy(d))
+      if (changed || this.closeReview !== review || results.includes(false) || pending.some(d => d.dirty || d.draftSeq !== d.seq)) {
+        const error = '文档状态已变化或草稿清理失败，本次未关闭标签。'
+        if (review) review.error = error
+        else this.notify(error, true)
+        return
+      }
     }
-    if (doc.dirty && !confirmed) { this.select(doc); this.dialog('close'); return }
-    const index = this.tabs.indexOf(doc)
-    if(index<0)return
-    this.rememberClosed(doc)
-    doc.release()
-    this.tabs = this.tabs.filter(item => item !== doc)
-    if (doc === this.active) this.select(this.tabs[index] || this.tabs[index - 1])
-    else this.update()
+    this.closeReview = undefined
+    const closed = new Set(docs)
+    const at = this.active ? this.tabs.indexOf(this.active) : -1
+    const replacement = this.tabs.slice(at + 1).find(d => !closed.has(d))
+      ?? this.tabs.slice(0, Math.max(0, at)).reverse().find(d => !closed.has(d))
+    for (const d of docs) {
+      d.release()
+      this.rememberClosed(d)
+    }
+    this.tabs = this.tabs.filter(d => !closed.has(d))
+    this.rememberSession()
+    if (this.active && closed.has(this.active)) {
+      this.active = undefined
+      this.select(replacement)
+      this.update()
+    } else this.update()
   }
 }
 
 export const workspace = new Workspace()
-
-export class BufferDoc {
-  id: string
-  file: Entry
-  disk: Snapshot
-  text: string
-  mode: Mode
-  lease?: Lease
-  leaseUncertain = false
-  branch = crypto.randomUUID() as string
-  seq = 0
-  draftSeq = -1
-  draftAt = 0
-  drafts: Draft[]
-  conflict?: Snapshot
-  missing = false
-  acquiring = false
-  saving = false
-  private restoring = false
-  uploading = 0
-  composing = false
-  paused = false
-  private actionError = ''
-  private readError = ''
-  get error() { return this.actionError || this.readError }
-  set error(value: string) { this.actionError = value }
-  draftError = ''
-  savedAt = 0
-  private renewing = false
-  private needsCheck = false
-  private checking = false
-  private queuedSave = false
-  private draftTimer?: number
-  private maxDraftTimer?: number
-  private saveTimer?: number
-  private draftQueue = Promise.resolve(true)
-  private draftNeedsRetry = false
-
-  constructor(file: Entry, disk: Snapshot) {
-    this.file = file
-    this.id = file.docId
-    this.disk = disk
-    this.text = disk.text
-    this.mode = workspace.session.ui.mode
-    this.drafts = disk.drafts || []
-  }
-  get url() { return docPath(this.id) }
-  get dirty() { return this.disk.text !== this.text }
-  get writable() { return this.disk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
-  get editable() { return this.writable && !this.conflict && !this.restoring }
-  get label() { return fullPath(this.file) }
-
-  async acquire(takeover = false) {
-    if (this.acquiring || this.disk.access !== 'edit') return
-    this.acquiring = true
-    workspace.update()
-    try {
-      this.lease = await api<Lease>(this.url + '/lease', 'POST', { action: takeover ? 'takeover' : 'acquire', tabId })
-      this.error = ''
-      await this.check()
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 423)) this.error = message(error)
-    } finally {
-      this.acquiring = false
-      workspace.update()
-    }
-  }
-  async renew() {
-    if (!this.lease || this.renewing) return
-    this.renewing = true
-    const ticket = this.lease
-    try {
-      const renewed = await api<Lease>(this.url + '/lease', 'POST', { action: 'renew', token: ticket.token, tabId })
-      if (this.lease !== ticket) return
-      this.lease = renewed
-      if (this.leaseUncertain) { this.leaseUncertain = false; workspace.update() }
-      // Only checkpoint this branch. Never replay a file save or history restore.
-      if (this.draftNeedsRetry && !this.composing && this.seq !== this.draftSeq) {
-        this.draftNeedsRetry = false
-        void this.flush()
-      }
-    } catch (error) {
-      if (this.lease !== ticket) return
-      if (!temporarilyUnavailable(error)) { this.revoke(message(error)); return }
-      // Freeze writes until the server validates precisely the same lease again.
-      clearTimeout(this.saveTimer)
-      this.leaseUncertain = true
-      workspace.update()
-    } finally { this.renewing = false }
-  }
-  revoke(reason = '其他标签页已接管，当前文档已转为只读。') {
-    this.lease = undefined
-    this.leaseUncertain = false
-    this.paused = true
-    clearTimeout(this.saveTimer)
-    void this.flush()
-    workspace.notify(reason, true)
-  }
-  release() {
-    this.cancelTimers()
-    this.leaseUncertain = false
-    if (this.lease) {
-      void api(this.url + '/lease', 'POST', { action: 'release', tabId, token: this.lease.token }, true).catch(() => {})
-      this.lease = undefined
-    }
-  }
-
-  setComposing(active: boolean) {
-    this.composing = active
-    this.schedule()
-    // The editor publishes completed text before the composition-end reply.
-    if (!active && this.needsCheck) void this.check()
-    workspace.update()
-  }
-
-  async check() {
-    if (this.saving || this.checking || this.composing) { this.needsCheck = true; return }
-    this.needsCheck = false
-    this.checking = true
-    const baseline = this.disk
-    try {
-      const incoming = await readSnapshot(this.url, this.conflict ?? baseline)
-      this.readError = ''
-      if (this.saving || this.composing || this.disk !== baseline) { this.needsCheck = true; return }
-      this.missing = false
-      this.drafts = (incoming.drafts || []).filter(d => d.branch !== this.branch)
-      if (incoming.access !== 'edit' && this.lease) this.release()
-      if (this.conflict && workspace.active === this && workspace.modal === 'conflict') {
-        // The dialog owns a live, user-editable merge buffer. Disk reversion to
-        // the base, or convergence with the local editor, is still a new
-        // revision to review; unmounting the dialog would discard that buffer.
-        this.conflict = incoming
-      } else if (incoming.baseRev === baseline.baseRev || incoming.text === baseline.text) {
-        this.disk = incoming
-        this.conflict = undefined
-      } else if (!this.dirty || incoming.text === this.text) {
-        this.disk = incoming
-        this.text = incoming.text
-        this.conflict = undefined
-        this.cancelTimers()
-        if (workspace.active === this) workspace.notify('已刷新外部修改 · ' + nameOf(this.file))
-      } else {
-        this.conflict = incoming
-        this.paused = true
-        clearTimeout(this.saveTimer)
-        void this.flush()
-      }
-    } catch (error) {
-      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) { this.missing = true; this.readError = '' }
-      else this.readError = message(error)
-    } finally {
-      this.checking = false
-      workspace.update()
-      if (this.needsCheck && !this.saving && !this.composing) void this.check()
-    }
-  }
-
-  edit(value: string, pause = false) {
-    if (!this.editable || value === this.text) return
-    this.text = value
-    this.seq++
-    this.paused = pause
-    this.error = ''
-    this.schedule()
-    workspace.update()
-  }
-  private cancelTimers() {
-    clearTimeout(this.saveTimer)
-    clearTimeout(this.draftTimer)
-    clearTimeout(this.maxDraftTimer)
-    this.maxDraftTimer = undefined
-  }
-  schedule() {
-    clearTimeout(this.saveTimer)
-    clearTimeout(this.draftTimer)
-    if (this.composing) return
-    const cfg = workspace.session.save
-    this.draftTimer = window.setTimeout(() => void this.flush(), cfg.draftDelayMs)
-    this.maxDraftTimer ??= window.setTimeout(() => void this.flush(), cfg.draftMaxWaitMs)
-    if (this.dirty && !this.paused && cfg.mode === 'auto' && this.editable && !this.uploading) {
-      this.saveTimer = window.setTimeout(() => void this.save(), cfg.idleMs)
-    }
-  }
-  flush() {
-    clearTimeout(this.draftTimer)
-    clearTimeout(this.maxDraftTimer)
-    this.maxDraftTimer = undefined
-    if (this.composing || this.draftSeq === this.seq || !this.seq) return this.draftQueue
-    const { text, branch, disk, seq } = this
-    const url = this.url + '/drafts/' + encodeURIComponent(branch)
-    this.draftQueue = this.draftQueue.then(async () => {
-      try {
-        if (disk.text !== text) {
-          await api(url, 'PUT', { text, editSeq: seq, baseRev: disk.baseRev, baseText: disk.text })
-        } else await api(url, 'DELETE')
-        if (branch === this.branch) {
-          this.draftError = ''
-          this.draftNeedsRetry = false
-          this.draftAt = Date.now()
-          this.draftSeq = seq
-        }
-        return true
-      } catch (error) {
-        if (this.branch === branch) {
-          this.draftNeedsRetry = temporarilyUnavailable(error)
-          this.draftError = '草稿未保存 · ' + message(error)
-        }
-        return false
-      } finally { workspace.update() }
-    })
-    return this.draftQueue
-  }
-  async discard(draft: Draft) {
-    await api(this.url + '/drafts/' + encodeURIComponent(draft.branch), 'DELETE')
-    this.drafts = this.drafts.filter(item => item.branch !== draft.branch)
-    workspace.update()
-  }
-  restore(draft: Draft) {
-    if (!this.editable || this.dirty || this.saving) return
-    this.branch = draft.branch
-    this.seq = this.draftSeq = draft.editSeq
-    this.draftAt = draft.updatedAt
-    this.text = draft.text
-    this.drafts = this.drafts.filter(item => item.branch !== draft.branch)
-    this.paused = true
-    if (draft.baseRev !== this.disk.baseRev && draft.baseText !== this.disk.text && this.dirty) {
-      this.conflict = this.disk
-      this.disk = { ...this.disk, text: draft.baseText, baseRev: draft.baseRev }
-    }
-    workspace.dialog(this.conflict ? 'conflict' : undefined)
-  }
-  async resolve(disk: Snapshot, text?: string) {
-    if (this.conflict?.baseRev !== disk.baseRev || !this.writable) {
-      workspace.notify('磁盘版本或编辑权限已变化，请重新核对。', true)
-      return
-    }
-    if (!(await this.flush())) return
-    if (this.conflict?.baseRev !== disk.baseRev || !this.writable) return
-    this.disk = disk
-    this.conflict = undefined
-    this.paused = true
-    if (text === undefined || text === disk.text) {
-      this.branch = crypto.randomUUID()
-      this.seq = 0
-      this.draftSeq = -1
-      this.text = disk.text
-      workspace.dialog()
-      await this.check()
-    } else {
-      this.text = text
-      this.seq++
-      workspace.dialog()
-      await this.save()
-    }
-  }
-  async save(restore?: { version: string; text: string }) {
-    if (this.saving) { if (!restore) this.queuedSave = true; return false }
-    if (this.conflict) { if (workspace.active === this) workspace.dialog('conflict'); return false }
-    if (!this.lease || !this.editable || this.composing || this.uploading) return false
-    if (restore && this.dirty) return false
-    if (!restore && !this.dirty) { workspace.notify('原文件已是最新版本'); return true }
-    this.saving = true
-    this.restoring = !!restore
-    this.error = ''
-    this.cancelTimers()
-    const { text, disk, seq, lease, branch } = this
-    const requestId = crypto.randomUUID()
-    workspace.update()
-    let ok = false
-    try {
-      await this.flush()
-      if (this.lease?.token !== lease.token || this.leaseUncertain) return false
-      let saved: Saving
-      try {
-        saved = await api<Saving>(this.url + (restore ? '/restore' : '/content'), restore ? 'POST' : 'PUT', {
-          ...lease, ...(restore ? { version: restore.version } : { text }),
-          editSeq: seq, branch, baseRev: disk.baseRev, requestId,
-        })
-      } catch (error) {
-        // A dropped response can follow a successful write. Never replay it under a new key.
-        if (error instanceof ApiError && error.code !== 'PENDING') throw error
-        this.needsCheck = true
-        saved = await api<Saving>('/operations/' + requestId).catch(() => { throw error })
-      }
-      if (saved.pending) {
-        this.needsCheck = true
-        saved = await api<Saving>('/operations/' + requestId)
-      }
-      if (!saved.baseRev || saved.pending) throw new Error('写入结果待确认，请重新核对磁盘文件。')
-      const savedText = restore?.text ?? text
-      if (restore) this.text = savedText
-      this.disk = { ...disk, text: savedText, baseRev: saved.baseRev }
-      this.savedAt = Date.now()
-      this.paused = false
-      this.draftError = ''
-      if (this.seq === seq) this.draftSeq = seq
-      else {
-        // A newer draft may have already reached the server on the old baseline.
-        this.seq++
-        this.draftSeq = -1
-        this.schedule()
-      }
-      this.needsCheck = true
-      workspace.scheduleCatalog()
-      ok = true
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        this.needsCheck = true
-        workspace.notify(message(error), true)
-      }
-      else {
-        if (error instanceof ApiError && error.status === 423) void this.renew()
-        this.error = message(error)
-      }
-      this.paused = true
-    } finally {
-      this.saving = false
-      this.restoring = false
-      workspace.update()
-      if (this.needsCheck) { this.needsCheck = false; await this.check() }
-      if (this.queuedSave) {
-        this.queuedSave = false
-        if (ok && this.dirty) void this.save()
-      }
-    }
-    return ok
-  }
-
-  async putImage(file: File) {
-    if (!this.lease || !this.editable) throw new Error('当前文档只读')
-    this.uploading++
-    clearTimeout(this.saveTimer)
-    workspace.update()
-    try { return await upload(this.id, this.lease.token, file) }
-    finally {
-      this.uploading--
-      this.schedule()
-      workspace.update()
-    }
-  }
-}

@@ -1,3 +1,4 @@
+import { registerLibrary } from './library.js'
 import Fastify from 'fastify'
 import cookie from '@fastify/cookie'
 import serve from '@fastify/static'
@@ -17,7 +18,7 @@ const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:ke
 const readBody=z.object({text:z.string(),baseText:z.string(),baseRev:key,editSeq:z.number().int().nonnegative()})
 const common="default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
 const mainPolicy=common+"script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; worker-src 'self'"
-export async function createServer(cfg:Config,log?:DiagnosticLog){
+export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string){
   const addr='127.0.0.1:'+cfg.server.port, origin='http://'+addr, cookieName='localmd_'+cfg.server.port
   const app=Fastify({bodyLimit:Math.max(6*cfg.ui.maxFileMiB*2+1,cfg.storage.maxImageMiB)*1048576,logger:false})
   const web=path.resolve('dist/web')
@@ -140,11 +141,11 @@ export async function createServer(cfg:Config,log?:DiagnosticLog){
     const {id,branch}=req.params
     const data=readBody.parse(req.body)
     if(Math.max(Buffer.byteLength(data.text),Buffer.byteLength(data.baseText))>cfg.ui.maxFileMiB*1048576)fail(413,'TOO_LARGE','草稿超过大小限制')
-    await files.putDraft(id,key.parse(branch),data)
-    return {saved:true}
+    return files.putDraft(id,key.parse(branch),data)
   })
   app.delete<Doc>(doc+'/drafts/:branch',async req=>{
-    await files.deleteDraft(req.params.id,req.params.branch);return {deleted:true}
+    const data=z.object({editSeq:z.number().int().nonnegative(),exact:z.boolean().optional()}).optional().parse(req.body)
+    return files.deleteDraft(req.params.id,key.parse(req.params.branch),data?.editSeq,data?.exact)
   })
   app.post<Doc>(doc+'/images',async req=>{
     const id=req.params.id
@@ -172,6 +173,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog){
   app.put<Doc>('/api/lan/folders/:id',async req=>lan.folder(req.params.id,z.strictObject({shared:z.boolean()}).parse(req.body).shared))
   app.get<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id))
   app.put<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id,z.strictObject({shared:z.boolean()}).parse(req.body).shared))
+  registerLibrary(app,cfg,files,locks,logDir)
   await files.start()
   return {
     app,origin,

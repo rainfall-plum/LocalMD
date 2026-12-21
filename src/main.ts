@@ -156,7 +156,7 @@ async function main(){
     for(const dir of [cfg.storage.stateDir,cfg.storage.imageDir]){
       if(!existsSync(dir))try{privateDir(dir)}catch{console.warn('无法初始化私有目录，请检查配置和权限。')}
     }
-    server=await createServer(cfg,log)
+    server=await createServer(cfg,log,path.join(controlDir,'logs'))
     await server.app.listen({port:cfg.server.port,host:'127.0.0.1'})
     phase='ready'
     if(shutdownRequested){requestShutdown();return}

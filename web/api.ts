@@ -2,7 +2,7 @@ export type Mode = 'wysiwyg' | 'ir' | 'sv'
 export type Access = 'read' | 'edit'
 export type Root = { id: string; path: string; access: Access; online: boolean }
 export type Entry = { docId: string; rootId: string; path: string; mtimeNs: string; size: number; access: Access }
-export type Catalog = { roots: Root[]; docs: Entry[] }
+export type Catalog = { roots: Root[]; docs: Entry[]; folders?: {rootId:string;path:string}[] }
 export type Draft = { branch: string; text: string; baseText: string; baseRev: string; editSeq: number; updatedAt: number }
 export type Snapshot = { text: string; baseRev: string; access: Access; drafts: Draft[]; format?: { bom: boolean; eol: string; finalNewline: boolean }; warning?: string }
 export type Lease = { token: string; epoch: number }
@@ -20,7 +20,7 @@ export class ApiError extends Error {
 }
 
 let csrf = ''
-async function request(url: string, method: string, body?: unknown, token?: string, keepalive = false, etag?: string) {
+async function request(url: string, method: string, body?: unknown, token?: string, keepalive = false, etag?: string, signal?: AbortSignal) {
   const headers = new Headers()
   if (etag) headers.set('If-None-Match', etag)
   if (csrf && method !== 'GET') headers.set('x-csrf-token', csrf)
@@ -28,7 +28,7 @@ async function request(url: string, method: string, body?: unknown, token?: stri
   const binary = body instanceof Blob
   if (body !== undefined) headers.set('content-type', binary ? 'application/octet-stream' : 'application/json')
   const response = await fetch('/api' + url, {
-    method, headers, cache: 'no-store', keepalive,
+    method, headers, signal, cache: 'no-store', keepalive,
     body: binary ? body : JSON.stringify(body),
   })
   if (!response.ok && !(etag && response.status === 304)) {
@@ -38,8 +38,8 @@ async function request(url: string, method: string, body?: unknown, token?: stri
   return response
 }
 
-export async function api<T>(url: string, method = 'GET', body?: unknown, keepalive = false): Promise<T> {
-  const result = await request(url, method, body, undefined, keepalive)
+export async function api<T>(url: string, method = 'GET', body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
+  const result = await request(url, method, body, undefined, keepalive, undefined, signal)
   return result.json()
 }
 

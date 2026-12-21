@@ -1,3 +1,5 @@
+import { FileCommands } from './LibraryTools'
+import { Star, Pin, ListOrdered } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Clipboard, FileText, Folder, FolderOpen, LocateFixed, Network, Undo2, X } from 'lucide-react'
 import { fullPath, nameOf, dateTime, timestamp, type Entry } from './api'
@@ -27,54 +29,64 @@ function getFolder(key:string):Folder|undefined {
     const pieces=p.slice(prefix.length).split('/').slice(0,-1)
     for(let i=1;i<=pieces.length;i++)dirs.add(pieces.slice(0,i).join('/'))
   }
-  if(path&&!sample)return
-  return {key,rootId:root.id,path,label:path.split('/').at(-1)||root.id,id:path?'d:'+sample!.docId+':'+path.split('/').length:'r:'+root.id,
+  if(path&&!sample&&!ws.catalog.folders?.some(d=>d.rootId===root.id&&d.path===path))return
+  return {key,rootId:root.id,path,label:path.split('/').at(-1)||root.id,id:path?sample?'d:'+sample.docId+':'+path.split('/').length:'':'r:'+root.id,
     count,children:dirs.size,modified,online:root.online,access:root.access==='edit'?'可编辑':'只读'}
 }
 type FolderState={shared:boolean;explicit:boolean;inherited:boolean}
 function FolderActions({folder,run,info}:{folder:Folder;run:(f:()=>void)=>void;info:()=>void}){
-  const share=useOwnerSetting<FolderState>('/lan/folders/'+encodeURIComponent(folder.id),'shared')
+  const share=useOwnerSetting<FolderState>(folder.id?'/lan/folders/'+encodeURIComponent(folder.id):'','shared')
   const [confirm,setConfirm]=useState(false)
-  const disabled=!share.data||share.busy||!!share.data.inherited||!folder.online
+  const [sorting,setSorting]=useState(false)
+  if(sorting)return <>
+    <button role="menuitem" onClick={()=>setSorting(false)}>返回目录菜单</button>
+    {Object.entries({pin:'固定当前目录排序',restore:'恢复当前目录排序',asc:'名称升序',desc:'名称降序',time:'最近修改优先'}).map(([by,label])=>
+      <button role="menuitem" key={by} onClick={()=>run(()=>window.dispatchEvent(new CustomEvent('localmd:sort',{detail:{key:folder.key,by}})))}>{label}</button>)}
+  </>
+  const disabled=!folder.id||!share.data||share.busy||!!share.data.inherited||!folder.online
   return <>
     <div className="menu-caption" title={folder.key}>{folder.label}</div>
     <button role="menuitem" onClick={()=>run(info)}><Folder/>目录信息</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(folder.label))}><Clipboard/>复制目录名称</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(folder.rootId,folder.path)))}><Clipboard/>复制目录路径</button>
     {[true,false].map(open=><button role="menuitem" key={String(open)} onClick={()=>run(()=>window.dispatchEvent(new CustomEvent('localmd:folder-disclosure',{detail:{key:folder.key,open}})))}>{open?<ChevronsUpDown/>:<ChevronsDownUp/>}{open?'展开全部子目录':'折叠全部子目录'}</button>)}
+    <button role="menuitem" onClick={()=>setSorting(true)}><ListOrdered/>目录排序…</button>
+    <FileCommands root={folder.rootId} path={folder.path} folder run={run}/>
     <hr role="separator"/>
     <button role="menuitemcheckbox" aria-checked={share.data?.shared??'mixed'} disabled={disabled} onClick={()=>setConfirm(c=>!c)}>
       <Network/>{share.data?.inherited?'由上级目录共享':share.data?.shared?'取消目录共享':'允许局域网查看目录内容'}</button>
     {confirm&&!disabled&&<><p className="lan-menu-note">{share.data?.shared?'移除本目录规则；单独共享的文档及子目录保持原状。':'包含“'+folder.label+'”下已有及以后新增的可见 Markdown；当前共 '+folder.count+' 份。不会开启局域网服务。'}</p>
       <button role="menuitem" onClick={()=>{setConfirm(false);void share.change(!share.data!.shared)}}><Network/>{share.data?.shared?'确认取消本目录共享':'确认共享此目录'}</button>
       <button role="menuitem" onClick={()=>setConfirm(false)}><X/>取消操作</button></>}
-    {share.error&&<><p role="status" className="lan-menu-note">{share.error}</p><button role="menuitem" onClick={()=>void share.refresh()}>重新读取</button></>}
+    {folder.id&&share.error&&<><p role="status" className="lan-menu-note">{share.error}</p><button role="menuitem" onClick={()=>void share.refresh()}>重新读取</button></>}
   </>
 }
 function FolderInfo({folder,onClose}:{folder:Folder;onClose:()=>void}){
-  const share=useOwnerSetting<FolderState>('/lan/folders/'+encodeURIComponent(folder.id),'shared')
+  const share=useOwnerSetting<FolderState>(folder.id?'/lan/folders/'+encodeURIComponent(folder.id):'','shared')
   return <Panel title="目录信息" subtitle={folder.label} lightDismiss onDismiss={onClose}>
     <div className="dialog-content"><dl className="panel-details">
       <dt>目录路径</dt><dd><CopyPath path={nativePath(folder.rootId,folder.path)} action="复制目录路径" /></dd>
       <dt>可见内容</dt><dd>{folder.count} 份 Markdown · {folder.children} 个含文档的子目录</dd>
       <dt>最近文档修改</dt><dd>{folder.modified==='0'?'暂无':dateTime(timestamp(folder.modified))}</dd>
       <dt>本机权限</dt><dd>{folder.online?folder.access:'离线'}</dd>
-      <dt>局域网共享</dt><dd>{share.data?(share.data.inherited?'由上级目录共享':share.data.shared?'整个目录已共享':'未设置目录共享'):share.error?'无法读取':'正在读取'}</dd>
+      <dt>局域网共享</dt><dd>{!folder.id?'暂无可共享的文档':share.data?(share.data.inherited?'由上级目录共享':share.data.shared?'整个目录已共享':'未设置目录共享'):share.error?'无法读取':'正在读取'}</dd>
     </dl></div></Panel>
 }
 function TabActions({doc,run,current}:{doc:BufferDoc;run:(f:()=>void)=>void;current:boolean}){
   const tabs=ws.tabs,index=tabs.indexOf(doc)
+  const unpinned=(t:BufferDoc)=>!ws.isPinned(t.id)
   const options = [
     ...(current?[[X,'关闭当前标签',[doc]] as const]:[]),
-    [X,'关闭其他标签',tabs.filter(d=>d!==doc)],
-    [FileText,'关闭已保存标签',tabs.filter(d=>!d.dirty&&!d.conflict&&!ws.closingBusy(d))],
-    [ChevronLeft,'关闭左侧标签',tabs.slice(0,index)],
-    [ChevronRight,'关闭右侧标签',tabs.slice(index+1)],
-    [X,'关闭全部标签',tabs],
+    [X,'关闭其他标签',tabs.filter(d=>d!==doc&&unpinned(d))],
+    [FileText,'关闭已保存标签',tabs.filter(d=>unpinned(d)&&!d.dirty&&!d.conflict&&!ws.closingBusy(d))],
+    [ChevronLeft,'关闭左侧标签',tabs.slice(0,index).filter(unpinned)],
+    [ChevronRight,'关闭右侧标签',tabs.slice(index+1).filter(unpinned)],
+    [X,'关闭全部标签',tabs.filter(unpinned)],
   ] as const
   return <div role="group" aria-label="标签管理">
     <div className="menu-caption">标签管理</div>
-    {options.map(([Icon,label,targets])=><button key={label} role="menuitem" disabled={!targets.length||targets.some(d=>ws.closingBusy(d))} onClick={()=>run(()=>ws.requestClose([...targets]))}><Icon/>{label}</button>)}
+    <button role="menuitem" onClick={()=>run(()=>ws.togglePin(doc.id))}><Pin/>{ws.isPinned(doc.id)?'取消固定标签':'固定标签'}</button>
+    {options.map(([Icon,label,targets])=><button key={label} role="menuitem" disabled={!targets.length||targets.some(d=>ws.closingBusy(d))} onClick={()=>run(()=>ws.requestClose([...targets], Icon===X && label==='关闭全部标签' ? 'all' : 'group'))}><Icon/>{label}</button>)}
     <button role="menuitem" disabled={!ws.closedFiles.some(f=>ws.catalog.docs.some(d=>d.docId===f.docId)&&!ws.tabs.some(d=>d.id===f.docId))} onClick={()=>run(()=>void ws.reopenLast())}><Undo2/>重新打开已关闭标签</button>
   </div>
 }
@@ -196,10 +208,12 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
       }}>
       {target.type==='file'&&file&&<>
         {!doc&&<button role="menuitem" onClick={()=>run(()=>void ws.open(file))}><FolderOpen/>打开文档</button>}
+        <button role="menuitem" onClick={()=>run(()=>void ws.library.toggle(file.docId,'favorites'))}><Star/>{ws.library.value.favorites.includes(file.docId)?'取消收藏':'添加收藏'}</button>
         <DocumentActions file={file} currentLabel={false} run={run} onPanel={((stamp)=> (type,d)=>{if(version.current===stamp)setPanel({type,doc:d})})(version.current)}/>
         <button role="menuitem" onClick={()=>run(()=>locate(file))}><LocateFixed/>在目录中定位</button>
       </>}
       {doc&&(target.type==='tabs'||(target.type==='file'&&target.tab))&&<TabActions doc={doc} current={target.type==='tabs'} run={run}/>}
+      {target.type==='file'&&file&&<FileCommands root={file.rootId} path={file.path} run={run}/>}
       {folder&&<FolderActions key={folder.key} folder={folder} run={run} info={()=>setPanel({type:'folder',folder})}/>}
     </div>}
     {panel?.type==='info'&&<DocumentInfo doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}

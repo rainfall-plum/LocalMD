@@ -30,6 +30,12 @@ try{
   browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true})
   const context=await browser.newContext({viewport:{width:1380,height:890}})
   const page=await context.newPage()
+  const changes=[]
+  const cdp=await context.newCDPSession(page)
+  await cdp.send('Network.enable')
+  cdp.on('Network.eventSourceMessageReceived',({data})=>{
+    try { const event=JSON.parse(data);if(event.type==='catalog.upsert')changes.push(event) }catch{}
+  })
   const failed=[],outside=[]
   // Isolated verification: no requests can reach an external host even if
   // rendering would accidentally create one. Also assert none were attempted.
@@ -103,9 +109,11 @@ try{
     await area.dispatchEvent('compositionstart',{data:'中文'})
     await page.locator('button[aria-label="分屏预览"]:disabled').waitFor()
     await area.fill('# 中文尚未确认\n')
-    const catalog=page.waitForResponse(r=>r.url().endsWith('/api/catalog')&&r.ok())
+    changes.length=0
     await writeFile(file,'# 输入期间的外部版本\n')
-    await catalog
+    const observed=()=>changes.some(event=>event.path===path.basename(file)&&event.size===Buffer.byteLength('# 输入期间的外部版本\n'))
+    for(let i=0;i<100&&!observed();i++)await page.waitForTimeout(100)
+    assert.ok(observed(),'received external catalog delta while composing')
     assert.match(await area.inputValue(),/中文尚未确认/)
     await area.dispatchEvent('compositionend',{data:'中文'})
     await page.getByRole('button',{name:'查看差异',exact:true}).click()

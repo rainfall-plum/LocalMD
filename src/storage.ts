@@ -37,8 +37,10 @@ export class Storage {
   private journal!: Journal;
   private maxBytes: number;
   private periodic?: NodeJS.Timeout;
+  private pruneTimer?: NodeJS.Timeout;
   private recoveryTimer?: NodeJS.Timeout;
   private activeCommit?: string;
+  private preparing = new Set<string>();
   private openDocs = new Map<string, Observed>();
   private publishedStamps = new Map<string, PublicStat>();
   private draftable = new Set<string>();
@@ -65,6 +67,7 @@ export class Storage {
       this.journal = new Journal(this.config, false);
       this.storageWarning('storage.read-only', '状态库不可写，LocalMD 将以只读模式运行');
     }
+    this.index.aliases=this.journal.aliases();
     await this.index.start();
     for (const p of this.journal.pending()) await this.recover(p);
     this.recoveryTimer = setInterval(() => {
@@ -83,10 +86,39 @@ export class Storage {
     clearInterval(this.periodic);
     clearInterval(this.recoveryTimer);
     await this.queue;
+    if (this.pruneTimer) { clearTimeout(this.pruneTimer); await this.prune(); }
     await this.index.close();
     this.journal?.close();
   }
 
+  libraryTask<T>(action:(index:Catalog,journal:Journal)=>Promise<T>) {
+    if(this.closing || !this.journal.writable) fail(503,'UNAVAILABLE','工作区不可写');
+    const task=this.queue.then(()=>action(this.index,this.journal));
+    this.queue=task.then(noop,noop);
+    return task;
+  }
+  recycled(){return this.journal.recycled()}
+  preferences() { return this.journal.preferences(); }
+  savePreferences(revision:number,value:object) {
+    const saved=this.journal.updatePreferences(revision,value);
+    this.emit('library.settings',{revision: saved.revision});
+    return saved;
+  }
+  draftSummary(){return this.journal.draftSummary()}
+  usage() { return this.journal.usage(); }
+  async verifySearchSource(id:string,stamp:string) {
+    return await this.livePublishedStamp(this.index.get(id))===stamp;
+  }
+  async searchRecord(id:string) {
+    const item=this.index.get(id);
+    if(item.meta.size>this.maxBytes)return;
+    const disk=await this.current(item);
+    if(!disk.large) {
+      const info=decode(disk.bytes,false);
+      if(info.warning?.includes('二进制') || info.warning?.includes('解码'))return;
+      return {text:info.text,stamp:this.publishedStamp(item,disk.stat)};
+    }
+  }
   catalog() {
     const data = this.index.list();
     for (const doc of data.docs) {
@@ -238,7 +270,7 @@ export class Storage {
 
   async snapshot(id: string, instance: string, validator?: string) {
     const tag = (row: Observed, policy: string) => '"' + hash(JSON.stringify(
-      [instance, id, row.revision, row.stamp, policy, this.journal.changeStamp()])) + '"';
+      [instance, id, row.revision, row.stamp, policy, this.journal.changeStamp(id)])) + '"';
     const previous = this.openDocs.get(id);
     if (validator && previous && Date.now() - previous.verified < fullVerifyMs) {
       const item = this.index.get(id);
@@ -326,9 +358,9 @@ export class Storage {
     return this.journal.putDraft(id, branch, data);
   }
 
-  deleteDraft(id: string, branch: string) {
-    this.index.get(id);
-    this.journal.deleteDraft(id, branch);
+  deleteDraft(id: string, branch: string, seq?: number, exact = false) {
+    if (!this.draftable.has(id) || exact) this.index.get(id);
+    this.journal.deleteDraft(id, branch, seq, exact);
     return { deleted: true };
   }
 
@@ -347,8 +379,21 @@ export class Storage {
     return this.enqueue(id, opts, check, { version });
   }
 
+  private async prune() {
+    this.pruneTimer = undefined;
+    await this.journal.prune().catch(() => this.storageWarning('storage.prune-failed', '历史清理未完成，保留已有版本'));
+  }
+
   private enqueue(id: string, opts: Submission, check: Check, content: { text: string } | { version: string }): Promise<Outcome> {
     if (this.closing) fail(503, 'CLOSING', '服务正在退出');
+    // Bounded speculative reads for independent documents. All CAS checks,
+    // staging, replacement and recovery remain serialized. A changed stamp
+    // discards the speculative bytes before they can reach the journal.
+    let prepared: Promise<Awaited<ReturnType<Storage['current']>> | undefined> | undefined;
+    if (this.preparing.size < 2 && !this.preparing.has(id)) {
+      this.preparing.add(id);
+      prepared = Promise.resolve().then(()=>this.current(this.index.get(id))).catch(()=>undefined);
+    }
     const task = this.queue.then(async (): Promise<Outcome> => {
       try {
         const item = this.index.get(id);
@@ -360,7 +405,9 @@ export class Storage {
           return { pending: true, requestId: opts.requestId };
         }
         this.assertWritable(item);
-        const disk = await this.current(item);
+        const initial = await prepared;
+        const disk = initial && await this.livePublishedStamp(item) === this.publishedStamp(item,initial.stat)
+          ? initial : await this.current(item);
         if (disk.baseRev !== opts.baseRev) fail(409, 'CONFLICT', '磁盘内容已更改，请对比后选择');
         const info = decode(disk.bytes, disk.large);
         if (info.warning) fail(422, 'UNSAFE_WRITE', info.warning);
@@ -422,7 +469,16 @@ export class Storage {
           fail(423, 'PENDING', '替换结果未确认，已保留恢复记录');
         }
         const result = await this.complete(item, p);
-        await this.journal.prune().catch(() => this.storageWarning('storage.prune-failed', '历史清理未完成，保留已有版本'));
+        // Enforce hard per-document limits immediately. Coalesce global scans,
+        // keeping garbage collection on the same writer queue as snapshot staging.
+        if (this.journal.overVersionLimit(id)) {
+          clearTimeout(this.pruneTimer);
+          await this.prune();
+        } else if (!this.pruneTimer) {
+          this.pruneTimer = setTimeout(() => {
+            this.queue = this.queue.then(() => this.prune());
+          }, 1500).unref();
+        }
         return result;
       } catch (error) {
         if (this.activeCommit === id && this.journal.blocked.has(id)) {
@@ -430,6 +486,7 @@ export class Storage {
         }
         fileError(error);
       } finally {
+        if(prepared) this.preparing.delete(id);
         this.activeCommit = undefined;
       }
     });

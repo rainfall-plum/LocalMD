@@ -13,6 +13,10 @@ export interface EditorAppearance {
 export interface EditorProps extends EditorAppearance {
   onOutlineToggle?: (open: boolean) => void
   onSearch?: () => void
+  jump?:{offset?:number;length?:number;anchor?:string;seq:number}
+  onFollow?:(href:string)=>void
+  onJumpSent?:()=>void
+  onFullSearch?:()=>void
   docId: string
   value: string
   mode: Mode
@@ -67,6 +71,25 @@ function IsolatedEditor(props: EditorProps) {
     port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, value })
   }, [props.mode, props.readOnly, props.value])
 
+  const sentJump=useRef<number>(0)
+  useEffect(()=>{
+    if(!ready || !props.jump || sentJump.current===props.jump.seq)return
+    sentJump.current=props.jump.seq
+    port.current?.postMessage({type:'jump',...props.jump})
+    props.onJumpSent?.()
+  },[ready,props.jump])
+
+  function writingOptions(){
+    if(!latest.current.onFullSearch)return
+    try{
+      port.current?.postMessage({type:'writing',highlight:localStorage.getItem('localmd.ui.highlightLine')==='true',
+        align:JSON.parse(localStorage.getItem('localmd.ui.imageAlign')||'"left"')})
+    }catch{}
+  }
+  useEffect(()=>{
+    window.addEventListener('localmd:writing',writingOptions)
+    return ()=>window.removeEventListener('localmd:writing',writingOptions)
+  },[])
   function appearance(p: EditorProps) {
     return {type:'appearance', reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,
       toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch,accessNote:p.accessNote??'',canAccessCopy:!!p.onAccessCopy,canTakeover:!!p.onAccessTakeover}
@@ -114,6 +137,7 @@ function IsolatedEditor(props: EditorProps) {
       const current = latest.current
       if (data?.type === 'hello' && data.challenge === challenge) {
         port.current = client
+        writingOptions()
         client.postMessage(appearance(current))
         last.current = current.value
         client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly})
@@ -139,8 +163,26 @@ function IsolatedEditor(props: EditorProps) {
           return
         case 'accessCopy': if(current.readOnly && current.accessNote) current.onAccessCopy?.(); return
         case 'accessTakeover': if(current.readOnly && current.accessNote) current.onAccessTakeover?.(); return
+        case 'follow': if(typeof data.href==='string')current.onFollow?.(data.href);return
+        case 'fullSearch':current.onFullSearch?.();return
+        case 'position':
+          if(current.onFullSearch && Number.isFinite(data.ratio)){
+            try {
+              const value=JSON.stringify({ratio:data.ratio,caret:data.caret,offset:data.offset,mode:current.mode})
+              sessionStorage.setItem('localmd.pos.'+current.docId,value)
+              if(localStorage.getItem('localmd.ui.startup')==='"resume"')localStorage.setItem('localmd.lastPos.'+current.docId,value)
+            }catch{}
+          }
+          return
         case 'search': current.onSearch?.(); return
-        case 'ready': setReady(true); return
+        case 'ready':
+          if(current.onFullSearch && !current.jump){
+            try{
+              const pos=JSON.parse(sessionStorage.getItem('localmd.pos.'+current.docId)||(localStorage.getItem('localmd.ui.startup')==='"resume"'&&localStorage.getItem('localmd.lastPos.'+current.docId))||'null')
+              if(pos)client.postMessage({type:'position',ratio:pos.ratio,caret:pos.mode===current.mode?pos.caret:undefined,offset:pos.mode===current.mode?pos.offset:undefined})
+            }catch{}
+          }
+          setReady(true);return
         case 'failed': current.onError('富文本编辑器初始化失败，已进入源码保护模式'); setFailed(true); return
         case 'error': if (typeof data.message === 'string') current.onError(data.message.slice(0, 240)); return
         case 'change':

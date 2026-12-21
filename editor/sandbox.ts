@@ -1,3 +1,4 @@
+import { writing, spreadsheet } from './writing'
 import {serializeIrTasks} from './ir-task-spacing'
 import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
 import Vditor from 'vditor'
@@ -478,11 +479,20 @@ function mount(state: State) {
   })
 }
 
+const navigate=writing(root,data=>channel?.postMessage(data),
+  ()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing,
+  content=>{editor?.insertMD(content);flush()})
+
 window.addEventListener('message', e => {
   if (channel || e.source !== parent || e.origin !== location.origin || e.data?.type !== 'connect' || !e.ports[0]) return
   channel = e.ports[0]
   channel.onmessage = ({data}) => {
-    if(data.type==='contextWatch')watchContextPointer(data.id)
+    if(data.type==='writing'){
+      root.classList.toggle('highlight-line',data.highlight)
+      root.dataset.imageAlign=data.align
+    }
+    else if(data.type==='position'||data.type==='jump')navigate(data)
+    else if(data.type==='contextWatch')watchContextPointer(data.id)
     else if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }
     } else if (data.type === 'appearance') {
@@ -554,7 +564,9 @@ for (const name of ['paste', 'drop'] as const) {
     else {
       const content = data.getData('text/plain')
       if (!content) return
-      if (mode === 'sv') editor.insertMD(content)
+      const table=data.types.includes('text/html') && /<table[\s>]/i.test(data.getData('text/html')) ? spreadsheet(content) : undefined
+      if(table)editor.insertMD(table)
+      else if (mode === 'sv') editor.insertMD(content)
       else document.execCommand('insertText', false, content)
       flush()
     }

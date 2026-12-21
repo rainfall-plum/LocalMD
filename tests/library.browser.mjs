@@ -1,0 +1,97 @@
+// Windows Chromium, production assets and a temporary library. No real notes or shares.
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { chromium } from 'playwright'
+import { createServer } from '../dist/server/server.js'
+import { loadConfig } from '../dist/server/config.js'
+
+const project=process.cwd(), temp=await mkdtemp(path.join(tmpdir(),'LocalMD-library-'))
+const root=path.join(temp,'notes'), nested=path.join(root,'nested','deep')
+
+let service,browser
+try{
+  await mkdir(nested,{recursive:true})
+  for (const [base,n] of [[root,'Alpha'],[nested,'Bravo'],[nested,'Charlie']])await writeFile(path.join(base,n+'.md'),'# '+n+'\n')
+  const extra=path.join(temp,'extra')
+  for(const dir of [extra,path.join(root,'other'),path.join(root,'nested','second')]){
+    await mkdir(dir,{recursive:true})
+    await writeFile(path.join(dir,'Example.md'),'Example')
+  }
+  for(let i=0;i<85;i++)await writeFile(path.join(extra,'List'+i+'.md'),'demo')
+  await writeFile(path.join(nested,'Charlie.md'),'# Charlie\n\n## 章节\n\n中文收藏内容\n')
+  await writeFile(path.join(root,'Alpha.md'),'# Alpha\n\n[去章节](nested/deep/Charlie.md#章节)\n')
+  await utimes(path.join(root,'Alpha.md'),new Date(),new Date(Date.now()+1500))
+  const port=await new Promise((resolve,reject)=>{const s=net.createServer();s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p))})})
+  const cfg=loadConfig('localmd.example.yaml');cfg.server.port=port
+  cfg.roots=[{id:'notes',path:root,access:'edit'},{id:'extra',path:extra,access:'read'}]
+  cfg.save.draftDelayMs=2500;cfg.save.draftMaxWaitMs=5000
+  Object.assign(cfg.storage,{stateDir:path.join(temp,'state'),imageDir:path.join(temp,'images')})
+  cfg.lan={host:'192.0.2.1',port:17682,sharesFile:path.join(temp,'shares.yaml')}
+  await writeFile(cfg.lan.sharesFile,'version: 1\nenabled: false\nfiles: []\nfolders: []\nexcludeFiles: []\n')
+  if(process.env.LOCALMD_STAGED_ROOT)process.chdir(path.resolve(process.env.LOCALMD_STAGED_ROOT))
+  service=await createServer(cfg);await service.app.listen({port,host:'127.0.0.1'});service.startLan()
+  browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'chrome'})
+  const ctx=await browser.newContext({viewport:{width:1440,height:900}})
+  const page=await ctx.newPage();page.setDefaultTimeout(8500)
+  const errors=[];ctx.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));page.on('pageerror',e=>errors.push(e.message))
+  const crumb=page.locator('.breadcrumb [aria-current=page]'), search=page.getByRole('combobox',{name:'搜索文件'}),tree=page.locator('aside > .tree-body'), menu=page.locator('.workspace-context')
+  const open=async name=>{await search.click();await search.fill(name+'.md');await page.getByRole('option').first().waitFor();await search.press('Enter');await crumb.filter({hasText:name+'.md'}).waitFor()}
+  const item=name=>menu.getByRole('menuitem',{name,exact:true})
+  const manage=async(name)=>{await page.getByRole('button',{name:'标签管理',exact:true}).click();await item(name).click()}
+  await page.goto(service.ticket());await crumb.filter({hasText:'Alpha.md'}).waitFor()
+  const b=name=>page.getByRole('button',{name,exact:true})
+  const f=page.frameLocator('iframe.lmd-editor')
+  const dialog=page.getByRole('dialog')
+  await f.getByText('去章节').click({modifiers:['Control']})
+  await crumb.filter({hasText:'Charlie.md'}).waitFor()
+  await b('全文搜索').click()
+  const q=dialog.getByRole('textbox',{name:'搜索正文'})
+  await q.fill('收藏内容')
+  await q.press('Enter')
+  await dialog.locator('.library-hit').first().click()
+  const input=f.locator('textarea.vditor-sv:visible')
+  await input.waitFor()
+  await page.waitForTimeout(400)
+  assert.equal(await input.evaluate(t=>t.value.slice(t.selectionStart,t.selectionEnd)),'收藏内容')
+  await b('文库').click()
+  await dialog.getByLabel('启动时').selectOption('resume')
+  await b('生成或更新目录').click()
+  assert.match(await input.inputValue(),/localmd:toc:start/)
+  await page.keyboard.press('Control+s')
+  await page.waitForFunction(()=>!document.querySelector('.tab.current [aria-label="未保存"]'))
+  await page.locator('.tab.current').click({button:'right'})
+  await item('添加收藏').click()
+  await page.locator('.sidebar-favorites').waitFor()
+  await page.locator('.tab.current').click({button:'right'})
+  await item('固定标签').click()
+  await page.locator('.tab-pin').waitFor()
+  await page.reload()
+  await page.locator('.tab-pin').waitFor()
+  assert.equal(await page.locator('.tab').count(),2)
+  await manage('关闭全部标签')
+  await page.waitForTimeout(300)
+  assert.equal(await page.title(),'Charlie')
+  await b('文库').click()
+  await b('新建文件夹').click()
+  await dialog.getByRole('textbox').fill('资料')
+  await b('新建文件夹').click()
+  await dialog.waitFor({state:'hidden'})
+  await b('文库').click()
+  await b('新建文档').click()
+  await dialog.getByRole('textbox').fill('资料/记录')
+  await dialog.locator('select').last().locator('option').nth(1).waitFor({state:'attached'})
+  await dialog.locator('select').last().selectOption({index:1})
+  await b('新建文档').click()
+  await crumb.filter({hasText:'记录.md'}).waitFor()
+  assert.ok((await readFile(path.join(root,'资料/记录.md'),'utf8')).length>20)
+  await b('文库').click()
+  await dialog.getByLabel('启动时').selectOption({index:0})
+  await page.keyboard.press('Escape')
+  await page.goto(service.origin)
+  await crumb.filter({hasText:'记录.md'}).waitFor()
+  assert.deepEqual(errors,[])
+  console.log('PASS relative links, full search, selection, generated TOC, favorites, pinned tabs, resume and templates')
+}finally{process.chdir(project);await browser?.close();await service?.close();await rm(temp,{recursive:true,force:true,maxRetries:3})}

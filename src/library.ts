@@ -1,0 +1,272 @@
+import { SearchCache, regexWorker } from './search.js'
+import type { FastifyInstance } from 'fastify'
+import { z } from 'zod'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { link, lstat, mkdir, readdir, rename, unlink } from 'node:fs/promises'
+import type { Config } from './config.js'
+import type { Storage } from './storage.js'
+import type { Leases } from './leases.js'
+import { LanPolicy, allows } from './lan-policy.js'
+import { checkRoot, durableCreate, fail, fileError, inside, norm, stableRead, validName } from './storage/files.js'
+import type { Hit } from './contracts.js'
+import safeRegex from 'safe-regex2'
+
+const name=z.string().max(4096)
+const order=z.record(name,z.array(name))
+const prefs=z.strictObject({revision:z.number().int().nonnegative(),order,pinned:order.nullable(),
+  pinnedAt:z.number().int(),favorites:z.array(name),tabs:z.array(name)})
+const command=z.strictObject({
+  action:z.enum(['create','folder','copy','move','rename','trash','restore','reveal']),
+  root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:z.string().uuid().optional()
+})
+const query=z.strictObject({q:z.string().min(1).max(128),prefix:name,caseSensitive:z.boolean(),whole:z.boolean(),regex:z.boolean()})
+
+function relative(value:string) {
+  if(!value || !value.split('/').every(validName))fail(400,'NAME','请输入有效的相对路径，使用 / 分隔目录。')
+  return value
+}
+async function available(file:string) {
+  try { await lstat(file) } catch(e) {
+    if((e as NodeJS.ErrnoException).code==='ENOENT')return
+    throw e
+  }
+  fail(409,'EXISTS','目标已存在，请换一个名称。')
+}
+async function moveUnique(from:string,to:string) {
+  // Exclusive creation on the same volume. Never overwrite a concurrently created file.
+  await link(from,to)
+  try { await unlink(from) } catch(e) { await unlink(to).catch(()=>{}); throw e }
+}
+export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string) {
+  let cache:SearchCache|undefined
+  app.addHook('onClose',async()=>cache?.close())
+  const templates=path.resolve('templates/zh-CN')
+  const bin=path.join(cfg.storage.stateDir,'recycle')
+  app.get('/api/library/settings',async()=>({value:files.preferences()}))
+  app.put('/api/library/settings',async req=>{
+    const {revision,...value}=prefs.parse(req.body)
+    return files.savePreferences(revision,value)
+  })
+  app.get('/api/library/templates',async()=> (await readdir(templates,{withFileTypes:true}))
+    .filter(e=>e.isFile() && e.name.endsWith('.md')).map(e=>e.name).sort())
+  async function managedSizes(dir:string,re:RegExp) {
+    const sizes=new Map<string,number>()
+    try {
+      await checkRoot(dir)
+      for(const d of await readdir(dir,{withFileTypes:true})){
+        const file=path.join(dir,d.name)
+        if(d.isFile() && re.test(d.name)){
+          const stat=await lstat(file)
+          if(stat.isFile() && stat.nlink===1)sizes.set(d.name,stat.size)
+        }else if(dir===cfg.storage.imageDir && d.isDirectory() && /^[a-f0-9]{2}$/.test(d.name)){
+          for(const [name,size] of await managedSizes(file,re))sizes.set(name,size)
+        }
+      }
+    }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
+    return sizes
+  }
+  const images=()=>managedSizes(cfg.storage.imageDir,/^[a-f0-9]{64}\.(png|webp|jpe?g|gif)$/)
+  const total=(values:Map<string,number>)=>Array.from(values.values()).reduce((a,b)=>a+b,0)
+  app.get('/api/library/usage',async()=>{
+    const {docs,roots}=files.catalog()
+    const logs=logDir?total(await managedSizes(logDir,/^localmd\.log(?:\.\d+)?$/)):0
+    const stats=files.usage()
+    return {...stats,documents:docs.length,bytes:docs.reduce((n,d)=>n+d.size,0),
+      images:total(await images()),logs,canOpenLogs:!!logDir&&!!cfg.logging?.enabled,
+      draftDocs:files.draftSummary().filter(row=>docs.some(d=>d.docId===row.doc)),
+      offline:roots.filter(r=>!r.online).map(r=>r.id),recycled:files.recycled()}
+  })
+  app.post('/api/library/logs',async()=>{
+    if(!logDir||!cfg.logging?.enabled||process.platform!=='win32')fail(404,'LOGS','日志未启用')
+    await checkRoot(logDir)
+    await new Promise<void>((resolve,reject)=>{
+      const p=spawn('explorer.exe',[logDir],{windowsHide:true,stdio:'ignore'})
+      p.once('error',reject).once('spawn',()=>{p.unref();resolve()})
+    })
+    return {opened:true}
+  })
+  app.get('/api/library/audit',async(req,reply)=>{
+    const candidates=await images()
+    const unreadable:string[]=[]
+    let stopped=false
+    reply.raw.once('close',()=>{stopped=true})
+    for(const {docId} of files.publishedEntries()){
+      if(stopped)break
+      const record=await files.searchRecord(docId).catch(()=>undefined)
+      if(!record){unreadable.push(docId);continue}
+      for(const m of record.text.matchAll(/[0-9a-f]{64}/gi)){
+        for(const ext of ['jpg','jpeg','gif','png','webp'])candidates.delete(m[0].toLowerCase()+'.'+ext)
+      }
+    }
+    return {unreadable,candidates:Array.from(candidates.keys())}
+  })
+  app.post('/api/library/search',async(req,reply)=>{
+    const {q,prefix,caseSensitive,whole,regex}=query.parse(req.body)
+    if(regex && !safeRegex(q))fail(400,'REGEX','表达式过于复杂。')
+    const pattern=regex?q:q.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
+    let match:RegExp
+    try {match=new RegExp(whole?'(?<![\\p{L}\\p{N}_])(?:'+pattern+')(?![\\p{L}\\p{N}_])':pattern,caseSensitive?'u':'iu')}
+    catch {fail(400,'REGEX','无效的正则表达式。')}
+    const hits:Hit[]=[]
+    const index=cache??=new SearchCache()
+    const engine=regex?regexWorker(match):undefined
+    let skipped=0,stopped=false
+    reply.raw.once('close',()=>{stopped=true})
+    const docs=files.publishedEntries().filter(d=>!prefix || (d.rootId+'/'+d.path).startsWith(prefix+'/'))
+    let cursor=0
+    async function worker() {
+      while(!stopped && hits.length<200 && cursor<docs.length) {
+        const {docId}=docs[cursor++]!
+        const text=await index.text(files,docId,regex?'':q).catch(()=>undefined)
+        if (text===undefined) {skipped++;continue}
+        if(engine){hits.push(...(await engine.scan(docId,text)).slice(0,200-hits.length));continue}
+        let line=0
+        for(const value of text.split('\n')) {
+          line++
+          const found=match.exec(value)
+          if(!found?.[0])continue
+          if(hits.length>=200)break
+          hits.push({docId,line,excerpt:value.slice(Math.max(0,found.index-38),found.index+100),match:found[0].slice(0,100)})
+        }
+      }
+    }
+    try {await Promise.all(Array.from({length:engine?1:4},worker))}
+    finally {await engine?.close()}
+    return {hits,skipped,limited:hits.length>=200}
+  })
+
+  app.post('/api/library/files',async req=>{
+    const data=command.parse(req.body)
+    const {action}=data
+    const root=cfg.roots.find(r=>r.id===data.root)
+    if(!root)fail(404,'ROOT','找不到文档根目录')
+    return files.libraryTask(async(index,journal)=>{
+      await index.requireOnlineRoot(root.id)
+      if(root.access!=='edit' && action!=='reveal')fail(403,'READ_ONLY','目录只读')
+      const checkDir=async(dir:string)=>{
+        if(dir===root.path)return
+        if(!inside(root.path,dir) || !cfg.scan.recursive)fail(403,'OUTSIDE','不允许此目录')
+        let current=root.path
+        for(const part of path.relative(root.path,dir).split(path.sep)) {
+          if(!validName(part)||cfg.scan.excludeDirs.some(x=>norm(x)===norm(part)))fail(403,'EXCLUDED','目录已排除')
+          current=path.join(current,part)
+          await checkRoot(current)
+        }
+      }
+      const source=data.source?relative(data.source):''
+      const from=path.join(root.path,source)
+      const docs=index.visibleEntries().filter(d=>d.rootId===root.id)
+      const doc=docs.find(d=>d.path===source)
+      if(action==='reveal'){
+        const dir=doc?path.dirname(from):from
+        await checkDir(dir)
+        if(process.platform!=='win32')fail(400,'SYSTEM','请复制目录路径打开')
+        await new Promise<void>((resolve,reject)=>{
+          const child=spawn('explorer.exe',[dir],{windowsHide:true,stdio:'ignore'})
+          child.once('error',reject).once('spawn',()=>{child.unref();resolve()})
+        })
+        return {}
+      }
+      const entry=action==='restore'?journal.recycled().find(r=>r.token===data.token && r.root===root.id):undefined
+      if(action==='restore' && !entry)fail(404,'BIN','回收记录不存在')
+      const target=action==='trash'?'':relative(entry?String(entry.original):data.target??'')
+      const to=path.join(root.path,target)
+      const policy=await new LanPolicy(cfg.lan?.sharesFile??'localmd-shares.yaml').read()
+      const privatePath=(p:string)=>{
+        if(allows(policy,root.id,p))fail(409,'SHARED','该路径已共享，请先取消共享再操作。')
+      }
+      if(target){
+        await checkDir(path.dirname(to))
+        await available(to)
+        privatePath(target)
+      }
+      if(action==='folder'){
+        if(!cfg.scan.recursive || cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(400,'EXCLUDED','该目录不在扫描范围内')
+        await mkdir(to)
+      } else if(action==='create'||action==='copy'){
+        const key=index.pathId(root,to)
+        if(journal.recycled().some(r=>r.doc===(index.aliases.get(key)??key)))
+          fail(409,'RECYCLED','此路径仍有待还原的文档，请换一个名称。')
+        let bytes=Buffer.from('')
+        if(action==='copy'){
+          if(!doc)fail(404,'SOURCE','找不到文档')
+          const item=index.get(doc.docId)
+          const disk=await stableRead(root.path,from,cfg.ui.maxFileMiB*1048576,item.rootIdentity)
+          if(disk.large)fail(413,'SIZE','文档过大')
+          bytes=Buffer.from(disk.bytes)
+        } else if(data.template) {
+          if(!validName(data.template)||!data.template.endsWith('.md'))fail(400,'TEMPLATE','无效模板')
+          const disk=await stableRead(templates,path.join(templates,data.template),1048576)
+          if(disk.large)fail(413,'SIZE','模板过大')
+          const now=new Date()
+          const date=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-')
+          const values:Record<string,string>={date,title:path.parse(to).name,time:now.toTimeString().slice(0,5),weekday:now.toLocaleDateString('zh-CN',{weekday:'long'})}
+          bytes=Buffer.from(disk.bytes.toString().replace(/\{\{(date|title|time|weekday)\}\}/g,(_,key)=>values[key]!))
+        }
+        await durableCreate(to,bytes)
+      } else if(entry){
+        const key=index.pathId(root,to)
+        if((index.aliases.get(key)??key)!==entry.doc)fail(409,'IDENTITY','原目录身份已改变，无法恢复到原路径。')
+        await checkRoot(bin)
+        const file=path.join(bin,data.token!)
+        await stableRead(bin,file,1)
+        await moveUnique(file,to)
+        journal.forget(data.token!)
+      } else {
+        if(!source)fail(400,'SOURCE','缺少原路径')
+        await checkDir(path.dirname(from))
+        const members=doc?[doc]:docs.filter(d=>d.path.startsWith(source+'/'))
+        if(!doc){
+          if(action!=='rename'||path.dirname(from)!==path.dirname(to))fail(400,'DIR','文件夹仅支持同级重命名')
+          await checkDir(from)
+          if(cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(403,'EXCLUDED','目标目录已排除')
+          const known=new Set(members.map(d=>path.join(root.path,d.path)))
+          const inspect=async(dir:string):Promise<void>=>{
+            for(const child of await readdir(dir,{withFileTypes:true})){
+              const file=path.join(dir,child.name)
+              if(child.isDirectory() && !child.isSymbolicLink() && !cfg.scan.excludeDirs.some(x=>norm(x)===norm(child.name)))await inspect(file)
+              else if(!known.has(file))fail(409,'OTHER_FILES','目录包含未收录的内容，请在资源管理器中处理。')
+            }
+          }
+          await inspect(from)
+        }
+        return locks.reserve(members.map(item=>item.docId),async()=>{
+          const pairs=[]
+          for(const item of members){
+            if(item.access!=='edit'||locks.occupied(item.docId)||journal.blocked.has(item.docId))
+              fail(409,'BUSY','请先关闭相关编辑标签并确认文档可写。')
+            privatePath(item.path)
+            await files.pathFor(item.docId,true)
+            if(target){
+              const dest=target+item.path.slice(source.length)
+              privatePath(dest)
+              const key=index.pathId(root,path.join(root.path,dest))
+              const destId=index.aliases.get(key)??key
+              if(destId!==item.docId && (journal.history(destId).length || journal.drafts(destId).length || journal.recycled().some(r=>r.doc===destId)))
+                fail(409,'HISTORY','目标存在历史记录，请换一个名称。')
+              pairs.push({from:index.pathId(root,path.join(root.path,item.path)),to:key,doc:item.docId})
+            }
+          }
+          if(action==='trash' && doc){
+            await mkdir(bin,{recursive:true})
+            await checkRoot(bin)
+            const token=randomUUID()
+            journal.recycle(token,root.id,source,doc.docId)
+            try {await moveUnique(from,path.join(bin,token))}catch(e){journal.forget(token);throw e}
+          }else{
+            const move=doc?moveUnique:rename
+            await move(from,to)
+            try {journal.moveIdentities(pairs)}catch(e){await move(to,from);throw e}
+            index.aliases=journal.aliases()
+          }
+          await index.reconcile()
+          return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
+        })
+      }
+      await index.reconcile()
+      return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
+    }).catch(e=>{if(e.statusCode)throw e;fileError(e)})
+  })
+}

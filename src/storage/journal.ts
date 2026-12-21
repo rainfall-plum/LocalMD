@@ -1,3 +1,4 @@
+import type { DraftResult } from '../contracts.js'
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink } from 'node:fs/promises';
@@ -50,10 +51,19 @@ export class Journal {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 3000;
+      CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS recycle(token TEXT PRIMARY KEY, root TEXT, original TEXT, doc TEXT, time INTEGER);
+      CREATE TABLE IF NOT EXISTS library_settings(id INTEGER PRIMARY KEY, revision INTEGER, value TEXT);
       CREATE TABLE IF NOT EXISTS drafts (
         doc TEXT, branch TEXT, text TEXT, baseText TEXT, baseRev TEXT,
         editSeq INTEGER, updatedAt INTEGER, PRIMARY KEY(doc,branch)
       );
+      CREATE TABLE IF NOT EXISTS draft_revisions(doc TEXT PRIMARY KEY,revision INTEGER NOT NULL);
+      ${['INSERT','UPDATE','DELETE'].map(op => `
+        CREATE TRIGGER IF NOT EXISTS draft_revision_${op} AFTER ${op} ON drafts BEGIN
+          INSERT INTO draft_revisions VALUES(${op === 'DELETE' ? 'OLD' : 'NEW'}.doc,1)
+          ON CONFLICT(doc) DO UPDATE SET revision=revision+1;
+        END;`).join('')}
       CREATE TABLE IF NOT EXISTS saved_sequences (
         doc TEXT, branch TEXT, editSeq INTEGER, updatedAt INTEGER, PRIMARY KEY(doc,branch)
       );
@@ -73,11 +83,65 @@ export class Journal {
 
   close() { this.db.close(); }
 
-  // A deliberately conservative validator. Compare both counters: this connection's
-  // commits and another connection's commits. Never load draft text for an idle poll.
-  changeStamp() {
-    const row = this.db.prepare('SELECT total_changes() AS own, data_version AS other FROM pragma_data_version').get()!;
-    return String(row.own) + ':' + String(row.other);
+  aliases() {
+    return new Map(this.db.prepare('SELECT * FROM document_aliases').all().map(r=>[String(r.pathKey),String(r.doc)]));
+  }
+  moveIdentities(pairs: {from:string;to:string;doc:string}[]) {
+    this.transaction(()=>{
+      const assign=this.db.prepare('INSERT OR REPLACE INTO document_aliases VALUES(?,?)');
+      for(const pair of pairs) {
+        assign.run(pair.to,pair.doc);
+        assign.run(pair.from,randomUUID().replaceAll('-',''));
+      }
+    });
+  }
+  recycled() { return this.db.prepare('SELECT * FROM recycle ORDER BY time DESC').all(); }
+  recycle(token:string,root:string,original:string,doc:string) {
+    this.db.prepare('INSERT INTO recycle VALUES(?,?,?,?,?)').run(token,root,original,doc,Date.now());
+  }
+  forget(token:string) { this.db.prepare('DELETE FROM recycle WHERE token=?').run(token); }
+  preferences() {
+    const row = this.db.prepare('SELECT revision,value FROM library_settings WHERE id=1').get();
+    return row ? { ...JSON.parse(String(row.value)), revision: Number(row.revision) } : null;
+  }
+
+  updatePreferences(revision: number, value: object) {
+    if (!this.writable) fail(507, 'READ_ONLY', '工作区设置不可写');
+    return this.transaction(() => {
+      const current = this.preferences();
+      if ((current?.revision ?? 0) !== revision) fail(409,'STALE_PREFS','其他页面已更新工作区，请重试。');
+      this.db.prepare('INSERT OR REPLACE INTO library_settings VALUES(1,?,?)').run(revision+1, JSON.stringify(value));
+      return { ...value, revision: revision+1 };
+    });
+  }
+
+  draftSummary() {
+    return this.db.prepare('SELECT doc,count(*) AS count,max(updatedAt) AS modified FROM drafts GROUP BY doc ORDER BY modified DESC').all();
+  }
+  usage() {
+    const count = (sql:string) => this.db.prepare(sql).get();
+    return {
+      versions: count('SELECT count(*) AS count,coalesce(sum(size),0) AS bytes FROM versions'),
+      drafts: count('SELECT count(*) AS count,coalesce(sum(length(cast(text as blob))+length(cast(baseText as blob))),0) AS bytes FROM drafts'),
+      pending: this.blocked.size,
+      database: count('SELECT page_count*page_size AS bytes FROM pragma_page_count,pragma_page_size')?.bytes
+    };
+  }
+
+  changeStamp(doc: string) {
+    return this.db.prepare('SELECT revision FROM draft_revisions WHERE doc=?').get(doc)?.revision ?? 0;
+  }
+
+  private transaction<T>(fn: () => T) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   drafts(doc: string): Draft[] {
@@ -85,22 +149,42 @@ export class Journal {
       .all(doc) as unknown as Draft[];
   }
 
-  putDraft(doc: string, branch: string, draft: Pick<Draft, 'text' | 'baseText' | 'baseRev' | 'editSeq'>) {
+  putDraft(doc: string, branch: string, draft: Pick<Draft, 'text' | 'baseText' | 'baseRev' | 'editSeq'>): DraftResult {
     if (!this.writable) fail(507, 'READ_ONLY', '状态库无法写入，草稿未持久化');
-    const updatedAt = Date.now();
-    const saved = this.db.prepare('SELECT editSeq FROM saved_sequences WHERE doc=? AND branch=?').get(doc, branch);
-    if (saved && Number(saved.editSeq) >= draft.editSeq) return { updatedAt };
-    this.db.prepare(`
-      INSERT INTO drafts(doc,branch,text,baseText,baseRev,editSeq,updatedAt) VALUES(?,?,?,?,?,?,?)
-      ON CONFLICT(doc,branch) DO UPDATE SET text=excluded.text, baseText=excluded.baseText,
-      baseRev=excluded.baseRev, editSeq=excluded.editSeq, updatedAt=excluded.updatedAt
-      WHERE excluded.editSeq > drafts.editSeq
-    `).run(doc, branch, draft.text, draft.baseText, draft.baseRev, draft.editSeq, updatedAt);
-    return { updatedAt };
+    return this.transaction<DraftResult>(() => {
+      const floor = this.db.prepare('SELECT editSeq FROM saved_sequences WHERE doc=? AND branch=?').get(doc, branch);
+      const old = this.db.prepare('SELECT * FROM drafts WHERE doc=? AND branch=?').get(doc, branch);
+      const editSeq = Math.max(Number(floor?.editSeq ?? -1), Number(old?.editSeq ?? -1));
+      const updatedAt = Date.now();
+      if (draft.editSeq < editSeq || draft.editSeq <= Number(floor?.editSeq ?? -1))
+        return { saved: false, status: 'stale', editSeq, updatedAt };
+      if (old && draft.editSeq === editSeq) {
+        const same = old.text === draft.text && old.baseRev === draft.baseRev && old.baseText === draft.baseText;
+        return { saved: same, status: same ? 'unchanged' : 'conflict', editSeq, updatedAt: Number(old.updatedAt) };
+      }
+      this.db.prepare('INSERT OR REPLACE INTO drafts(doc,branch,text,baseText,baseRev,editSeq,updatedAt) VALUES(?,?,?,?,?,?,?)')
+        .run(doc,branch,draft.text,draft.baseText,draft.baseRev,draft.editSeq,updatedAt);
+      return { saved: true, status: 'updated', editSeq: draft.editSeq, updatedAt };
+    });
   }
 
-  deleteDraft(doc: string, branch: string) {
-    this.db.prepare('DELETE FROM drafts WHERE doc=? AND branch=?').run(doc, branch);
+  deleteDraft(doc: string, branch: string, seq?: number, exact = false) {
+    if (!this.writable) fail(507, 'READ_ONLY', '状态库无法写入');
+    this.transaction(() => {
+      const row = this.db.prepare('SELECT editSeq FROM drafts WHERE doc=? AND branch=?').get(doc, branch);
+      const limit = seq ?? Number(row?.editSeq ?? -1);
+      if ((exact && row?.editSeq !== seq) || (row && Number(row.editSeq) > limit))
+        fail(409, 'DRAFT_CHANGED', '草稿已更新，请重新核对。');
+      if (limit < 0) return;
+      this.db.prepare('DELETE FROM drafts WHERE doc=? AND branch=?').run(doc, branch);
+      this.db.prepare(`INSERT INTO saved_sequences VALUES(?,?,?,?)
+        ON CONFLICT(doc,branch) DO UPDATE SET editSeq=max(editSeq,excluded.editSeq),updatedAt=excluded.updatedAt`)
+        .run(doc,branch,limit,Date.now());
+    });
+  }
+
+  overVersionLimit(doc: string) {
+    return !!this.db.prepare('SELECT 1 FROM versions WHERE doc=? LIMIT 1 OFFSET ?').get(doc,this.limits.maxVersions);
   }
 
   history(doc: string) {

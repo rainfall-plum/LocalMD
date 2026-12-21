@@ -184,6 +184,20 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   const viewerBar=document.createElement('header'),name=document.createElement('strong'),canvas=document.createElement('div'),photo=new Image()
   const natural=button('原始大小',()=>{const active=canvas.classList.toggle('actual');natural.textContent=active?'适应窗口':'原始大小';natural.setAttribute('aria-pressed',String(active))})
   const dismiss=button('关闭',()=>viewer.close());dismiss.setAttribute('aria-label','关闭图片预览')
+  const zoom=(factor:number)=>{
+    const width=photo.clientWidth
+    canvas.classList.add('actual')
+    photo.style.width=Math.min(6000,Math.max(40,width*factor))+'px'
+    photo.style.maxHeight='none'
+    natural.textContent='适应窗口'
+  }
+  const resetZoom=()=>{photo.style.width='';photo.style.maxHeight=''}
+  natural.addEventListener('click',resetZoom)
+  viewer.addEventListener('close',resetZoom)
+  canvas.addEventListener('wheel',e=>{
+    if(!e.ctrlKey)return
+    e.preventDefault();zoom(e.deltaY<0?1.2:1/1.2)
+  },{passive:false})
   viewerBar.append(name,natural,dismiss);canvas.append(photo);viewer.append(viewerBar,canvas);document.body.append(viewer)
   viewer.addEventListener('close',()=>{photo.removeAttribute('src');canvas.classList.remove('actual');natural.textContent='原始大小';natural.setAttribute('aria-pressed','false')})
   viewer.addEventListener('click',e=>{if(e.target===viewer||e.target===canvas)viewer.close()})

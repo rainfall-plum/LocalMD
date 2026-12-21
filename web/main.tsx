@@ -1,3 +1,5 @@
+import { LibraryTools, tools } from './LibraryTools'
+import { Pin } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrandMark } from './BrandMark'
@@ -8,6 +10,7 @@ import {
 import Editor from '../editor/Editor'
 import { clock, diagram, image, nameOf, type Entry } from './api'
 import { workspace as ws, type BufferDoc } from './workspace'
+import { useReorder } from './useReorder'
 import Sidebar from './Sidebar'
 import { FileCaption, distinctParentLabels } from './navigationLabels'
 import Dialogs, { Copy } from './Dialogs'
@@ -75,6 +78,10 @@ function Tabs() {
     measure()
   }, [selected, hasTabs, measure])
 
+  const dragProps = useReorder('x', (from, to, after) => {
+    ws.moveTab(from, to, after)
+    requestAnimationFrame(measure)
+  })
   if (!hasTabs) return null
   const context = distinctParentLabels(ws.tabs.map(doc => doc.file))
   const advance = (direction: number) => {
@@ -83,12 +90,16 @@ function Tabs() {
     viewport.scrollBy({ left: direction * Math.max(1, Math.floor(viewport.clientWidth * .82)) })
   }
   return <nav className="tab-bar" aria-label="打开的文档" ref={bar}>
-    <div className="tabs" id="localmd-open-tabs" ref={rail}><div className="tab-track" ref={track}>
+    <div className="tabs" onWheel={e=>{
+      const el=e.currentTarget
+      if(!e.ctrlKey && !e.shiftKey && el.scrollWidth>el.clientWidth && Math.abs(e.deltaY)>Math.abs(e.deltaX))el.scrollLeft+=e.deltaY
+    }} id="localmd-open-tabs" ref={rail}><div className="tab-track" ref={track}>
       {ws.tabs.map(doc => {
         const name = nameOf(doc.file), note = context.get(doc.id)
-        return <div key={doc.id} data-menu-doc={doc.id} ref={selected === doc ? active : undefined} className={'tab'+(selected === doc ? ' current' : '')}
+        return <div key={doc.id} {...dragProps(doc.id, 'tabs')} data-menu-doc={doc.id} ref={selected === doc ? active : undefined} className={'tab'+(selected === doc ? ' current' : '')}
           onAuxClick={e=>{if(e.button===1){e.preventDefault();ws.close(doc)}}} onMouseDown={e=>{if(e.button===1)e.preventDefault()}}>
           <button className="tab-name" title={doc.label} aria-label={note ? doc.label : name} aria-description={doc.conflict ? '存在外部修改' : doc.dirty ? '未保存' : !doc.writable && !doc.acquiring ? '只读' : undefined} aria-current={selected===doc?'page':undefined} onClick={()=>void ws.open(doc.file)}>
+            {ws.isPinned(doc.id)&&<Pin className="tab-pin" size={13}/>}
             <FileCaption name={name} />
             {note && <span className="tab-context truncate" aria-hidden="true">{note}</span>}
             {doc.conflict?<AlertTriangle className="bad" size={12}/>:doc.dirty?<i aria-label="未保存"/>:!doc.writable&&!doc.acquiring&&<LockKeyhole size={12}/>}
@@ -155,7 +166,8 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
     {note&&showHost&&<div className="owner-access-bar" aria-label="文档权限"><span>{note}</span><Copy doc={doc}/>{canTakeover&&<button type="button" className="text-button" onClick={takeover}>接管编辑</button>}</div>}
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
-        <Editor docId={doc.id} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
+        <Editor docId={doc.id} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href)}
+          onFullSearch={()=>tools({action:'search'})} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
@@ -225,7 +237,15 @@ function App(){
   const [reading,setReading]=useState(false)
   const {theme,setTheme,resolvedTheme}=useTheme()
   const [readingSidebarOpen,setReadingSidebarOpen]=useState(false)
-  const show=reading?readingSidebarOpen:narrow?mobileOpen:desktopOpen
+  const [focusMode,setFocusMode]=useState(false)
+  useEffect(()=>{
+    function toggle(){setFocusMode(v=>!v)}
+    function exit(e:KeyboardEvent){if(e.key==='Escape'&&!document.querySelector('dialog[open]'))setFocusMode(false)}
+    window.addEventListener('localmd:focus',toggle)
+    window.addEventListener('keydown',exit)
+    return ()=>{window.removeEventListener('localmd:focus',toggle);window.removeEventListener('keydown',exit)}
+  },[])
+  const show=focusMode?false:reading?readingSidebarOpen:narrow?mobileOpen:desktopOpen
   const focusAfterClose=useRef(false)
   useLayoutEffect(()=>{
     if(!show&&focusAfterClose.current){
@@ -234,16 +254,18 @@ function App(){
     }
   },[show])
   function showSidebar(value:boolean){
+    if(value)setFocusMode(false)
     focusAfterClose.current=!value
     if(reading)setReadingSidebarOpen(value)
     else if(narrow)setMobileOpen(value)
     else {setDesktopOpen(value);writePref('sidebarOpen',value)}
     if(!value)setRequest(undefined)
   }
-  function documentOpened(){
+  const closeSidebar=useCallback(()=>showSidebar(false),[reading,narrow])
+  const documentOpened=useCallback(()=>{
     setRequest(undefined)
-    if(narrow)showSidebar(false)
-  }
+    if(narrow)closeSidebar()
+  },[closeSidebar,narrow])
   function search(term=''){showSidebar(true);setRequest({term})}
   function changeWidth(v:number,persist:boolean){
     const w=Math.max(minWidth,Math.min(maxWidth,Math.round(v)));setWidth(w)
@@ -300,7 +322,7 @@ function App(){
   return <div className={'app workspace-shell'+(dragging?' resizing':'')} style={{'--sidebar-width':width+'px'} as CSSProperties}>
     {show&&<>
       {narrow&&<button aria-label="关闭导航遮罩" tabIndex={-1} className="shade" onClick={()=>showSidebar(false)}/>}
-      <Sidebar input={input} request={request} close={()=>showSidebar(false)} onOpen={documentOpened}/>
+      <Sidebar catalog={ws.catalog} activeId={doc?.id} preferences={ws.library.value} input={input} request={request} close={closeSidebar} onOpen={documentOpened}/>
       {!narrow&&<div className="side-splitter" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={0}
         onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();drag.current={x:e.clientX,width,last:width};e.currentTarget.setPointerCapture(e.pointerId);setDragging(true)}}
         onPointerMove={e=>{if(drag.current)drag.current.last=changeWidth(drag.current.width+e.clientX-drag.current.x,false)}}
@@ -312,6 +334,7 @@ function App(){
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
         <Breadcrumb doc={doc} search={search}/>
         <div className="top-controls">
+          {focusMode&&<button className="plain" onClick={()=>setFocusMode(false)}>退出专注</button>}
           {doc&&<>
             <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}
               disabled={!doc.editable||doc.saving||!!doc.uploading||doc.composing||!doc.dirty} onClick={()=>void doc.save()}>
@@ -327,9 +350,10 @@ function App(){
         </div>
       </header>
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
-      <Tabs/>
-      {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {!focusMode&&<Tabs/>}
+      {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
+    <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>
     <Dialogs preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference}}/>
     {ws.notice&&<Toast notice={ws.notice}/>}

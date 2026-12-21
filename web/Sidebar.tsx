@@ -1,27 +1,35 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
-import { Check, ChevronsDownUp, ChevronDown, ChevronRight, Clock3, FileText, Folder, FolderOpen, ListTree, LockKeyhole, PanelLeftClose, Search, Settings2, X } from 'lucide-react'
+import { tools } from './LibraryTools'
+import { BookOpen, SearchCode } from 'lucide-react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { Check, ChevronsDownUp, ChevronDown, ChevronRight, Clock3, FileText, Folder, FolderOpen, ListTree, LockKeyhole, PanelLeftClose, Pin, RotateCcw, Search, Settings2, X } from 'lucide-react'
 import { clock, dateTime, fullPath, nameOf, timestamp, type Catalog, type Entry } from './api'
 import { workspace as ws } from './workspace'
 import { BrandMark } from './BrandMark'
 import { FileCaption, distinctParentLabels } from './navigationLabels'
 import { readPref, writePref, asBool } from './navPrefs'
 
+import { Panel, PanelActions } from './Panel'
+import { useReorder, type Move } from './useReorder'
+import { groupOf, itemId, reorder, sorted, type Order } from './treeOrder'
+
 type Tree = { key: string; label: string; online: boolean; children: Map<string, Tree>; docs: Entry[] }
 type Row = { depth: number; key: string } & ({ file: Entry } | { dir: Tree; expanded: boolean })
 const compare = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare
 
-function buildTree({ roots, docs }: Catalog) {
+function buildTree({ roots, docs, folders }: Catalog) {
   const trees = new Map<string, Tree>()
   for (const root of roots) trees.set(root.id, { key: root.id, label: root.id, online: root.online, children: new Map(), docs: [] })
-  for (const file of docs) {
-    let dir = trees.get(file.rootId)
-    if (!dir) continue
-    for (const label of file.path.split(/[\\/]/).slice(0, -1)) {
+  function ensure(rootId:string, parts:string[]) {
+    let dir = trees.get(rootId)
+    if (!dir) return
+    for (const label of parts) {
       if (!dir.children.has(label)) dir.children.set(label, { key: dir.key + '/' + label, label, online: true, children: new Map(), docs: [] })
       dir = dir.children.get(label)!
     }
-    dir.docs.push(file)
+    return dir
   }
+  for (const folder of folders ?? []) ensure(folder.rootId,folder.path.split('/'))
+  for (const file of docs) ensure(file.rootId,file.path.split(/[\\/]/).slice(0,-1))?.docs.push(file)
   return trees
 }
 
@@ -33,16 +41,20 @@ function folderKeys(tree: Tree, into = new Set<string>()) {
   for (const child of tree.children.values()) folderKeys(child, into)
   return into
 }
-function rowsOf(trees: Map<string, Tree>, opened: Set<string>) {
+function rowsOf(trees: Map<string, Tree>, opened: Set<string>, order: Order) {
   const result: Row[] = []
-  const visit = (dir: Tree, depth: number) => {
-    const expanded = opened.has(dir.key)
-    result.push({ key: dir.key, dir, depth, expanded })
-    if (!expanded) return
-    ;[...dir.children.values()].sort((a, b) => compare(a.label, b.label)).forEach(item => visit(item, depth + 1))
-    dir.docs.sort((a, b) => compare(a.path, b.path)).forEach(file => result.push({ key: file.docId, file, depth: depth + 1 }))
+  const folder = (dir: Tree, depth: number): Row => ({ key: dir.key, dir, depth, expanded: opened.has(dir.key) })
+  function visit(rows: Row[]) {
+    for (const row of sorted(rows, order)) {
+      result.push(row)
+      if (!('dir' in row) || !row.expanded) continue
+      const depth = row.depth + 1
+      const folders = [...row.dir.children.values()].sort((a, b) => compare(a.label, b.label))
+      const files = [...row.dir.docs].sort((a, b) => compare(a.path, b.path))
+      visit([...folders.map(dir => folder(dir, depth)), ...files.map(file => ({ key: file.docId, file, depth }))])
+    }
   }
-  trees.forEach(tree => visit(tree, 0))
+  visit(Array.from(trees.values(), tree => folder(tree, 0)))
   return result
 }
 
@@ -72,7 +84,7 @@ function FileRow({ file, recent, onOpen, option, context }: { file: Entry; recen
 }
 
 const rowHeight = 33
-function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, contexts, locate }: { locate?: {id:string}; rows: Row[]; toggle: (key: string) => void; onOpen: () => void; cursor?: number; hidden?:boolean; searchTerm?:string; recent?:boolean; contexts?: ReadonlyMap<string, string> }) {
+function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, contexts, locate, move }: { move?: Move; locate?: {id:string}; rows: Row[]; toggle: (key: string) => void; onOpen: () => void; cursor?: number; hidden?:boolean; searchTerm?:string; recent?:boolean; contexts?: ReadonlyMap<string, string> }) {
   const viewport = useRef<HTMLDivElement>(null)
   const [offset, setOffset] = useState(0)
   const [height, setHeight] = useState(600)
@@ -107,11 +119,31 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
       setOffset(viewport.current.scrollTop)
     }
   }, [locate])
+  const dragProps = useReorder('y', move)
+  function handlers(row: Row) {
+    if (!move) return
+    const id = itemId(row)
+    return {
+      ...dragProps(id, groupOf(row)),
+      onKeyDown(event: KeyboardEvent) {
+        if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+        event.preventDefault()
+        const down = event.key === 'ArrowDown'
+        const peers = rows.filter(r => groupOf(r) === groupOf(row))
+        const target = peers[peers.indexOf(row) + (down ? 1 : -1)]
+        if (target) {
+          move?.(id, itemId(target), down)
+          const button = event.target as HTMLElement
+          requestAnimationFrame(() => button.scrollIntoView({ block: 'nearest' }))
+        }
+      }
+    }
+  }
   const start = Math.max(0, Math.min(rows.length - 1, Math.floor(offset / heightPerRow)) - 10)
   const end = Math.min(rows.length, start + Math.ceil(height / heightPerRow) + 20)
   return <div className="tree-body" hidden={hidden} ref={viewport} role={cursor === undefined ? undefined : "listbox"} aria-label={cursor === undefined ? undefined : "搜索结果"} id={cursor === undefined ? undefined : "quick-results"} onScroll={e => setOffset(e.currentTarget.scrollTop)}>
     <div style={{ height: start * heightPerRow }} />
-    {rows.slice(start, end).map((row, n) => <div key={row.key} className="tree-row" style={{ height: heightPerRow, paddingLeft: Math.min(8, row.depth) * 13 }}>
+    {rows.slice(start, end).map((row, n) => <div key={itemId(row)} {...handlers(row)} className="tree-row" style={{ height: heightPerRow, paddingLeft: Math.min(8, row.depth) * 13 }}>
       {'dir' in row
         ? <button type="button" className={'folder-row' + (row.depth ? '' : ' root-row')} data-menu-folder={row.key} onClick={() => toggle(row.key)} aria-expanded={row.expanded}
             title={row.depth ? row.key : ws.catalog.roots.find(root => root.id === row.key)?.path}>
@@ -126,8 +158,8 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
   </div>
 }
 
-type SidebarProps = { request?: { term:string; locate?:Entry }; input: RefObject<HTMLInputElement | null>; close: () => void; onOpen: () => void }
-export default function Sidebar({ request, input, close, onOpen }: SidebarProps) {
+type SidebarProps = { catalog:Catalog; activeId?:string; preferences:typeof ws.library.value; request?: { term:string; locate?:Entry }; input: RefObject<HTMLInputElement | null>; close: () => void; onOpen: () => void }
+function Sidebar({ catalog, preferences, request, input, close, onOpen }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [opened, setOpened] = useState(() => sessionOpen)
   const [locate,setLocate]=useState<{id:string}>()
@@ -138,7 +170,6 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
   const suppressFocus=useRef(false)
   const [recentOpen, setRecentOpen] = useState(() => readPref('recentOpen',true,asBool))
   const [allRecent, setAllRecent] = useState(false)
-  const { catalog } = ws
   useEffect(()=>{if(request?.locate){const file=request.locate;setSearching(false);setQuery('');setOpened(old=>{const next=new Set(old);let key=file.rootId;next.add(key);for(const part of file.path.split(/[\\/]/).slice(0,-1)){key+='/'+part;next.add(key)}return next});setLocate({id:file.docId})}else if(request){setSearching(true);setQuery(request.term);setCursor(undefined);input.current?.focus()}},[request,input])
   // Explorer copies native paths (often quoted), while the catalog stores
   // logical root IDs and slash-separated relative names. Resolve only against
@@ -160,7 +191,63 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
     return {text:q}
   },[query,catalog.roots])
   const trees = useMemo(() => buildTree(catalog), [catalog])
-  const treeRows=useMemo(()=>rowsOf(trees,opened),[trees,opened])
+  const {order,pinned,pinnedAt,favorites} = preferences
+  const [confirmRestore, setConfirmRestore] = useState<string>()
+  const changedGroups = useMemo(()=>pinned?Object.keys(order).filter(group=>JSON.stringify(order[group])!==JSON.stringify(pinned[group])).length:0,[order,pinned])
+  const favoriteFiles = useMemo(()=>catalog.docs.filter(d=>favorites.includes(d.docId)),[catalog,favorites])
+  const restoreLabel = pinned ? '恢复上次固定的目录排序' : '恢复全部目录默认排序'
+  useEffect(()=>setConfirmRestore(undefined),[pinnedAt])
+  const treeRows = useMemo(() => rowsOf(trees, opened, order), [trees, opened, order])
+  function applyOrder(next: Order) {
+    void ws.library.change({order:next})
+  }
+  function pinOrder() {
+    // Capture unmodified and collapsed groups too, without opening them on screen.
+    const all = new Set<string>()
+    for (const root of trees.values()) folderKeys(root, all)
+    const snapshot: Order = {}
+    for (const row of rowsOf(trees, all, order)) {
+      const group = groupOf(row)
+      ;(snapshot[group] ??= []).push(itemId(row))
+    }
+    const next = { ...order, ...snapshot }
+    void ws.library.change({order:next,pinned:next,pinnedAt:Date.now()},'已固定当前排序，之后可随时恢复。')
+  }
+  function restoreOrder() {
+    setConfirmRestore(undefined)
+    if (!confirmRestore || confirmRestore==='*') applyOrder(pinned ?? {})
+    else {
+      const next={...order}
+      if(pinned?.[confirmRestore])next[confirmRestore]=pinned[confirmRestore]
+      else delete next[confirmRestore]
+      applyOrder(next)
+    }
+  }
+  useEffect(()=>{
+    function sort(e: Event) {
+      const {key,by}=(e as CustomEvent<{key:string;by:string}>).detail
+      const group='in:'+key
+      if(by==='restore'){setConfirmRestore(group);return}
+      const all=new Set<string>()
+      for(const root of trees.values())folderKeys(root,all)
+      const siblings=rowsOf(trees,all,order).filter(row=>groupOf(row)===group)
+      const ids=()=>siblings.map(itemId)
+      if(by==='pin'){
+        void ws.library.change({pinned:{...(pinned??order),[group]:ids()},pinnedAt:Date.now()},'已固定该目录的排序')
+        return
+      }
+      const label=(r:Row)=>'dir' in r?r.dir.label:nameOf(r.file)
+      const time=(r:Row)=>'dir' in r?0:timestamp(r.file.mtimeNs)
+      siblings.sort((a,b)=>by==='time'?time(b)-time(a):compare(label(a),label(b))*(by==='desc'?-1:1))
+      applyOrder({...order,[group]:ids()})
+    }
+    window.addEventListener('localmd:sort',sort)
+    return ()=>window.removeEventListener('localmd:sort',sort)
+  },[trees,order,pinned])
+  function move(from: string, to: string, after: boolean) {
+    const next = reorder(treeRows, from, to, after, order)
+    if (next) applyOrder(next)
+  }
   const rows=useMemo<Row[]>(()=>{
     if(!searching)return []
     const matches:Row[]=[]
@@ -251,7 +338,11 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
       onFocus={()=>{if(!suppressFocus.current)setSearching(true)}} onPointerDown={()=>setSearching(true)} onChange={e => {setSearching(true);setQuery(e.target.value);setCursor(undefined)}} onKeyDown={searchKey} />
       {searching ? <button className="icon search-close" type="button" title="关闭搜索 (Esc)" aria-label="关闭搜索" onMouseDown={e=>e.preventDefault()} onClick={()=>dismissSearch(true)}><X /></button> : <kbd className="search-shortcut">Ctrl K</kbd>}
     </div>
-    <section className="recent" hidden={searching}>
+    {!!favoriteFiles.length&&!searching&&<section className="sidebar-favorites" aria-label="收藏">
+      <div className="section-heading">收藏</div>
+      {favoriteFiles.map(file=><FileRow key={file.docId} file={file} onOpen={onOpen}/>)}
+    </section>}
+    <section className="recent"  hidden={searching}>
       <div className="section-heading">
         <button className="heading-label" onClick={() => setRecentOpen(!recentOpen)} aria-expanded={recentOpen}>
           <Clock3 size={15} />最近修改{recentOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -266,10 +357,17 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
       </div>}
     </section>
     <div className="section-heading" hidden={searching}>
-      <span className="heading-label"><ListTree size={16} />文件<span className="count">{catalog.docs.length}</span></span>
-      <button className="icon push" title={allClosed ? '展开目录' : '折叠目录'} onClick={() => {const next=new Set<string>();if(allClosed)for(const tree of trees.values())folderKeys(tree,next);setOpened(next)}}><ChevronsDownUp /></button>
+      <span className="heading-label" title="拖动同级文件夹或文档排序，也可按 Alt + ↑ / ↓"><ListTree size={16} />文件<span className="count">{catalog.docs.length}</span></span>
+      <button className={'icon push tree-pin'+(changedGroups?' modified':'')} title={pinnedAt?'固定当前目录排序 · 上次固定于 '+dateTime(pinnedAt)+' · '+changedGroups+' 个目录已调整':'固定当前目录排序'} aria-label="固定当前目录排序" disabled={!trees.size} onClick={pinOrder}>
+        <Pin fill={pinned ? 'currentColor' : 'none'} />
+      </button>
+      <button className="icon" title={restoreLabel} aria-label={restoreLabel}
+        disabled={!pinned && !Object.keys(order).length} onClick={() => setConfirmRestore('*')}>
+        <RotateCcw />
+      </button>
+      <button className="icon" title={allClosed ? '展开目录' : '折叠目录'} onClick={() => {const next=new Set<string>();if(allClosed)for(const tree of trees.values())folderKeys(tree,next);setOpened(next)}}><ChevronsDownUp /></button>
     </div>
-    {treeRows.length ? <FileTree rows={treeRows} locate={locate} toggle={toggle} onOpen={onOpen} hidden={searching} />
+    {treeRows.length ? <FileTree move={move} rows={treeRows} locate={locate} toggle={toggle} onOpen={onOpen} hidden={searching} />
       : <p className="muted empty-small" hidden={searching}>暂无目录</p>}
     {searching&&<section className="search-results" ref={resultsBox} aria-label="快速搜索">
       <div className="search-heading"><span>{query.trim()?'搜索结果':'最近修改'}</span><span aria-live="polite">{rows.length} 个</span></div>
@@ -278,6 +376,21 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
       <div className="search-hints" aria-hidden="true"><span><kbd>↑ ↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
     </section>}
     <footer className="side-bottom"><button className="nav-settings" title="设置" onClick={() => ws.dialog('settings')}><Settings2 size={16} />设置</button>
+      <button className="icon push" aria-label="全文搜索" title="全文搜索 (Ctrl + Shift + F)" onClick={()=>tools({action:'search'})}><SearchCode/></button>
+      <button className="nav-settings" title="文库与工作区" onClick={()=>tools()}><BookOpen size={16}/>文库</button>
     </footer>
+    {confirmRestore && <Panel variant="confirm" title={confirmRestore==='*'?restoreLabel:'恢复当前目录排序'} leading={<RotateCcw size={18} />}
+      onDismiss={() => setConfirmRestore(undefined)}>
+      <div className="dialog-content">
+        <p>{confirmRestore!=='*'? '将恢复「'+confirmRestore.slice(3)+'」的同级顺序，其他目录保持不变。' : pinned ? '将恢复上次固定的顺序，替换之后的排序调整。' : '将清除所有目录的手动排序，恢复默认顺序。'}</p>
+        <small>仅改变侧边栏的显示顺序，磁盘上的文件和文件夹不会移动。</small>
+      </div>
+      <PanelActions>
+        <button className="plain" onClick={() => setConfirmRestore(undefined)}>取消</button>
+        <button className="primary" onClick={restoreOrder}>确认恢复</button>
+      </PanelActions>
+    </Panel>}
   </aside>
 }
+
+export default memo(Sidebar)

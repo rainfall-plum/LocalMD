@@ -353,3 +353,14 @@ html[data-reading=yes] #editor .vditor-preview{flex:1 1 100%;width:100%;border:0
 pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) + .vditor-wysiwyg__preview {
   display:none;
 }
+
+.lmd-slash{position:fixed;z-index:1000;width:min(216px,95vw);background:var(--bg-primary);color:var(--text-primary);padding:7px;border:1px solid var(--border-divider);box-shadow:0 6px 22px #0002;border-radius:9px}
+.lmd-slash input,.lmd-slash button{box-sizing:border-box;width:100%;background:transparent;border:none;text-align:left;padding:8px;color:inherit;font-size:13px}
+.lmd-slash div{max-height:min(230px,55vh);overflow:auto}
+.lmd-slash button:is([aria-selected=true],:hover){background:var(--bg-hover);border-radius:5px;cursor:pointer}
+
+#editor .vditor-reset p:has(>img:only-child){text-align:inherit}
+#editor[data-image-align=center] .vditor-reset p:has(>img:only-child){text-align:center}
+#editor[data-image-align=right] .vditor-reset p:has(>img:only-child){text-align:right}
+#editor.highlight-line .vditor-reset :is(p,li,h1,h2,h3,h4,h5,h6):has(> .lmd-current){background:var(--bg-hover)}
+#lmd-line-tint{pointer-events:none;position:fixed;border-radius:4px;background:color-mix(in srgb,var(--accent) 8%,transparent);z-index:1}

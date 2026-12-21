@@ -126,7 +126,12 @@ try{
      const button=frame.getByRole('button',{name:(wasOpen?'折叠：':'展开：')+name,exact:true})
      try{await button.waitFor()}catch(err){const geometry=await allRows.nth(wanted).evaluate((row,name)=>{const t=row.querySelector('[data-lmd-fold-token]')?.parentElement||row;const r=t.getBoundingClientRect();const selector=document.querySelector('#lmd-fold-controls button[aria-label$="'+name+'"]');return {headXY:[r.x,r.y],inner:[innerWidth,innerHeight],mounted:row.isConnected,buttonHidden:selector?.hidden}},name);throw Error(name+' button unreachable '+JSON.stringify(geometry)+' '+err.message)}
      assert.equal(await button.getAttribute('aria-expanded'),String(wasOpen))
-     assert.ok(await button.evaluate(b=>{const r=b.getBoundingClientRect();return r.width===24&&r.height===24&&b.getAttribute('aria-controls').split(/\s+/).every(id=>!!document.getElementById(id))}),'size or aria-controls')
+     const hit=await button.evaluate(b=>{
+       const r=b.getBoundingClientRect()
+       const ids=(b.getAttribute('aria-controls')||'').split(/\s+/)
+       return {width:r.width,height:r.height,linked:ids.every(id=>!!document.getElementById(id))}
+     })
+     assert.deepEqual(hit,{width:28,height:28,linked:true},name+' disclosure geometry and controlled bodies')
      if(how==='click')await button.click();else await button.press(how)
      const flipped=frame.getByRole('button',{name:(wasOpen?'展开：':'折叠：')+name,exact:true})
      assert.equal(await flipped.getAttribute('aria-expanded'),String(!wasOpen));rec.transitions++

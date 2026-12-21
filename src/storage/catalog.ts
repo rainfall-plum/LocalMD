@@ -26,6 +26,7 @@ export interface Item {
 }
 
 export class Catalog {
+  aliases = new Map<string,string>();
   private entries = new Map<string, Item>();
   private publicGeneration = 0;
   get publishedGeneration() { return this.publicGeneration; }
@@ -38,6 +39,9 @@ export class Catalog {
   private debounce?: NodeJS.Timeout;
   private folderRecheck?: NodeJS.Timeout;
   private changes = new Map<string, string>();
+  private burstDirs = new Set<string>();
+  private subtrees = new Set<string>();
+  private folders = new Map<string,{rootId:string;path:string}>();
   private full = false;
   private running?: Promise<void>;
   private closed = false;
@@ -70,7 +74,8 @@ export class Catalog {
   }
 
   private docId(root: Root, key: string, filename: string) {
-    return hash(JSON.stringify([root.id, key, norm(filename)])).slice(0, 32);
+    const pathKey=hash(JSON.stringify([root.id, key, norm(filename)])).slice(0, 32);
+    return this.aliases.get(pathKey) ?? pathKey;
   }
 
   private async inspect(root: Root, key: string, filename: string): Promise<Item | undefined> {
@@ -104,7 +109,7 @@ export class Catalog {
     if (this.ready) this.emit('catalog.remove', { docId });
   }
 
-  private async scanRoot(root: Root) {
+  private async scanRoot(root: Root, base = root.path) {
     let key: string;
     try {
       key = identity(await checkRoot(root.path));
@@ -116,18 +121,26 @@ export class Catalog {
       return;
     }
     if (this.online.get(root.id) !== key) {
+      base = root.path;
       this.online.set(root.id, key);
       this.publicGeneration++;
       if (this.ready) this.emit('root.status', { rootId: root.id, online: true });
     }
     const unseen = new Set<string>();
-    for (const item of this.entries.values()) if (item.root.id === root.id) unseen.add(item.meta.docId);
-    const dirs = [root.path];
+    for (const item of this.entries.values()) if (item.root.id === root.id && inside(base,item.filename)) unseen.add(item.meta.docId);
+    const missing = new Set([...this.folders.keys()].filter(dir=>dir===base || inside(base,dir)));
+    let changed = false;
+    const dirs = [base];
     for (let i = 0; i < dirs.length && !this.closed; i++) {
       const dir = dirs[i]!;
       try {
         if (norm(await realpath(dir)) !== norm(dir)) continue;
         const children = await readdir(dir, { withFileTypes: true });
+        if (dir !== root.path) {
+          missing.delete(dir);
+          if (!this.folders.has(dir)) changed = true;
+          this.folders.set(dir,{rootId:root.id,path:path.relative(root.path,dir).split(path.sep).join('/')});
+        }
         const files: string[] = [];
         for (const child of children) {
           if (child.isSymbolicLink() || !validName(child.name) || this.exclude.has(norm(child.name))) continue;
@@ -148,7 +161,9 @@ export class Catalog {
             }
           }));
         }
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        for (const pending of missing) if (pending===dir || inside(dir,pending)) missing.delete(pending);
         // A temporary permission error must not look like deleting a complete tree.
         for (const id of unseen) {
           const prior = this.entries.get(id);
@@ -156,6 +171,8 @@ export class Catalog {
         }
       }
     }
+    for(const dir of missing) this.folders.delete(dir);
+    if (this.ready && (changed || missing.size)) this.emit('catalog.folders',{rootId:root.id});
     if (!this.closed) for (const id of unseen) this.remove(id);
   }
 
@@ -173,19 +190,34 @@ export class Catalog {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
     }
-    this.remove(this.docId(root, key, filename));
+    const id=this.docId(root,key,filename);
+    if(norm(this.entries.get(id)?.filename ?? '')===norm(filename)) this.remove(id);
   }
 
   private async flush() {
     if (this.running) return this.running;
     this.running = (async () => {
-      while (!this.closed && (this.full || this.changes.size)) {
+      while (!this.closed && (this.full || this.changes.size || this.subtrees.size)) {
         const all = this.full;
         this.full = false;
         const files = [...this.changes.values()];
         this.changes.clear();
+        const dirs = [...this.subtrees].sort((a,b)=>a.length-b.length);
+        this.subtrees.clear();
         if (all) for (const root of this.config.roots) await this.scanRoot(root);
-        else for (const file of files) await this.refresh(file);
+        else {
+          const parents = new Set<string>();
+          for (const dir of dirs) {
+            const root = this.rootFor(dir);
+            if (!root || (dir!==root.path && !this.allowed(root,dir))) continue;
+            let parent = path.dirname(dir);
+            while (parent!==path.dirname(parent) && !parents.has(parent)) parent=path.dirname(parent);
+            if(parents.has(parent)) continue;
+            await this.scanRoot(root,dir);
+            parents.add(dir);
+          }
+          for (const file of files) await this.refresh(file);
+        }
       }
     })();
     try { await this.running; } finally { this.running = undefined; }
@@ -220,11 +252,17 @@ export class Catalog {
     });
     watcher.on('all', (event, file) => {
       if (event === 'addDir' || event === 'unlinkDir') {
-        this.queue(true);
+        this.burstDirs.add(file);
+        this.subtrees.add(file);
+        this.queue(false);
         // A rapid unlink can cancel Chokidar's pending add while the subtree
         // scan has already observed the new file. Reconcile after the burst.
         clearTimeout(this.folderRecheck);
-        this.folderRecheck = setTimeout(() => this.queue(true), Math.max(800, cfg.settleMs * 2));
+        this.folderRecheck = setTimeout(() => {
+          for(const dir of this.burstDirs)this.subtrees.add(dir);
+          this.burstDirs.clear();
+          this.queue(false);
+        }, Math.max(800, cfg.settleMs * 2));
       }
       else if (this.markdown(path.basename(file))) this.queue(false, file);
     });
@@ -268,9 +306,20 @@ export class Catalog {
       if (a.mtimeNs !== b.mtimeNs) return BigInt(a.mtimeNs) > BigInt(b.mtimeNs) ? -1 : 1;
       return a.rootId.localeCompare(b.rootId, 'en') || a.path.localeCompare(b.path, 'en');
     });
-    return { roots: this.config.roots.map(r => ({ ...r, online: this.online.has(r.id) })), docs };
+    return { folders: [...this.folders.values()].filter(d=>this.online.has(d.rootId)), roots: this.config.roots.map(r => ({ ...r, online: this.online.has(r.id) })), docs };
   }
 
+  async reconcile() {
+    this.full=true;
+    await this.flush();
+    if(this.full)await this.flush();
+  }
+  pathId(root: Root, filename:string) {
+    const key=this.online.get(root.id);
+    if(!key || !inside(root.path,filename) || !this.allowed(root,filename) || !this.markdown(path.basename(filename)))
+      fail(403,'EXCLUDED','目标路径不在可编辑文库范围内');
+    return hash(JSON.stringify([root.id,key,norm(filename)])).slice(0,32);
+  }
   async touched(item: Item) {
     try { await this.refresh(item.filename); } catch { this.queue(true); }
   }

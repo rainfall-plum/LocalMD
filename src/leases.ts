@@ -15,6 +15,13 @@ export class Leases {
     this.queues.set(id,next)
     try{return await next}finally{if(next===this.queues.get(id))this.queues.delete(id)}
   }
+  private moving=new Set<string>()
+  async reserve<T>(ids:string[],action:()=>Promise<T>){
+    if(ids.some(id=>this.occupied(id)||this.moving.has(id)))fail(409,'BUSY','请先关闭相关编辑标签。')
+    for(const id of ids)this.moving.add(id)
+    try{return await action()}finally{for(const id of ids)this.moving.delete(id)}
+  }
+  occupied(id:string){return (this.current.get(id)?.expires ?? 0)>Date.now()}
   check(id:string,session:string,token:unknown,epoch?:number){
     const lock=this.current.get(id)
     if(!lock || lock.expires<=Date.now() || lock.session!==session || lock.token!==token || (epoch!==undefined&&epoch!==lock.epoch))
@@ -22,6 +29,7 @@ export class Leases {
     return lock
   }
   update(id:string,session:string,{action,tabId,token}:{action:string,tabId:string,token?:string}){
+    if(this.moving.has(id))fail(423,'LEASE_BUSY','正在移动文档，请稍后重试。')
     const old=this.current.get(id)
     if(action==='renew'||action==='release'){
       const lock=this.check(id,session,token)

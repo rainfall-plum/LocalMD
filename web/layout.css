@@ -225,3 +225,16 @@
 
 .workspace-shell .tab-overflow .icon svg {width:15px;height:15px}
 .workspace-shell .tab-overflow button[aria-disabled=true] {color:var(--text-muted);opacity:.55;cursor:default;background:none}
+
+.tree-row[draggable], .tab[draggable] { position:relative; user-select:none }
+.tree-row[draggable] > button:active, .tab[draggable] .tab-name:active { cursor:grabbing }
+.tree-row[data-drop]::after, .tab[data-drop]::after {
+  content:''; pointer-events:none; position:absolute;
+  border-radius:2px; background:var(--accent);
+}
+.tree-row[data-drop]::after { left:0; right:0; height:2px }
+.tree-row[data-drop=before]::after { top:0 }
+.tree-row[data-drop=after]::after { bottom:0 }
+.tab[data-drop]::after { top:2px; bottom:2px; width:2px }
+.tab[data-drop=before]::after { left:0 }
+.tab[data-drop=after]::after { right:0 }
