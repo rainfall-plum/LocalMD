@@ -12,6 +12,7 @@ test('library ordering, draft versions, scoped validators, moves, history and re
 
   try {
     await mkdir(root)
+    const blockedLogs=path.join(tmp,'logs-not-a-directory'); await writeFile(blockedLogs,'not a directory')
     const cfg=loadConfig('localmd.example.yaml'), input='x'.repeat(256*1024), changed='y'.repeat(input.length)
     cfg.roots=[{id:'notes',path:root,access:'edit'}]
     Object.assign(cfg.storage,{stateDir:path.join(tmp,'state'),imageDir:path.join(tmp,'images')})
@@ -19,10 +20,11 @@ test('library ordering, draft versions, scoped validators, moves, history and re
     const files=Array.from({length:8},(_,i)=>path.join(root,i+'.md'))
     for(const f of files) await writeFile(f,input)
     cfg.lan!.sharesFile=path.join(tmp,'shares.yaml')
-    app=await createServer(cfg)
+    app=await createServer(cfg,undefined,blockedLogs)
     const headers:Record<string,string>={host:new URL(app.origin).host,origin:app.origin}
     const call=(url:string,method:'GET'|'PUT'|'POST'|'DELETE'='GET',payload?:object,etag?:string)=>
       app!.app.inject({method,url:'/api'+url,headers:{...headers,...(etag?{'if-none-match':etag}:{})},payload})
+    expect((await call('/library/recycle')).statusCode).toBe(401)
     const sess=await call('/session','POST',{ticket:app.ticket().split('#')[1]})
     headers.cookie=String(sess.headers['set-cookie']).split(';')[0]!
     headers['x-csrf-token']=sess.json().csrf
@@ -67,13 +69,28 @@ test('library ordering, draft versions, scoped validators, moves, history and re
     expect((await op('rename','renamed','work')).statusCode).toBe(200)
     expect((await op('trash','','renamed/dest.md')).statusCode).toBe(200)
     expect((await op('create','renamed/dest.md')).statusCode).toBe(409)
-    const rec=(await call('/library/usage')).json().recycled[0]
+    const imageBackup=path.join(tmp,'kept-test-images')
+    await mkdir(cfg.storage.imageDir,{recursive:true})
+    await rename(cfg.storage.imageDir,imageBackup)
+    await writeFile(cfg.storage.imageDir,'not a directory')
+    const usage=await call('/library/usage')
+    expect(usage.statusCode).toBe(200)
+    expect(usage.json()).toMatchObject({logs:null,images:null,canOpenLogs:false,recycleCount:1})
+    expect((await call('/library/logs','POST')).statusCode).toBe(403)
+    const audit=await call('/library/audit')
+    expect(audit.statusCode).toBe(200)
+    expect(audit.json()).toMatchObject({unreadable:[],candidates:null})
+    await unlink(cfg.storage.imageDir)
+    await rename(imageBackup,cfg.storage.imageDir)
+    const recycle=await call('/library/recycle')
+    expect(recycle.statusCode).toBe(200)
+    const rec=recycle.json().entries[0]
     expect((await op('restore','',undefined,rec.token)).json().file.docId).toBe(a.docId)
     expect((await op('move',a.path,'renamed/dest.md')).json().file.docId).toBe(a.docId)
     expect((await op('move','renamed/dest.md',a.path)).json().file.docId).toBe(a.docId)
     expect(await readFile(path.join(root,'renamed/dest.md'),'utf8')).toBe('new text')
     await app.close()
-    app=await createServer(cfg)
+    app=await createServer(cfg,undefined,blockedLogs)
     const ticket=await call('/session','POST',{ticket:app.ticket().split('#')[1]})
     headers.cookie=String(ticket.headers['set-cookie']).split(';')[0]!
     expect((await call(endpoint)).json().text).toBe('new text')

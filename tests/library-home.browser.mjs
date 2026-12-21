@@ -19,7 +19,7 @@ try {
   const s=net.createServer();await new Promise((res,rej)=>s.once('error',rej).listen(0,'127.0.0.1',res))
   cfg.server.port=s.address().port; await new Promise(res=>s.close(res)); cfg.roots=[{id:'notes',path:notes,access:'edit'}]
   Object.assign(cfg.storage,{stateDir:path.join(temp,'state'),imageDir:path.join(temp,'images')});cfg.plantuml.enabled=false
-  service=await createServer(cfg);await service.app.listen({port:cfg.server.port,host:'127.0.0.1'})
+  const blockedLogs=path.join(temp,'logs-not-a-directory');await writeFile(blockedLogs,'not a directory');cfg.logging.enabled=true;service=await createServer(cfg,undefined,blockedLogs);await service.app.listen({port:cfg.server.port,host:'127.0.0.1'})
   browser=await chromium.launch({headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE?{executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE}:{channel:process.env.BROWSER_CHANNEL||'chrome'})})
   if(out)await mkdir(out,{recursive:true})
   let functional=false
@@ -79,6 +79,8 @@ try {
       await left.focus();await page.keyboard.press('ArrowRight');assert.equal(await center.isChecked(),true)
       await b('存储与维护').click();await dialog.getByText('Markdown 文档',{exact:true}).waitFor()
       assert.equal(usage,1);for(const n of ['数据库','版本快照','草稿与基线','图片库','运行日志','文件监听','离线目录'])assert.equal(await dialog.getByText(n,{exact:true}).count(),1)
+      await dialog.getByRole('status').filter({hasText:'无法统计日志目录'}).waitFor()
+      assert.equal(await b('打开日志').count(),0,'unavailable log directory stays inaccessible')
       await geometry('maintenance');await snap('maintenance')
       await b('检查文档和图片').click();await dialog.getByText(/份不可读或过大/).waitFor()
       if (!functional) {
@@ -92,6 +94,7 @@ try {
       }
       await b('返回文库与工作区').click();assert.equal(await b('存储与维护').evaluate(el=>document.activeElement===el),true)
       await b('回收站').click();await dialog.getByText('回收站为空',{exact:true}).waitFor()
+      assert.equal(usage,1,'recycle listing never requests disk statistics')
       await geometry('empty trash')
       if(!functional) {
         functional=true

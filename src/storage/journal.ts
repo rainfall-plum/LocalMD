@@ -123,6 +123,7 @@ export class Journal {
     return {
       versions: count('SELECT count(*) AS count,coalesce(sum(size),0) AS bytes FROM versions'),
       drafts: count('SELECT count(*) AS count,coalesce(sum(length(cast(text as blob))+length(cast(baseText as blob))),0) AS bytes FROM drafts'),
+      recycleCount: count('SELECT count(*) AS count FROM recycle')?.count ?? 0,
       pending: this.blocked.size,
       database: count('SELECT page_count*page_size AS bytes FROM pragma_page_count,pragma_page_size')?.bytes
     };

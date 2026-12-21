@@ -69,18 +69,29 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   }
   const images=()=>managedSizes(cfg.storage.imageDir,/^[a-f0-9]{64}\.(png|webp|jpe?g|gif)$/)
   const total=(values:Map<string,number>)=>Array.from(values.values()).reduce((a,b)=>a+b,0)
+  // Recycle listing reads only the journal; directory checks for storage metrics
+  // must not prevent displaying or restoring entries.
+  app.get('/api/library/recycle',async()=>({entries:files.recycled().map(({root,original,token})=>({root,original,token}))}))
+  const optionalInventory=async(read:()=>Promise<Map<string,number>>)=>{
+    try {return await read()}catch{return null}
+  }
   app.get('/api/library/usage',async()=>{
     const {docs,roots}=files.catalog()
-    const logs=logDir?total(await managedSizes(logDir,/^localmd\.log(?:\.\d+)?$/)):0
+    const [logInventory,imageInventory]=await Promise.all([
+      logDir?optionalInventory(()=>managedSizes(logDir,/^localmd\.log(?:\.\d+)?$/)):new Map<string,number>(),
+      optionalInventory(images)
+    ])
+    const logs=logInventory===null?null:total(logInventory)
+    const imageBytes=imageInventory===null?null:total(imageInventory)
     const stats=files.usage()
     return {...stats,documents:docs.length,bytes:docs.reduce((n,d)=>n+d.size,0),
-      images:total(await images()),logs,canOpenLogs:!!logDir&&!!cfg.logging?.enabled,
+      images:imageBytes,logs,canOpenLogs:logs!==null&&!!logDir&&!!cfg.logging?.enabled,
       draftDocs:files.draftSummary().filter(row=>docs.some(d=>d.docId===row.doc)),
-      offline:roots.filter(r=>!r.online).map(r=>r.id),recycled:files.recycled()}
+      offline:roots.filter(r=>!r.online).map(r=>r.id)}
   })
   app.post('/api/library/logs',async()=>{
     if(!logDir||!cfg.logging?.enabled||process.platform!=='win32')fail(404,'LOGS','日志未启用')
-    await checkRoot(logDir)
+    try{await checkRoot(logDir)}catch{fail(403,'LOG_DIR','无法安全打开日志目录。')}
     await new Promise<void>((resolve,reject)=>{
       const p=spawn('explorer.exe',[logDir],{windowsHide:true,stdio:'ignore'})
       p.once('error',reject).once('spawn',()=>{p.unref();resolve()})
@@ -88,7 +99,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     return {opened:true}
   })
   app.get('/api/library/audit',async(req,reply)=>{
-    const candidates=await images()
+    const candidates=await optionalInventory(images)
     const unreadable:string[]=[]
     let stopped=false
     reply.raw.once('close',()=>{stopped=true})
@@ -96,11 +107,11 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       if(stopped)break
       const record=await files.searchRecord(docId).catch(()=>undefined)
       if(!record){unreadable.push(docId);continue}
-      for(const m of record.text.matchAll(/[0-9a-f]{64}/gi)){
+      if(candidates)for(const m of record.text.matchAll(/[0-9a-f]{64}/gi)){
         for(const ext of ['jpg','jpeg','gif','png','webp'])candidates.delete(m[0].toLowerCase()+'.'+ext)
       }
     }
-    return {unreadable,candidates:Array.from(candidates.keys())}
+    return {unreadable,candidates:candidates===null?null:Array.from(candidates.keys())}
   })
   app.post('/api/library/search',async(req,reply)=>{
     const {q,prefix,caseSensitive,whole,regex}=query.parse(req.body)

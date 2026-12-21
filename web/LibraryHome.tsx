@@ -13,13 +13,13 @@ import './libraryHome.css'
 
 type Place = 'home' | 'maintenance' | 'trash'
 type Action = 'create' | 'folder' | 'search'
+type RecycleEntry = {root:string;original:string;token:string}
 type Usage = {
-  documents:number; bytes:number; images:number; logs:number; database:number; canOpenLogs:boolean
+  documents:number; bytes:number; images:number|null; logs:number|null; database:number; canOpenLogs:boolean; recycleCount:number
   versions:{count:number;bytes:number}; drafts:{count:number;bytes:number}
   draftDocs:{doc:string;count:number;modified:number}[]; offline:string[]; pending:number
-  recycled:{root:string;original:string;token:string}[]
 }
-type Audit = {unreadable:string[];candidates:string[]}
+type Audit = {unreadable:string[];candidates:string[]|null}
 const titles = {home:'文库与工作区',maintenance:'存储与维护',trash:'回收站'}
 const aligns = [{value:'left',label:'左对齐',Icon:AlignLeft},{value:'center',label:'居中',Icon:AlignCenter},{value:'right',label:'右对齐',Icon:AlignRight}]
 
@@ -33,8 +33,8 @@ function FactList({items}:{items:[string,ReactNode][]}) {
   return <dl className="lh-facts">{items.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
 }
 function exportReport(value:Usage,audit?:Audit) {
-  const {offline,recycled,draftDocs,...summary}=value
-  const report={...summary,offline:offline.length,recycleCount:recycled.length,watching:ws.online,unreadable:audit?.unreadable.length,candidates:audit?.candidates.length}
+  const {offline,draftDocs,...summary}=value
+  const report={...summary,offline:offline.length,watching:ws.online,unreadable:audit?.unreadable.length,candidates:audit?.candidates?.length??(audit?null:undefined)}
   const href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
   const a=document.createElement('a'); a.href=href; a.download='localmd-diagnostics.json'; a.click()
   window.setTimeout(()=>URL.revokeObjectURL(href),1000)
@@ -47,6 +47,7 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   const [align,setAlign]=useState(()=>readPref<string>('imageAlign','left',x=>aligns.some(a=>a.value===x)))
   const [prefsError,setPrefsError]=useState('')
   const [usage,setUsage]=useState<Usage>()
+  const [recycle,setRecycle]=useState<RecycleEntry[]>()
   const [loadError,setLoadError]=useState('')
   const [revision,reload]=useState(0)
   const [notice,setNotice]=useState('')
@@ -68,16 +69,18 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   useEffect(()=>{
     if(place==='home')return
     const req=new AbortController()
-    setLoadError(''); setUsage(undefined)
-    api<Usage>('/library/usage','GET',undefined,false,req.signal).then(v=>{if(!req.signal.aborted)setUsage(v)})
-      .catch(e=>{if(!req.signal.aborted)setLoadError(message(e))})
+    setLoadError(''); setUsage(undefined); setRecycle(undefined)
+    const request = place==='trash'
+      ? api<{entries:RecycleEntry[]}>('/library/recycle','GET',undefined,false,req.signal).then(v=>{if(!req.signal.aborted)setRecycle(v.entries)})
+      : api<Usage>('/library/usage','GET',undefined,false,req.signal).then(v=>{if(!req.signal.aborted)setUsage(v)})
+    request.catch(e=>{if(!req.signal.aborted)setLoadError(message(e))})
     return ()=>req.abort()
   },[place,revision])
   useEffect(()=>()=>auditRequest.current?.abort(),[])
 
   function go(next:Place) {
     auditRequest.current?.abort();setChecking(false)
-    setActionError('');setNotice('');setUsage(undefined);setLoadError('')
+    setActionError('');setNotice('');setUsage(undefined);setRecycle(undefined);setLoadError('')
     if(next==='home'&&place!=='home')returnTo.current=place
     setPlace(next)
   }
@@ -99,13 +102,13 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     catch(e){if(!req.signal.aborted)setActionError(message(e))}
     finally{if(!req.signal.aborted)setChecking(false)}
   }
-  async function restore(entry:Usage['recycled'][number]) {
+  async function restore(entry:RecycleEntry) {
     if(restoring)return
     setRestoring(entry.token);setActionError('');setNotice('')
     try {
       await api('/library/files','POST',{action:'restore',root:entry.root,token:entry.token})
     } catch(e){setActionError(message(e));setRestoring('');return}
-    setUsage(old=>old&&({...old,recycled:old.recycled.filter(r=>r.token!==entry.token||r.root!==entry.root)}))
+    setRecycle(old=>old?.filter(r=>r.token!==entry.token||r.root!==entry.root))
     setNotice('已还原 '+entry.original)
     try {await ws.refresh()}catch{setActionError('已还原，目录暂未刷新。请重新打开文库查看。')}
     finally{setRestoring('')}
@@ -143,12 +146,14 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
         {prefsError&&<p role="alert" className="panel-error-text">{prefsError}</p>}
         <nav className="lh-subpages" aria-label="文库维护">{(['maintenance','trash'] as const).map(p=><button className="lh-nav" key={p} ref={el=>{returnButton.current[p]=el}} onClick={()=>go(p)}>{titles[p]}<ChevronRight/></button>)}</nav>
       </>:loadError?<div className="lh-status"><p role="alert" className="panel-error-text">{loadError}</p><button className="plain" onClick={()=>reload(n=>n+1)}>重试</button></div>
-        :!usage?<p role="status" className="lh-status">正在读取…</p>
-        :place==='maintenance'?<>
+        :place==='maintenance'&&usage?<>
           <Group label="存储用量"><FactList items={[
             ['Markdown 文档',usage.documents+' 份 · '+sizeOf(usage.bytes)],['版本快照',usage.versions.count+' 个 · '+sizeOf(usage.versions.bytes)],
-            ['草稿与基线',usage.drafts.count+' 个 · '+sizeOf(usage.drafts.bytes)],['图片库',sizeOf(usage.images)],['数据库',sizeOf(usage.database)],['运行日志',sizeOf(usage.logs)]
+            ['草稿与基线',usage.drafts.count+' 个 · '+sizeOf(usage.drafts.bytes)],['图片库',usage.images===null?'暂不可用':sizeOf(usage.images)],['数据库',sizeOf(usage.database)],['运行日志',usage.logs===null?'暂不可用':sizeOf(usage.logs)]
           ]}/></Group>
+          {(usage.logs===null||usage.images===null)&&<p role="status" className="lh-feedback">
+            {usage.logs===null?'无法统计日志目录。':''}{usage.images===null?'无法统计图片目录。':''}其他信息仍可查看。
+          </p>}
           {usage.draftDocs.length>0&&<details className="lh-detail"><summary>含草稿的文档 · {usage.draftDocs.length}</summary>
             {usage.draftDocs.map(d=>{const file=ws.catalog.docs.find(f=>f.docId===d.doc);return file?<button key={d.doc} className="lh-draft" onClick={()=>{done();void ws.open(file,false,()=>ws.dialog('drafts'))}}><span>{fullPath(file)}</span><small>{new Date(d.modified).toLocaleString()}</small></button>:null})}
           </details>}
@@ -160,18 +165,18 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
             <button onClick={()=>exportReport(usage,audit)}>导出诊断摘要</button>
             {usage.canOpenLogs&&<button disabled={opening} onClick={()=>void openLogs()}>打开日志</button>}
           </div></Group>
-          {audit&&<details open className="lh-detail"><summary>{audit.unreadable.length} 份不可读或过大 · {audit.candidates.length} 张图片未在当前文档中找到引用</summary>
-            <p>历史版本、草稿或离线文档仍可能引用这些图片。</p>
-            {(audit.unreadable.length>0||audit.candidates.length>0)&&<ul>{audit.unreadable.map(id=><li key={'doc:'+id}>{ws.catalog.docs.find(d=>d.docId===id)?.path??'未知文档'}</li>)}{audit.candidates.map(n=><li key={'image:'+n}>{n}</li>)}</ul>}
+          {audit&&<details open className="lh-detail"><summary>{audit.unreadable.length} 份不可读或过大 · {audit.candidates===null?'图片检查未执行':audit.candidates.length+' 张图片未在当前文档中找到引用'}</summary>
+            {audit.candidates===null?<p>无法读取图片目录，文档检查结果仍可查看。</p>:<p>历史版本、草稿或离线文档仍可能引用这些图片。</p>}
+            {(audit.unreadable.length>0||!!audit.candidates?.length)&&<ul>{audit.unreadable.map(id=><li key={'doc:'+id}>{ws.catalog.docs.find(d=>d.docId===id)?.path??'未知文档'}</li>)}{audit.candidates?.map(n=><li key={'image:'+n}>{n}</li>)}</ul>}
           </details>}
-        </>:<>
-          {usage.recycled.length===0?<div className="lh-empty"><Trash2 size={20} aria-hidden="true"/><p>回收站为空</p></div>:
-            <Group label={'已删除文档 · '+usage.recycled.length}>{usage.recycled.map(r=>{
+        </>:place==='trash'&&recycle?<>
+          {recycle.length===0?<div className="lh-empty"><Trash2 size={20} aria-hidden="true"/><p>回收站为空</p></div>:
+            <Group label={'已删除文档 · '+recycle.length}>{recycle.map(r=>{
               const name=r.original.split('/').at(-1), path=[r.root,...r.original.split('/').slice(0,-1)].join('/')
               return <div className="lh-recycle" key={r.root+':'+r.token}><div><strong>{name}</strong><small title={path}>{path}</small></div><button className="lh-text" disabled={!!restoring} onClick={()=>void restore(r)}>{restoring===r.token?'正在还原…':'还原'}</button></div>
             })}</Group>}
           {notice&&<p role="status" className="lh-feedback">{notice}</p>}
-        </>}
+        </>:<p role="status" className="lh-status">正在读取…</p>}
       {place!=='home'&&actionError&&<p role="alert" className="panel-error-text">{actionError}</p>}
     </div>
   </Panel>
