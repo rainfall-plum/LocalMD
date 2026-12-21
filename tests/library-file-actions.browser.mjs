@@ -55,7 +55,8 @@ try {
         await entry.fill('索引');await entry.press('Enter')
         await dialog.getByRole('alert').waitFor();assert.equal(await entry.inputValue(),'索引');assert.equal(await readFile(path.join(root,'索引.md'),'utf8'),'# 资料目录')
       }
-      await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});await drawer()
+      if(before)await page.keyboard.press('Escape');else await page.mouse.click(2,2)
+      await dialog.waitFor({state:'hidden'});await drawer()
       if(await rootRow.getAttribute('aria-expanded')!=='true')await rootRow.click()
       const row=page.locator('.tree-body button[data-menu-doc]').filter({hasText:'城市博物馆'}).first()
       await row.press('Shift+F10');await item('重命名').click();await rects(dialog);await shot('rename')
@@ -73,7 +74,9 @@ try {
           }
           await shot('trash')
         }
-        await dialog.getByRole('button',{name:'取消',exact:true}).click()
+        if(before)await dialog.getByRole('button',{name:'取消',exact:true}).click()
+        else await page.mouse.click(2,2)
+        await dialog.waitFor({state:'hidden'})
       }
       assert.equal(await readFile(path.join(root,long),'utf8'),'Fixture original\n')
       await rootRow.press('Shift+F10');await item('目录排序…').click()

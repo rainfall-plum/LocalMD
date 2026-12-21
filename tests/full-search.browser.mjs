@@ -97,6 +97,7 @@ try{
         await dialog.getByRole('status').filter({hasText:'搜索已停止'}).waitFor()
       }
       await input.press('Escape');await dialog.waitFor({state:'hidden'})
+      await open();await page.mouse.click(2,2);await dialog.waitFor({state:'hidden'})
       await open();await input.fill('本周交接');await input.press('Enter')
       await dialog.getByRole('status').filter({hasText:'1 行匹配'}).waitFor()
       await input.press('ArrowDown');await hits.first().press('Enter');await dialog.waitFor({state:'hidden'})

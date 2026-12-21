@@ -37,6 +37,9 @@ dialog.md-panel:has(> .library-home) {
   display: inline-flex; align-items: center; justify-content: flex-end;
 }
 .library-home .lh-control > * { max-inline-size: 100%; }
+.library-home .lh-startup-choice { inline-size: 245px; }
+.library-home .lh-startup-choice .choice-trigger { inline-size: 100%; }
+.library-home .lh-startup-choice .choice-trigger > svg { flex: none; }
 .library-home .lh-travel { margin: 0; gap: 4px; }
 .library-home .lh-nav {
   width: calc(100% + 12px); padding: 3px 6px; margin-inline: -6px;

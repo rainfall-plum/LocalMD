@@ -67,7 +67,7 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
   const pathHint = action==='rename' && view.folder ? '文件夹只能在同一目录内改名。请先关闭其中已打开的编辑标签。' :
     action==='move'||action==='rename' ? '请先关闭相关编辑标签。更改路径后，请检查文档中的相对链接。' :
     '用 / 分隔已有目录；同名文件不会被覆盖。'
-  return <Panel title={labels[action]} variant={trash?'confirm':'form'} subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
+  return <Panel title={labels[action]} variant={trash?'confirm':'form'} lightDismiss subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
     <div className="dialog-content file-action-content">
       {trash ? <><p className="file-trash-path">{root}/{source}</p><p>可在「文库与工作区 → 回收站」还原此文档。</p></> :
         <form id={formId} className="file-action-form" onSubmit={e=>{e.preventDefault();void submit()}}>

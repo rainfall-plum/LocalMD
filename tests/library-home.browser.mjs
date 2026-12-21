@@ -10,7 +10,7 @@ import { createServer } from '../dist/server/server.js'
 import { loadConfig } from '../dist/server/config.js'
 
 const out=process.argv[2], temp=await mkdtemp(path.join(tmpdir(),'LocalMD-library-home-')), notes=path.join(temp,'notes')
-const file='设计评审与交接说明.md', body='# 设计评审与交接说明\n\n## 排版记录\n\n合成测试文档。\n', retired='待还原.md', restoredBytes='# 待还原\n\n仅用于隔离测试。\n'
+const file='设计评审与项目交接说明以及后续测试范围和交付清单.md', body='# 设计评审与交接说明\n\n## 排版记录\n\n合成测试文档。\n', retired='准备从隔离测试的回收站还原的非常长名称示例文档.md', restoredBytes='# 待还原\n\n仅用于隔离测试。\n'
 const sizes=[[1920,1080],[1440,900],[1366,768],[1024,768],[390,844]]
 let browser,service
 try {
@@ -55,15 +55,25 @@ try {
       const rect=await list.boundingBox();assert.ok(rect.x>=0&&rect.y>=0&&rect.x+rect.width<=width+1&&rect.y+rect.height<=height+1)
       const anchor=await combo.boundingBox()
       assert.ok(rect.x>=box.x-1 && rect.x+rect.width<=box.x+box.width+1,'menu remains inside dialog horizontally')
-      if(anchor.x+rect.width>box.x+box.width+1){
-        assert.ok(rect.x<anchor.x && Math.abs(rect.x+rect.width-box.x-box.width)<=1,'overflow shifts left exactly to dialog edge')
-      }
+      assert.ok(Math.abs(rect.x-anchor.x)<=1 && Math.abs(rect.width-anchor.width)<=1,'menu aligns to both trigger edges')
+      if(width>=1024)assert.equal(anchor.width,245,'desktop startup control is 245px wide')
+      else assert.ok(anchor.width<=245,'startup control fits on narrow screens')
+      const current=list.getByRole('option',{name:/打开当前文档/})
+      assert.equal(await current.locator('span').evaluate(el=>el.scrollWidth>el.clientWidth&&getComputedStyle(el).textOverflow==='ellipsis'),true)
+      const fullName=await current.getAttribute('title')
+      await current.click();await list.waitFor({state:'hidden'})
+      assert.equal(await combo.getAttribute('title'),fullName,'full title remains available on hover')
+      assert.equal(await combo.locator('span').evaluate(el=>el.scrollWidth>el.clientWidth&&getComputedStyle(el).textOverflow==='ellipsis'),true)
+      const chosen=await combo.boundingBox()
+      assert.equal(chosen.width,anchor.width,'long or short choices never resize the trigger')
+      await combo.press('Space');await list.waitFor()
       const separation=rect.y>=anchor.y+anchor.height ? rect.y-(anchor.y+anchor.height) : anchor.y-(rect.y+rect.height)
       assert.ok(separation>=7 && separation<=9,'8px gap from the trigger')
       const spacing=await list.getByRole('option').first().evaluate(el=>[getComputedStyle(el.parentElement).paddingTop,getComputedStyle(el).borderTopWidth,getComputedStyle(el).borderBottomWidth,getComputedStyle(el).backgroundClip])
       assert.deepEqual(spacing,['6px','2px','2px','padding-box'],'inset menu options and space between their highlights')
       await snap('startup-options')
       await combo.press('Escape');await list.waitFor({state:'hidden'});assert.ok(await dialog.isVisible())
+      await combo.press('Space');await list.getByRole('option',{name:'打开最近修改的文档',exact:true}).click()
       await toggle.focus();await page.keyboard.press('Space');assert.equal(await toggle.getAttribute('aria-checked'),'true')
       const left=dialog.getByRole('radio',{name:'左对齐',exact:true}),center=dialog.getByRole('radio',{name:'居中',exact:true})
       await left.focus();await page.keyboard.press('ArrowRight');assert.equal(await center.isChecked(),true)
@@ -120,8 +130,12 @@ try {
       }
       await b('返回文库与工作区').click();assert.equal(await b('回收站').evaluate(el=>document.activeElement===el),true)
       await combo.click();await dialog.getByRole('option',{name:'恢复上次工作区'}).click()
-      await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+      await page.mouse.click(2,2);await dialog.waitFor({state:'hidden'})
       await enter();assert.ok(await combo.getAttribute('title')==='恢复上次工作区');assert.equal(await toggle.getAttribute('aria-checked'),'true');assert.equal(await center.isChecked(),true)
+      await b('存储与维护').click();await dialog.getByRole('heading',{name:'存储与维护'}).waitFor()
+      await page.mouse.click(2,2);await dialog.waitFor({state:'hidden'})
+      await enter();await b('回收站').click();await dialog.getByRole('heading',{name:'回收站'}).waitFor()
+      await page.mouse.click(2,2);await dialog.waitFor({state:'hidden'})
       assert.deepEqual(errors,[])
       console.log('PASS',width+'×'+height,colorScheme,'home',box.width+'×'+box.height,'usage-on-demand, subviews, audit, keyboard and persistent controls')
     } finally {await ctx.close()}

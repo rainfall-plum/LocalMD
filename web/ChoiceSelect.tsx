@@ -5,7 +5,7 @@ import './choiceSelect.css'
 type Choice = { value: string; label: string }
 type Props = {
   label: string; value: string; options: readonly Choice[]; onChange: (value: string) => void
-  disabled?: boolean; id?: string; className?: string
+  disabled?: boolean; id?: string; className?: string; matchTriggerWidth?: boolean
 }
 const rowHeight = 36
 const listHeight = 250
@@ -14,7 +14,7 @@ const gap = 8
 const listInset = 6
 
 /** Native top layer keeps the list in its modal's accessibility tree without clipping it to a scroller. */
-export function ChoiceSelect({label, value, options, onChange, disabled, id, className}: Props) {
+export function ChoiceSelect({label, value, options, onChange, disabled, id, className, matchTriggerWidth = false}: Props) {
   const name = useId(), trigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false), [active, setActive] = useState(0), [offset, setOffset] = useState(0)
   const selected = options.findIndex(o => o.value === value)
@@ -44,7 +44,7 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
       const height = Math.min(listHeight, count * rowHeight + 2 * (listInset + 1))
       const upward = below < height && above > below
       const maxHeight = Math.min(height, upward ? above : below)
-      const width = Math.min(Math.max(r.width, 192), maxRight - minLeft)
+      const width = Math.min(matchTriggerWidth ? r.width : Math.max(r.width, 192), maxRight - minLeft)
       Object.assign(menu.style, {width: width+'px', maxHeight:maxHeight+'px',
         left:Math.max(minLeft,Math.min(r.left,maxRight-width))+'px', top:(upward?r.top-gap-maxHeight:r.bottom+gap)+'px'})
     }
@@ -61,7 +61,7 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
       if(menu.matches(':popover-open'))menu.hidePopover()
       buffer.current.text=''
     }
-  }, [open, count, disabled])
+  }, [open, count, disabled, matchTriggerWidth])
   useLayoutEffect(()=>{
     const el=list.current
     if(!open || !el)return

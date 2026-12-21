@@ -83,7 +83,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
     result?(result.queryKey!==queryKey?'上次搜索「'+result.term+'」：':'')+(lines?(result.limited?'显示前 ':'找到 ')+lines+' 行匹配 · '+groups.length+' 份文档':'没有找到匹配内容')+
       (result.skipped?' · 跳过 '+result.skipped+' 份不可读或过大的文档':''):options.regex?'正则模式每行检索前 2,048 个字符。':'搜索已保存的正文、标题和代码。'
   const showRecent=phase==='ready'&&recent.length>0
-  return <Panel title="全文搜索" onDismiss={done} variant="search" initialFocus={input}>
+  return <Panel title="全文搜索" onDismiss={done} lightDismiss variant="search" initialFocus={input}>
     <div className="full-search">
       <form className="full-search-form" onSubmit={e=>{e.preventDefault();void run()}}>
         <div className="full-search-box">

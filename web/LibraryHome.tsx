@@ -116,8 +116,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     try{await api('/library/logs','POST')}catch(e){setActionError(message(e))}
     finally{setOpening(false)}
   }
-  return <Panel title={titles[place]} focusKey={place} onDismiss={done}
-    leading={place==='home'?undefined:<button className="icon" type="button" title="返回文库与工作区" aria-label="返回文库与工作区" onClick={()=>go('home')}><ArrowLeft size={17}/></button>}>
+  return <Panel title={titles[place]} focusKey={place} lightDismiss onDismiss={()=>{if(!restoring)done()}}
+    leading={place==='home'?undefined:<button className="icon" type="button" title="返回文库与工作区" aria-label="返回文库与工作区" disabled={!!restoring} onClick={()=>go('home')}><ArrowLeft size={17}/></button>}>
     <div ref={body} className="dialog-content library-home" data-view={place}>
       {place==='home'?<>
         <Group label="常用操作"><div className="lh-actions">
@@ -126,7 +126,7 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
           <button onClick={()=>openTools('search')}><Search/>全文搜索</button>
         </div></Group>
         <Group label="工作区">
-          <Row label="启动时"><ChoiceSelect label="启动时" value={start} options={startupOptions} onChange={val=>savePref('startup',val,()=>{setStart(val);ws.rememberSession()})}/></Row>
+          <Row label="启动时"><ChoiceSelect label="启动时" className="lh-startup-choice" matchTriggerWidth value={start} options={startupOptions} onChange={val=>savePref('startup',val,()=>{setStart(val);ws.rememberSession()})}/></Row>
           <Row label="文档导航"><div className="lh-actions lh-travel">
             <button disabled={!ws.back.length} onClick={()=>{done();ws.travel(-1)}}><ArrowLeft/>后退</button>
             <button disabled={!ws.forward.length} onClick={()=>{done();ws.travel(1)}}>前进<ArrowRight/></button>

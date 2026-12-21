@@ -379,7 +379,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
       <button className="icon push" aria-label="全文搜索" title="全文搜索 (Ctrl + Shift + F)" onClick={()=>tools({action:'search'})}><SearchCode/></button>
       <button className="nav-settings" title="文库与工作区" onClick={()=>tools()}><BookOpen size={16}/>文库</button>
     </footer>
-    {confirmRestore && <Panel variant="confirm" title={confirmRestore==='*'?restoreLabel:'恢复当前目录排序'} leading={<RotateCcw size={18} />}
+    {confirmRestore && <Panel variant="confirm" lightDismiss title={confirmRestore==='*'?restoreLabel:'恢复当前目录排序'} leading={<RotateCcw size={18} />}
       onDismiss={() => setConfirmRestore(undefined)}>
       <div className="dialog-content">
         <p>{confirmRestore!=='*'? '将恢复「'+confirmRestore.slice(3)+'」的同级顺序，其他目录保持不变。' : pinned ? '将恢复上次固定的顺序，替换之后的排序调整。' : '将清除所有目录的手动排序，恢复默认顺序。'}</p>

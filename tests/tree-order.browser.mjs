@@ -74,7 +74,7 @@ try{
   const confirmOrder=dialog.getByRole('button',{name:'确认恢复'})
   const beforeReset=await order()
   await reset.click()
-  await dialog.getByRole('button',{name:'取消',exact:true}).click()
+  await dialog.waitFor();await page.mouse.click(2,2);await dialog.waitFor({state:'hidden'})
   assert.deepEqual(await order(),beforeReset)
   await reset.click()
   await confirmOrder.click()
@@ -173,6 +173,10 @@ try{
   await page.mouse.move(box.x+44,box.y+32,{steps:5})
   await page.mouse.move(box.x+44,viewport.y+viewport.height-5,{steps:8})
   await page.waitForFunction(()=>document.querySelector('aside > .tree-body').scrollTop>650,null,{timeout:4500})
+  // Leave the edge before reading row coordinates; the virtual list keeps
+  // scrolling every frame while the pointer is still in the edge zone.
+  await page.mouse.move(box.x+44,viewport.y+viewport.height/2)
+  await tree.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
   const target=tree.locator('[data-menu-doc]').filter({hasText:'List'}).evaluateAll(nodes=>{
     const r=document.querySelector('aside > .tree-body').getBoundingClientRect()
     const b=nodes.find(el=>el.getBoundingClientRect().top>r.top+65)
@@ -181,6 +185,7 @@ try{
   const hit=await target
   await page.mouse.move(hit.x,hit.y)
   await page.mouse.move(hit.x+1,hit.y)
+  await tree.locator('[data-drop=before]').filter({hasText:hit.name}).waitFor()
   await page.mouse.up()
   await first.waitFor()
   const list=await order()
