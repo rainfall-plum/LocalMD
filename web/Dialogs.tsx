@@ -386,6 +386,7 @@ export function Shortcuts({ onDismiss }: { onDismiss: () => void }) {
   return <Panel title="快捷键说明" onDismiss={onDismiss} lightDismiss>
     <div className="dialog-content"><dl className="panel-details shortcuts">
       <dt>搜索文件</dt><dd><kbd>Ctrl</kbd> + <kbd>K</kbd></dd>
+      <dt>退出专注或阅读模式</dt><dd><kbd>Esc</kbd></dd>
       <dt>保存原文件</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd>
       <dt>选择搜索结果</dt><dd><kbd>↑</kbd> / <kbd>↓</kbd></dd>
       <dt>打开选中的结果</dt><dd><kbd>Enter</kbd></dd>

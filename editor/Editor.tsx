@@ -16,7 +16,7 @@ export interface EditorProps extends EditorAppearance {
   jump?:{offset?:number;length?:number;anchor?:string;seq:number}
   onFollow?:(href:string)=>void
   onJumpSent?:()=>void
-  onExitFocus?:()=>void
+  onExitMode?:()=>void
   onFullSearch?:()=>void
   docId: string
   value: string
@@ -93,11 +93,11 @@ function IsolatedEditor(props: EditorProps) {
   },[])
   function appearance(p: EditorProps) {
     return {type:'appearance', reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,
-      toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch,canExitFocus:!!p.onExitFocus,accessNote:p.accessNote??'',canAccessCopy:!!p.onAccessCopy,canTakeover:!!p.onAccessTakeover}
+      toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch,canExitMode:!!p.onExitMode,accessNote:p.accessNote??'',canAccessCopy:!!p.onAccessCopy,canTakeover:!!p.onAccessTakeover}
   }
   useEffect(() => {
     port.current?.postMessage(appearance(latest.current))
-  }, [props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch,!!props.onExitFocus,props.accessNote,!!props.onAccessCopy,!!props.onAccessTakeover])
+  }, [props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch,!!props.onExitMode,props.accessNote,!!props.onAccessCopy,!!props.onAccessTakeover])
 
   // A sandbox document's clicks do not bubble to its host. While its outline
   // is open, dismiss on a real host click without eating the click or focus.
@@ -106,7 +106,11 @@ function IsolatedEditor(props: EditorProps) {
     const active=document.activeElement
     launcher.current=active instanceof HTMLElement && active!==document.body && active.tagName!=='IFRAME' ? active : null
     const outside=(e:MouseEvent)=>{if(e.button===0)latest.current.onOutlineToggle?.(false)}
-    const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing)latest.current.onOutlineToggle?.(false)}
+    const escape=(e:KeyboardEvent)=>{
+      if(e.key!=='Escape'||e.defaultPrevented||e.isComposing||e.keyCode===229||document.querySelector('dialog[open]'))return
+      e.preventDefault()
+      latest.current.onOutlineToggle?.(false)
+    }
     document.addEventListener('click',outside,true)
     document.addEventListener('keydown',escape)
     return ()=>{document.removeEventListener('click',outside,true);document.removeEventListener('keydown',escape)}
@@ -165,7 +169,7 @@ function IsolatedEditor(props: EditorProps) {
         case 'accessCopy': if(current.readOnly && current.accessNote) current.onAccessCopy?.(); return
         case 'accessTakeover': if(current.readOnly && current.accessNote) current.onAccessTakeover?.(); return
         case 'follow': if(typeof data.href==='string')current.onFollow?.(data.href);return
-        case 'exitFocus':current.onExitFocus?.();return
+        case 'exitMode':current.onExitMode?.();return
         case 'fullSearch':current.onFullSearch?.();return
         case 'position':
           if(current.onFullSearch && Number.isFinite(data.ratio)){

@@ -7,9 +7,11 @@ type Props = {
   label: string; value: string; options: readonly Choice[]; onChange: (value: string) => void
   disabled?: boolean; id?: string; className?: string
 }
-const rowHeight = 32
+const rowHeight = 36
 const listHeight = 250
 const edge = 8
+const gap = 8
+const listInset = 6
 
 /** Native top layer keeps the list in its modal's accessibility tree without clipping it to a scroller. */
 export function ChoiceSelect({label, value, options, onChange, disabled, id, className}: Props) {
@@ -34,13 +36,17 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
       const r = button.getBoundingClientRect()
       const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight
       if (!button.checkVisibility() || r.bottom < 0 || r.top > h) {setOpen(false); return}
-      const above = Math.max(0, r.top - edge - 4), below = Math.max(0, h - edge - r.bottom - 4)
-      const height = Math.min(listHeight, count * rowHeight + 10)
+      const panel = button.closest('dialog[open]')?.getBoundingClientRect()
+      const minLeft = Math.max(edge, panel?.left ?? edge)
+      const maxRight = Math.min(w - edge, panel?.right ?? w - edge)
+      if (maxRight <= minLeft) {setOpen(false); return}
+      const above = Math.max(0, r.top - edge - gap), below = Math.max(0, h - edge - r.bottom - gap)
+      const height = Math.min(listHeight, count * rowHeight + 2 * (listInset + 1))
       const upward = below < height && above > below
       const maxHeight = Math.min(height, upward ? above : below)
-      const width = Math.min(Math.max(r.width, 192), w - 2 * edge)
+      const width = Math.min(Math.max(r.width, 192), maxRight - minLeft)
       Object.assign(menu.style, {width: width+'px', maxHeight:maxHeight+'px',
-        left:Math.max(edge,Math.min(r.left,w-edge-width))+'px', top:(upward?r.top-4-maxHeight:r.bottom+4)+'px'})
+        left:Math.max(minLeft,Math.min(r.left,maxRight-width))+'px', top:(upward?r.top-gap-maxHeight:r.bottom+gap)+'px'})
     }
     place()
     let raf = 0
@@ -61,7 +67,7 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
     if(!open || !el)return
     const top=active*rowHeight, bottom=top+rowHeight
     if(top<el.scrollTop)el.scrollTop=top
-    else if(bottom>el.scrollTop+el.clientHeight-8)el.scrollTop=bottom-el.clientHeight+8
+    else if(bottom>el.scrollTop+el.clientHeight-2*listInset)el.scrollTop=bottom-el.clientHeight+2*listInset
     setOffset(el.scrollTop)
   },[open,active,count])
   function key(e: KeyboardEvent<HTMLButtonElement>){

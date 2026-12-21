@@ -152,7 +152,7 @@ function status(doc: BufferDoc) {
   return doc.savedAt ? '已写入原文件 ' + clock(doc.savedAt) : '已同步'
 }
 
-type Presentation={ exitFocus?:()=>void; full:boolean; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
+type Presentation={ exitMode?:()=>void; full:boolean; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
 function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const {warning}=doc.disk
   const large=doc.file.size>ws.session.ui.maxFileMiB*1048576
@@ -167,7 +167,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
         <Editor docId={doc.id} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href)}
-          onFullSearch={()=>tools({action:'search'})} onExitFocus={view.exitFocus} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
+          onFullSearch={()=>tools({action:'search'})} onExitMode={view.exitMode} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
@@ -240,11 +240,29 @@ function App(){
   const [focusMode,setFocusMode]=useState(false)
   useEffect(()=>{
     function toggle(){setFocusMode(v=>!v)}
-    function exit(e:KeyboardEvent){if(e.key==='Escape'&&!e.isComposing&&e.keyCode!==229&&!e.defaultPrevented&&!document.querySelector('dialog[open]'))setFocusMode(false)}
     window.addEventListener('localmd:focus',toggle)
-    window.addEventListener('keydown',exit)
-    return ()=>{window.removeEventListener('localmd:focus',toggle);window.removeEventListener('keydown',exit)}
+    return ()=>window.removeEventListener('localmd:focus',toggle)
   },[])
+  const leaveReading=useCallback(()=>{
+    setReading(false)
+    requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.document-bar .selector [aria-pressed=true], .more-wrap>button')?.focus({preventScroll:true}))
+  },[])
+  const leaveMode=useCallback(()=>{
+    if(ws.modal||document.querySelector('dialog[open]'))return
+    if(focusMode)setFocusMode(false)
+    else if(reading)leaveReading()
+  },[focusMode,reading,leaveReading])
+  useEffect(()=>{
+    if(!focusMode&&!reading)return
+    const exit=(e:KeyboardEvent)=>{
+      if(e.key!=='Escape'||e.repeat||e.defaultPrevented||e.isComposing||e.keyCode===229||
+        e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||ws.modal||document.querySelector('dialog[open], .layout-menu, .workspace-context'))return
+      e.preventDefault()
+      leaveMode()
+    }
+    window.addEventListener('keydown',exit)
+    return ()=>window.removeEventListener('keydown',exit)
+  },[focusMode,reading,leaveMode])
   const show=focusMode?false:reading?readingSidebarOpen:narrow?mobileOpen:desktopOpen
   const focusAfterClose=useRef(false)
   useLayoutEffect(()=>{
@@ -334,13 +352,13 @@ function App(){
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
         <Breadcrumb doc={doc} search={search}/>
         <div className="top-controls">
-          {focusMode&&<button className="plain" onClick={()=>setFocusMode(false)}>退出专注</button>}
+          {focusMode&&<button className="plain" title="退出专注（Esc）" aria-keyshortcuts="Escape" onClick={()=>setFocusMode(false)}>退出专注</button>}
           {doc&&<>
             <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}
               disabled={!doc.editable||doc.saving||!!doc.uploading||doc.composing||!doc.dirty} onClick={()=>void doc.save()}>
               {doc.saving?<LoaderCircle size={14} className="spin"/>:!doc.editable?<LockKeyhole size={13}/>:doc.dirty?<Save size={14}/>:<Check size={14}/>}<span>{status(doc)}</span>
             </button>
-            {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" onClick={()=>{setReading(false);requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.document-bar .selector [aria-pressed=true], .more-wrap>button')?.focus({preventScroll:true}))}}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
+            {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" title="退出阅读（Esc）" aria-keyshortcuts="Escape" onClick={leaveReading}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
               {modes.map(([mode,title,Icon])=><button key={mode} title={title} aria-label={title} aria-pressed={doc.mode===mode} disabled={doc.composing||!!doc.uploading}
                 onClick={()=>{if(doc.mode===mode)return;void doc.flush();doc.mode=mode;ws.update()}}><Icon size={15}/><span>{title}</span></button>)}
             </div>}
@@ -351,7 +369,7 @@ function App(){
       </header>
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
       {!focusMode&&<Tabs/>}
-      {doc?<DocumentView doc={doc} view={{exitFocus:focusMode?()=>setFocusMode(false):undefined,full,reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>

@@ -53,6 +53,16 @@ try {
       await snap('home')
       await combo.press('Space');const list=dialog.getByRole('listbox');await list.waitFor()
       const rect=await list.boundingBox();assert.ok(rect.x>=0&&rect.y>=0&&rect.x+rect.width<=width+1&&rect.y+rect.height<=height+1)
+      const anchor=await combo.boundingBox()
+      assert.ok(rect.x>=box.x-1 && rect.x+rect.width<=box.x+box.width+1,'menu remains inside dialog horizontally')
+      if(anchor.x+rect.width>box.x+box.width+1){
+        assert.ok(rect.x<anchor.x && Math.abs(rect.x+rect.width-box.x-box.width)<=1,'overflow shifts left exactly to dialog edge')
+      }
+      const separation=rect.y>=anchor.y+anchor.height ? rect.y-(anchor.y+anchor.height) : anchor.y-(rect.y+rect.height)
+      assert.ok(separation>=7 && separation<=9,'8px gap from the trigger')
+      const spacing=await list.getByRole('option').first().evaluate(el=>[getComputedStyle(el.parentElement).paddingTop,getComputedStyle(el).borderTopWidth,getComputedStyle(el).borderBottomWidth,getComputedStyle(el).backgroundClip])
+      assert.deepEqual(spacing,['6px','2px','2px','padding-box'],'inset menu options and space between their highlights')
+      await snap('startup-options')
       await combo.press('Escape');await list.waitFor({state:'hidden'});assert.ok(await dialog.isVisible())
       await toggle.focus();await page.keyboard.press('Space');assert.equal(await toggle.getAttribute('aria-checked'),'true')
       const left=dialog.getByRole('radio',{name:'左对齐',exact:true}),center=dialog.getByRole('radio',{name:'居中',exact:true})
