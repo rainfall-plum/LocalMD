@@ -14,6 +14,21 @@ export function buildSignature(j){
     JSON.stringify([j.assets,j.editorSHA]):null
 }
 
+// Initial catalog loading intentionally has no interactive controls. Its
+// visible status text is the measurement, not an exemption from evidence.
+function hasLoadingStatus(row){
+  if(row.state!=='loading'||row.frames.length!==1||row.frames[0].depth!==0)return false
+  const {win,text}=row.frames[0]
+  if(!Array.isArray(win)||win.length!==2||!win.every(n=>Number.isFinite(n)&&n>0)||!Array.isArray(text))return false
+  return text.some(item=>{
+    if(item?.value!=='正在读取文档目录…'||item.overflow!==false||!Array.isArray(item.range)||
+       item.range.length!==4||!item.range.every(Number.isFinite))return false
+    const [x,y,w,h]=item.range
+    return w>0&&h>0&&x>=-1&&y>=-1&&x+w<=win[0]+1&&y+h<=win[1]+1
+  })
+}
+
+
 export function inspectReportCell(cell,group,j,rows,hasScreenshot){
   const extra=group.startsWith('extra-'), expected=auditStates(extra), global=[], map=Object.create(null), stateIssues=Object.create(null)
   if(j?.key!==cellKey(cell)||j?.zoom!==cell.z||j?.physical?.[0]!==cell.w||j?.physical?.[1]!==cell.h)
@@ -37,7 +52,7 @@ export function inspectReportCell(cell,group,j,rows,hasScreenshot){
       continue
     }
     map[state]=row
-    if(!row.frames.some(f=>f.controls.length))stateIssues[state]='量测未命中任何控件'
+    if(!row.frames.some(f=>f.controls.length)&&!hasLoadingStatus(row))stateIssues[state]='量测未命中任何控件'
     else if(!Array.isArray(row.interactions))stateIssues[state]='缺少交互量测记录'
     else if(row.interactions.some(i=>!i||i.error))stateIssues[state]='交互量测失败'
     else if(row.frames.some(f=>f.issues.length)||drift(row))stateIssues[state]='几何量测不通过'

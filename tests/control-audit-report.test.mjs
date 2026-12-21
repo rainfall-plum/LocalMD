@@ -31,6 +31,27 @@ test('missing frames, empty controls and a missing screenshot cannot pass',()=>{
   assert.equal(verdict(inspect([row('settings',{frames:[{controls:[],issues:[]}]})])).value,'有问题')
   assert.deepEqual(verdict(inspect(undefined,undefined,()=>false)),{value:'有问题',reason:'缺少对应截图'})
 })
+test('initial loading can be measured without controls only if its status is actually visible',()=>{
+  const status={value:'正在读取文档目录…',range:[663.23,494.3,113.53,17],overflow:false}
+  const frame={depth:0,win:[1440,900],controls:[],text:[status],issues:[]}
+  const r=row('loading',{frames:[frame]})
+  assert.equal(verdict(inspect([r]),'loading').value,'通过')
+  for(const bad of [
+    {...frame,text:[]},
+    {...frame,depth:1},
+    {...frame,text:[{...status,value:'加载完成'}]},
+    {...frame,text:[{...status,overflow:true}]},
+    {...frame,text:[{...status,range:[0,0,0,17]}]},
+    {...frame,text:[{...status,range:[1440,0,113.53,17]}]},
+  ])assert.equal(verdict(inspect([row('loading',{frames:[bad]})]),'loading').value,'有问题')
+  assert.equal(verdict(inspect([row('settings',{frames:[frame]})])).value,'有问题')
+  assert.equal(verdict(inspect([r],undefined,()=>false),'loading').reason,'缺少对应截图')
+  const error={...r,interactions:[{error:'probe failed'}]}
+  assert.equal(verdict(inspect([error]),'loading').reason,'交互量测失败')
+  assert.equal(verdict(inspect([r],{...makeIndex(wide,[r]),zoom:125}),'loading').value,'未测')
+})
+
+
 test('layout measurement errors remain visible even when the build provenance is invalid',()=>{
   const rows=[row('settings',{interactions:[{base:[{id:1,rect:[0,0,10,20]}],readings:{hover:[[1,[0,0,12,20]]]}}]})]
   assert.deepEqual(verdict(inspect(rows),'settings','after',wide,'构建混用'),{value:'有问题',reason:'几何量测不通过'})
