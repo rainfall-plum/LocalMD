@@ -1,3 +1,4 @@
+import {installActionTooltip} from './action-tooltip'
 import {anchorPanel,trackPanels,bindTableMoves} from './context-anchor'
 import {languagePicker} from './code-languages'
 
@@ -288,17 +289,7 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
       btn.replaceChildren(label,kbd)
     }
   }
-  // Keep tooltip bubbles inside the opaque frame after toolbar wrapping,
-  // browser zoom, or opening a right-aligned contextual panel.
-  const positionTip=(event:Event)=>{
-    if(!(event.target instanceof Element))return
-    const anchor=event.target.closest<HTMLElement>('.vditor-tooltipped[aria-label]')
-    if(!anchor||!root.contains(anchor))return
-    const box=anchor.getBoundingClientRect()
-    anchor.style.setProperty('--lmd-tip-x', (box.left+box.width/2)+'px')
-  }
-  root.addEventListener('pointerover',positionTip,true)
-  root.addEventListener('focusin',positionTip,true)
+  installActionTooltip(root)
 
   // Vditor normally jumps from a code block to the text input on Alt+Enter.
   // The compact selector is the visible control unless manual entry is active.

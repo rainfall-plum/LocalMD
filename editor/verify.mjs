@@ -1,3 +1,4 @@
+import {verifyActionTooltips} from './verify-action-tooltip.mjs'
 import {verifyLiteralHtml} from './verify-literal-html.mjs'
 import {verifyPopoverPlacement} from './verify-popover-placement.mjs'
 // Run after npm run build. This fixture exercises only the production sandbox.
@@ -74,36 +75,11 @@ try {
   await state('wysiwyg',original)
   assert.equal(await editor.locator('#guard').isVisible(), false)
 
-  // The iframe top edge will clip an upstream north-facing tooltip. Test the
-  // real hover geometry rather than just checking the toolbar button label.
-  await page.evaluate(()=>window.postAppearance({theme:'light',toolbar:'full'}))
   const frameElement = page.locator('iframe')
-  for (const width of [1100, 510]) {
-    await frameElement.evaluate((el, width) => { el.style.width = width + 'px' }, width)
-    for (const action of ['undo', 'headings', 'bold', ...(width > 520 ? ['line'] : [])]) {
-      const button = editor.locator('.vditor-toolbar__item > [data-type="' + action + '"]')
-      await button.hover()
-      await button.evaluate(async el => {
-        await Promise.all(el.getAnimations({subtree:true}).map(anim => anim.finished.catch(() => {})))
-      })
-      const tip = await button.evaluate(el => {
-        const style = getComputedStyle(el, '::after')
-        const icon = el.getBoundingClientRect()
-        const translatedX = style.transform === 'none' ? 0 : new DOMMatrixReadOnly(style.transform).m41
-        const width = parseFloat(style.width) + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
-        const height = parseFloat(style.height) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
-        const x = icon.left + parseFloat(style.left) + translatedX
-        const y = icon.top + parseFloat(style.top) + parseFloat(style.marginTop)
-        return { content:style.content, label:el.getAttribute('aria-label'), opacity:Number(style.opacity),
-          x,y,width,height, iconBottom:icon.bottom, vw:innerWidth, vh:innerHeight }
-      })
-      assert.ok(tip.label && tip.content.includes(tip.label), action + ' tooltip label')
-      assert.ok(tip.opacity > 0.95 && tip.width > 0 && tip.height > 0, action + ' tooltip visible')
-      assert.ok(tip.y >= tip.iconBottom && tip.y + tip.height <= tip.vh &&
-        tip.x >= -1 && tip.x + tip.width <= tip.vw + 1, action + ' tooltip clipped: ' + JSON.stringify(tip))
-    }
-  }
-  await frameElement.evaluate(el => { el.style.width = '1100px' })
+  await verifyActionTooltips(page,editor,state,shotDir)
+  await frameElement.evaluate(el => { el.style.width = '1100px'; el.style.height = '700px' })
+  await page.evaluate(()=>window.postAppearance({theme:'light',toolbar:'full',outlineOpen:false}))
+  await state('wysiwyg',original)
   await page.mouse.move(1240, 830)
   await editor.locator('h1:visible').first().click()
   await page.keyboard.press('End')

@@ -133,11 +133,13 @@ export function placePanel(panel:HTMLElement) {
 
   let room=Math.max(1,bottom-top),y=clip((line.top+line.bottom-Math.min(height,room))/2,top,bottom-Math.min(height,room)), x=right-width
   const linkBlock=e.target.tagName==='A'?e.target.closest<HTMLElement>('p,h1,h2,h3,h4,h5,h6,li,td,th'):null
-  if(linkBlock && gutterRight+gap+width>right && gutterLeft-gap-width<left){
+  // The link form needs breathing room from prose, independent of the viewport inset.
+  const sideGap=linkBlock?20:gap, verticalGap=linkBlock?14:gap
+  if(linkBlock && gutterRight+sideGap+width>right && gutterLeft-sideGap-width<left){
     const row=inlineLineBounds(linkBlock,line)
     if(row){
       const end=Math.max(row.right,marked?.right ?? -Infinity),start=Math.min(row.left,marked?.left ?? Infinity)
-      const leftEdge=end+gap+width<=right?end+gap:start-gap-width
+      const leftEdge=end+sideGap+width<=right?end+sideGap:start-sideGap-width
       // The inline lane should not steal the click target of a neighbouring
       // code block, image, formula or table. Only check adjacent siblings.
       const obscures=[linkBlock.previousElementSibling,linkBlock.nextElementSibling].some(block=>{
@@ -149,20 +151,20 @@ export function placePanel(panel:HTMLElement) {
     }
   }
   let place='beside'
-  if(gutterRight+gap+width<=right) x=gutterRight+gap
-  else if(gutterLeft-gap-width>=left) x=gutterLeft-gap-width
+  if(gutterRight+sideGap+width<=right) x=gutterRight+sideGap
+  else if(gutterLeft-sideGap-width>=left) x=gutterLeft-sideGap-width
   else {
     // Prefer end-alignment with the writing surface, not a screen corner.
     const minY=Math.min(cell && box.height<room/2?box.top:line.top,marked?.top ?? Infinity)
     const maxY=Math.max(cell && box.height<room/2?box.bottom:line.bottom,marked?.bottom ?? -Infinity)
-    let above=Math.max(0,minY-gap-top)
-    const below=Math.max(0,bottom-maxY-gap)
-    if(!strip && Math.max(above,below)<48 && top>gap){top=gap;above=Math.max(0,minY-gap-top)}
+    let above=Math.max(0,minY-verticalGap-top)
+    const below=Math.max(0,bottom-maxY-verticalGap)
+    if(!strip && Math.max(above,below)<48 && top>gap){top=gap;above=Math.max(0,minY-verticalGap-top)}
     // If a multi-block selection fills the entire viewport, leave it visible.
     if(marked && Math.max(above,below)<24){panel.setAttribute('data-lmd-outside','');return}
     const up=above>=height || (below<height && above>below)
     room=Math.max(1,up?above:below)
-    y=up?minY-gap-Math.min(height,room):maxY+gap
+    y=up?minY-verticalGap-Math.min(height,room):maxY+verticalGap
     place=up?'above':'below'
     // If the form would cover a short following paragraph or image, see
     // whether it can sit just beyond it. Bound the lookahead to two blocks;
@@ -171,15 +173,15 @@ export function placePanel(panel:HTMLElement) {
       let next=(linkBlock??e.target).nextElementSibling
       for(let i=0;i<2 && next;i++,next=next.nextElementSibling){
         const r=next.getBoundingClientRect()
-        if(r.top<y+height && r.bottom>y && r.bottom+gap+height<=bottom){
-          y=r.bottom+gap;room=bottom-y
+        if(r.top<y+height && r.bottom>y && r.bottom+verticalGap+height<=bottom){
+          y=r.bottom+verticalGap;room=bottom-y
         } else break
       }
     }
     // A very tall image or a short, zoomed viewport can exhaust both
     // lanes; cap the form to the pane and keep the actual caret uncovered.
-    if(room<24 && !strip && right-left>width+gap && (line.left-left>width+gap||right-line.right>width+gap)){
-      x=line.left-left>width+gap?left:right-width; room=bottom-top; y=top;place='beside'
+    if(room<24 && !strip && right-left>width+sideGap && (line.left-left>width+sideGap||right-line.right>width+sideGap)){
+      x=line.left-left>width+sideGap?left:right-width; room=bottom-top; y=top;place='beside'
     }
   }
   panel.dataset.lmdPropertyPlace=place

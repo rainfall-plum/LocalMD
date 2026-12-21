@@ -1,3 +1,4 @@
+import {measureActionTip} from '../editor/verify-action-tooltip.mjs'
 // Desktop regression: fresh local service, a disposable note and real Chrome page zoom.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -75,9 +76,11 @@ for(const [width,height,zoom] of cases){
       'link fields share a left edge and width, with visible click targets: '+JSON.stringify(fields))
     const linkPosition=await panel.getAttribute('data-lmd-property-place')
     assert.ok(['beside','above','below'].includes(linkPosition),'link follows its anchor at every width')
+    const a=await link.evaluate(box),b=await panel.evaluate(box)
+    const clearance=linkPosition==='beside'?Math.max(b.x-a.x-a.width,a.x-b.x-b.width):Math.max(b.y-a.y-a.height,a.y-b.y-b.height)
+    assert.ok(clearance>=(linkPosition==='beside'?19:13), 'link form clearance: '+JSON.stringify({a,b,linkPosition,clearance}))
     if(width===1920){
-      const a=await link.evaluate(box),b=await panel.evaluate(box)
-      assert.ok(b.x>a.x+a.width&&Math.abs(a.y+a.height/2-b.y-b.height/2)<=12,JSON.stringify({a,b}))
+      assert.ok(b.x-a.x-a.width>=19&&Math.abs(a.y+a.height/2-b.y-b.height/2)<=12,JSON.stringify({a,b}))
       await shot('wide-link')
     }
 
@@ -114,6 +117,14 @@ for(const [width,height,zoom] of cases){
     assert.ok(Math.abs(geometry.lower-geometry.y-18)<4,JSON.stringify(geometry))
     assert.ok(geometry.cellHit&&!geometry.overlaps&&geometry.inPane&&geometry.controls,JSON.stringify(geometry))
     console.log('table geometry '+width+'x'+height+' @'+zoom+'% '+JSON.stringify(geometry))
+    const tableTip=panel.locator('button[data-type=down]')
+    await tableTip.hover()
+    const hint=f.locator('#lmd-action-tooltip')
+    await hint.waitFor()
+    const tipGeometry=await measureActionTip(hint,tableTip)
+    assert.equal(tipGeometry.tip.label,'下移当前行')
+    assert.equal(tipGeometry.tip.key,'Ctrl+Shift+D')
+    if(zoom===80||zoom===150)await shot('uncropped-table-tooltip')
     if(zoom===80)await shot('table-caret');
     if(zoom===150){assert.ok(['above','beside'].includes(geometry.place));await shot('last-visible-cell')}
     await f.locator('input[aria-label=行数]').focus()

@@ -37,25 +37,6 @@ button:focus-visible, summary:focus-visible {outline:2px solid var(--accent)!imp
 html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__divider,
 html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=strike],>[data-type=ordered-list],>[data-type=check],>[data-type=inline-code],>[data-type=upload],>[data-type=table],>[data-type=line]){display:none}
 html[data-toolbar=hidden] #editor .vditor-toolbar{display:none}
-#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::after{color:var(--bg-primary);background:var(--bg-tooltip)}
-/* The toolbar starts at the iframe's top edge, so its north-facing tips
-   are clipped. Keep Vditor's accessible labels; place only these tips below. */
-#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::after {
-  content: attr(aria-label); top: 100%; right: auto; bottom: auto; left: 50%;
-  margin: 5px 0 0; transform: translateX(-50%); width: max-content;
-  max-width: calc(100vw - 24px); white-space: normal;
-}
-#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::before {
-  content: ""; top: 100%; right: auto; bottom: auto; left: 50%;
-  margin: -5px 0 0 -5px; border-color: transparent transparent var(--bg-tooltip);
-}
-#editor .vditor-toolbar__item:first-child > .vditor-tooltipped[aria-label]::after {
-  left: 0; transform: none;
-}
-#editor .vditor-toolbar__item:last-child > .vditor-tooltipped[aria-label]::after {
-  right: 0; left: auto; transform: none;
-}
-
 #editor .vditor-reset {
  color:var(--text-primary);background:var(--bg-primary);font:400 16px/1.78 var(--sans);text-rendering:optimizeLegibility;caret-color:var(--accent);
  padding-block:clamp(24px,4vh,54px) max(18vh,100px)!important;
@@ -232,15 +213,6 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 }
 #editor {--panel-shadow:var(--shadow-popup);--tip-shadow:var(--shadow-popup)}
 #editor .vditor-toolbar--pin{z-index:8}
-#editor .vditor-tooltipped[aria-label]::after{
-  border-radius:var(--control-radius);background:var(--bg-tooltip);color:var(--text-on-tooltip);
-  font:12px/1.35 var(--sans);padding:5px 8px;box-shadow:var(--shadow-popup);
-}
-#editor :is(.vditor-tooltipped__n,.vditor-tooltipped__ne,.vditor-tooltipped__nw)::before{border-top-color:var(--bg-tooltip)}
-#editor :is(.vditor-tooltipped__s,.vditor-tooltipped__se,.vditor-tooltipped__sw)::before{border-bottom-color:var(--bg-tooltip)}
-#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::before{border-color:transparent transparent var(--bg-tooltip)}
-#editor .vditor-toolbar__item:has(> button[data-type=headings] + .vditor-hint[style*="display: block"]) > button::before,
-#editor .vditor-toolbar__item:has(> button[data-type=headings] + .vditor-hint[style*="display: block"]) > button::after{display:none}
 #editor .vditor-hint,#editor .vditor-panel {
   box-sizing:border-box;border:1px solid var(--border-divider);background:var(--bg-primary);
   color:var(--text-primary);border-radius:8px;box-shadow:var(--shadow-popup);font-family:var(--sans);
@@ -314,12 +286,6 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #editor .vditor-panel--none:has(>span[aria-label="提示文本"]) > span:nth-of-type(2){min-width:42%}
 #editor .vditor-panel--none:has(>[data-type=deleteColumn]) > span.vditor-tooltipped:has(>.vditor-input){flex:0 0 45px}
 #editor .vditor-panel--none:has(>[data-type=deleteColumn]) > span.vditor-tooltipped::before{text-align:center}
-#editor .vditor-panel--none > .vditor-tooltipped[aria-label]::after{
-  max-width:calc(100vw - 36px);white-space:normal;width:max-content;
-}
-#editor .vditor-panel--none > .vditor-tooltipped:first-of-type[aria-label]::after{left:0;right:auto;transform:none}
-#editor .vditor-panel--none > .vditor-tooltipped:last-of-type[aria-label]::after{right:0;left:auto;transform:none}
-
 #lmd-outline{width:min(276px,calc(100vw - 24px));padding:8px;border-radius:8px;box-shadow:var(--shadow-popup)}
 .lmd-outline-head{gap:8px;font-size:14px;padding:4px 6px 7px}
 #lmd-outline nav{max-height:min(58vh,490px)}

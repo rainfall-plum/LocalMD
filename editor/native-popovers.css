@@ -22,15 +22,25 @@
   border:1px solid var(--border-subtle);border-radius:4px;
 }
 
-/* Tooltips retain the command as accessible name and show the key on its own
-   line. Clamp relative to each real button, including wrapped narrow rows. */
-#editor :is(.vditor-toolbar__item,.vditor-panel--none) > [data-lmd-native-name].vditor-tooltipped[aria-label]::after{
-  left:50%;right:auto;transform:translateX(clamp(calc(8px - var(--lmd-tip-x,50vw)),-50%,calc(100vw - 26px - var(--lmd-tip-x,50vw) - 100%)));
-  max-width:calc(100vw - 40px);line-height:1.4;padding:5px 8px;
+/* Only real button tips migrate to the body layer. Do not remove Vditor
+   input labels and their inline shortcut badges, which are pseudo-elements
+   too, but are part of the property form. */
+#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::before,
+#editor .vditor-toolbar__item > .vditor-tooltipped[aria-label]::after,
+#editor .vditor-panel--none > button.vditor-tooltipped[aria-label]::before,
+#editor .vditor-panel--none > button.vditor-tooltipped[aria-label]::after {display:none!important}
+
+#lmd-action-tooltip{
+  position:fixed;z-index:40;box-sizing:border-box;pointer-events:none;
+  width:max-content;max-width:min(252px,calc(100vw - 14px));
+  padding:5px 8px;border-radius:var(--control-radius);
+  color:var(--text-on-tooltip);background:var(--bg-tooltip);box-shadow:var(--shadow-popup);
+  font:12px/1.4 var(--sans);overflow-wrap:anywhere;white-space:normal;
 }
-#editor :is(.vditor-toolbar__item,.vditor-panel--none) > [data-lmd-shortcut].vditor-tooltipped[aria-label]::after{
-  content:attr(aria-label) "\A" attr(data-lmd-shortcut);white-space:pre-line;
+#lmd-action-tooltip kbd:not([hidden]){
+  display:block;font:11px/1.4 var(--mono);opacity:.88;margin-top:2px;overflow-wrap:anywhere;
 }
+
 #editor .vditor-hint:not(.vditor-panel--arrow){
   max-height:min(240px,calc(100vh - 56px));overflow:auto;overscroll-behavior:contain;
 }
