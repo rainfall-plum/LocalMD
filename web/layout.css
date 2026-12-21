@@ -227,10 +227,10 @@
 .workspace-shell .tab-overflow button[aria-disabled=true] {color:var(--text-muted);opacity:.55;cursor:default;background:none}
 
 .tree-row[draggable], .tab[draggable] { position:relative; user-select:none }
-/* The reorderable tree keeps the ordinary arrow until a row is pressed or dragged. */
-aside.sidebar .tree-row[draggable="true"], aside.sidebar .tree-row[draggable="true"] > button { cursor:default }
-aside.sidebar .tree-row[draggable="true"]:is(:active,[data-drop]),
-aside.sidebar .tree-row[draggable="true"]:is(:active,[data-drop]) > button,
+/* The mouse cursor remains an arrow until pointer-driven tree sorting starts. */
+aside.sidebar .tree-row[data-sort-id], aside.sidebar .tree-row[data-sort-id] > button { cursor:default; user-select:none }
+html[data-tree-pointer-sort] .workspace-shell, html[data-tree-pointer-sort] .workspace-shell * { cursor:grabbing !important }
+html[data-tree-pointer-sort] .workspace-shell iframe { pointer-events:none }
 .tab[draggable] .tab-name:active { cursor:grabbing }
 .tree-row[data-drop]::after, .tab[data-drop]::after {
   content:''; pointer-events:none; position:absolute;

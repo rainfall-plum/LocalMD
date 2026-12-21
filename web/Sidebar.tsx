@@ -9,7 +9,8 @@ import { FileCaption, distinctParentLabels } from './navigationLabels'
 import { readPref, writePref, asBool } from './navPrefs'
 
 import { Panel, PanelActions } from './Panel'
-import { useReorder, type Move } from './useReorder'
+import type { Move } from './useReorder'
+import { useTreePointerSort } from './useTreePointerSort'
 import { groupOf, itemId, reorder, sorted, type Order } from './treeOrder'
 
 type Tree = { key: string; label: string; online: boolean; children: Map<string, Tree>; docs: Entry[] }
@@ -119,7 +120,7 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
       setOffset(viewport.current.scrollTop)
     }
   }, [locate])
-  const dragProps = useReorder('y', move)
+  const dragProps = useTreePointerSort(viewport, move)
   function handlers(row: Row) {
     if (!move) return
     const id = itemId(row)
