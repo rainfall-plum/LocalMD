@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { Check, ChevronsDownUp, ChevronDown, ChevronRight, Clock3, FileText, Folder, FolderOpen, ListTree, LockKeyhole, PanelLeftClose, Search, Settings2, X } from 'lucide-react'
 import { clock, dateTime, fullPath, nameOf, timestamp, type Catalog, type Entry } from './api'
 import { workspace as ws } from './workspace'
-import { BookOpen } from 'lucide-react'
+import { BrandMark } from './BrandMark'
 import { FileCaption, distinctParentLabels } from './navigationLabels'
 import { readPref, writePref, asBool } from './navPrefs'
 
@@ -244,7 +244,7 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
   }
   const allClosed = [...trees.keys()].every(key => !opened.has(key))
   return <aside className="sidebar" aria-label="文件导航">
-    <header className="brand"><BookOpen size={21} strokeWidth={1.7} aria-hidden="true" /><strong>LocalMD</strong>
+    <header className="brand"><BrandMark size={21} /><strong>LocalMD</strong>
       <button className="icon push" title="收起侧栏" onClick={close}><PanelLeftClose /></button>
     </header>
     <div className="search" ref={searchBox}><Search size={16} aria-hidden="true" /><input ref={input} type="text" autoComplete="off" role="combobox" aria-autocomplete="list" aria-controls={searching ? 'quick-results' : undefined} aria-describedby={searching && !rows.length ? 'quick-empty-description' : undefined} aria-expanded={searching} aria-activedescendant={searching && current >= 0 ? 'quick-result-'+current : undefined} aria-label="搜索文件" placeholder={searching?"文件名或路径":"搜索"} value={query}

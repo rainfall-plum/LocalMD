@@ -43,7 +43,7 @@ function writeKey(token:string){
 }
 async function controlExisting(){
   // A duplicate headless launch must not ask the incumbent to open a window:
-  // its browser preference belongs to the first (possibly interactive) launch.
+  // Only this invocation is headless; a later interactive launch can still open the browser.
   const headlessReuse=action==='open'&&process.env.LOCALMD_NO_BROWSER==='1'
   const wireAction=headlessReuse?'status':action
   const begin=performance.now()
@@ -92,7 +92,7 @@ async function main(){
   let shutdownRequested=false
   let closing:Promise<void>|undefined
   const open=()=>{
-    if(!server||process.env.LOCALMD_NO_BROWSER==='1')return
+    if(!server)return
     spawn(path.join(process.env.SystemRoot!,'explorer.exe'),[server.ticket()],{windowsHide:true,stdio:'ignore'}).on('error',()=>console.error('浏览器启动失败，请重试 start.bat')).unref()
   }
   const ipc=createPipe(socket=>{
@@ -163,7 +163,7 @@ async function main(){
     server.startLan()
     log?.record('service.ready')
     console.log('LocalMD 已启动并就绪：',server.origin,' 按 Ctrl+C 停止。')
-    open()
+    if(process.env.LOCALMD_NO_BROWSER!=='1')open()
   }catch(error){
     log?.record('service.start-failed',{reason:reason(error)})
     try{await server?.close()}catch{/* preserve original startup cause */}

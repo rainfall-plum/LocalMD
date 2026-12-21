@@ -38,7 +38,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .guest-icon{display:inline-grid;place-items:center;width:36px;height:36px;flex:none;background:transparent;border:0;border-radius:5px}
 .guest-reader{flex:1;width:100%;min-height:0;border:0;background:var(--bg-primary)}
 .guest-empty{flex:1;min-height:0;overflow:auto;display:grid;justify-items:center;align-content:center;padding:24px;text-align:center}
-.guest-empty svg{color:var(--text-muted)}
+.guest-empty img{display:block}
 .guest-empty h1{margin:12px 0 0;font-size:20px;line-height:1.4;font-weight:600}
 .guest-empty p,.guest-muted,.guest-pref-note{color:var(--text-muted)}
 .guest-empty p{margin:6px 0 14px}

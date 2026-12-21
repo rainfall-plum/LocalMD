@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
+import { BrandMark } from './BrandMark'
 import {
   AlertTriangle, BookOpen, Check, ChevronLeft, ChevronRight, Columns2, FileText, FolderOpen, History,
   Ellipsis, LoaderCircle, LockKeyhole, PanelLeftOpen, PenLine, RefreshCcw, Save, Search, SquarePen, X,
@@ -281,7 +282,7 @@ function App(){
   function updateWidthPreference(value:boolean){setFull(value);return tryWritePref('fullWidth',value)}
   function updateToolbarPreference(value:ToolbarMode){setToolbar(value);return tryWritePref('toolbar',value)}
   if (ws.loading || ws.fatal) return <div className="empty">
-    <img src="/mark.svg" width={44} height={44} alt="" /><h1>LocalMD</h1>
+    <BrandMark size={44} /><h1>LocalMD</h1>
     {ws.fatal ? <><p role="alert">{ws.fatal}</p><button className="plain" onClick={() => ws.retryInitialConnection()}>重新连接</button></> : <p role="status">正在读取文档目录…</p>}
   </div>
   return <div className={'app workspace-shell'+(dragging?' resizing':'')} style={{'--sidebar-width':width+'px'} as CSSProperties}>

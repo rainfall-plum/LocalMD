@@ -114,6 +114,16 @@ try{
   assert.equal((await run(['--stop'],/已停止/)).code,0)
   assert.equal((await limit(interactive.result)).code,0)
 
+  const silent=launchWith({LOCALMD_NO_BROWSER:'1',LOCALMD_TEST_BROWSER_CAPTURE:capture},['--require',preload])
+  for(let i=0;i<80&&!(await health(port));i++)await pause(50)
+  assert.equal(await health(port),true)
+  assert.equal(await captured(),2,'initial headless launch does not ask for a browser')
+  r=await limit(launchWith({LOCALMD_NO_BROWSER:'0'},[]).result);assert.equal(r.code,0,r.err)
+  for(let i=0;i<40&&(await captured())<3;i++)await pause(50)
+  assert.equal(await captured(),3,'an interactive launch authorizes the browser even after headless start')
+  assert.equal((await run(['--stop'],/已停止/)).code,0)
+  assert.equal((await limit(silent.result)).code,0)
+
   // Compatibility uses only this synthetic profile and listener. V1 sends
   // no trailing newline in replies and closes IPC before its HTTP port.
   const syntheticToken='unit-fixture-key'

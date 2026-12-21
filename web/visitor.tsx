@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BookOpen, ChevronRight, FileText, Folder, FolderOpen, PanelLeftOpen, Search, Settings2, X } from 'lucide-react'
+import { ChevronRight, FileText, Folder, FolderOpen, PanelLeftOpen, Search, Settings2, X } from 'lucide-react'
 import { incomingDocument } from './document-links'
 import VisitorReader from './VisitorReader'
+import { BrandMark } from './BrandMark'
 import { useSharedCatalog, useSharedDocument, type SharedEntry } from './visitor-data'
 import './tokens.css'
 import './visitor.css'
@@ -162,7 +163,7 @@ function GuestApp() {
   }, [shown])
   const catalogBlocked = catalog.status === 'denied' || catalog.status === 'unavailable'
   const navigation = <nav aria-label="已共享文档" className="guest-nav">
-    <div className="guest-brand"><BookOpen size={20} aria-hidden="true"/><strong>LocalMD</strong>{narrow && <button className="guest-icon" aria-label="关闭目录" onClick={() => setDrawer(false)}><X size={18}/></button>}</div>
+    <div className="guest-brand"><BrandMark size={20}/><strong>LocalMD</strong>{narrow && <button className="guest-icon" aria-label="关闭目录" onClick={() => setDrawer(false)}><X size={18}/></button>}</div>
     <label className="guest-search"><Search size={16} aria-hidden="true"/><input ref={input} type="search" aria-label="搜索共享文档"
       placeholder="搜索共享文档" value={q} onChange={e => {
         const next = e.target.value
@@ -197,7 +198,7 @@ function GuestApp() {
       </header>
       {shown ? <>{shown.truncated && <p className="guest-notice" role="status">文档较大，仅显示开头部分。</p>}
         <VisitorReader key={shown.id} docId={shown.id} value={shown.text} theme={theme} fullWidth={prefs.full} onSearch={search}/></> :
-        <section className="guest-empty" aria-live="polite"><BookOpen size={26} aria-hidden="true"/><h1>{message}</h1>
+        <section className="guest-empty" aria-live="polite"><BrandMark size={26}/><h1>{message}</h1>
           {message === '文档未共享或已移除' && <p>从目录选择其他共享文档。</p>}
           {message === '暂时无法读取此文档' && <p>连接恢复后会自动重试，当前不显示旧内容。</p>}
           {message === '暂无共享文档' && <p>此工作区还没有可供阅读的文档。</p>}

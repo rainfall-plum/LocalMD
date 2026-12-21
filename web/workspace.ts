@@ -139,8 +139,8 @@ class Workspace {
       })
       window.addEventListener('pagehide', () => this.tabs.forEach(doc => doc.release()))
     } catch (error) {
-      this.fatal = !this.session && error instanceof ApiError && error.status === 401 && incomingDocument() !== null
-        ? '请先在本机用启动脚本授权此浏览器，再回到本页点“重新连接”。文档链接本身不授予访问权限。'
+      this.fatal = !this.session && error instanceof ApiError && error.status === 401
+        ? '请在本机运行 start.bat 授权此浏览器。可直接使用新开的页面；如要回到本页，请点下方按钮。'
         : message(error)
     }
     finally { this.loading = false; this.update() }
