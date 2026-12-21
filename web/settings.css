@@ -178,7 +178,7 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-fact-section .settings-section-label { margin: 0 0 4px; }
 .md-panel-settings .settings-facts { margin: 0; padding: 0; }
 .md-panel-settings .settings-fact {
-  display: grid; grid-template-columns: minmax(96px, 28%) minmax(0, 1fr);
+  display: grid; grid-template-columns: minmax(96px, 32%) minmax(0, 1fr);
   gap: 16px; padding: 9px 0;
 }
 .md-panel-settings .settings-fact + .settings-fact { border-top: 1px solid var(--border-subtle); }

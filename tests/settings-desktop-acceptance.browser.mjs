@@ -225,6 +225,18 @@ try {
       const policy=await inspect(local,'local')
       assert.deepEqual(policy.frame,main.frame,'preferences and policies use the same dialog dimensions')
       assert.ok(policy.scroll>0,'long policy list really scrolls')
+      const columns=await local.locator('.settings-fact').evaluateAll(rows=>rows.map(row=>{
+        const rect=row.getBoundingClientRect()
+        const label=row.querySelector('.settings-fact-label').getBoundingClientRect()
+        const value=row.querySelector('.settings-fact-value').getBoundingClientRect()
+        return {label:label.left, value:value.left, right:value.right, width:rect.width, x:rect.left, end:rect.right}
+      }))
+      for(const col of columns){
+        const expected=col.x+col.width*.32+16
+        assert.ok(Math.abs(col.label-col.x)<1 && Math.abs(col.value-expected)<1 &&
+          Math.abs(col.right-col.end)<1 && Math.abs(col.value-columns[0].value)<1,JSON.stringify(col))
+      }
+      if(width===1440&&theme==='light')console.log('Read-only values shifted '+(columns[0].width*.04).toFixed(1)+' CSS px')
       await screenshot(p,prefix+'-policy')
       await local.locator('[data-setting=config]').scrollIntoViewIfNeeded()
       await screenshot(p,prefix+'-policy-end')
