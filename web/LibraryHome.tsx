@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlignCenter, AlignLeft, AlignRight, ArrowLeft, ArrowRight, ChevronRight,
   FilePlus2, FolderPlus, ListTree, Search, Trash2
 } from 'lucide-react'
-import { api, fullPath, message, sizeOf } from './api'
+import { api, ApiError, fullPath, message, sizeOf } from './api'
 import { workspace as ws } from './workspace'
 import { Panel } from './Panel'
 import { ChoiceSelect } from './ChoiceSelect'
@@ -53,6 +53,9 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   const [notice,setNotice]=useState('')
   const [actionError,setActionError]=useState('')
   const [restoring,setRestoring]=useState('')
+  const [restoreError,setRestoreError]=useState<{token:string;text:string}>()
+  const restoreErrorId=useId()
+  const failedRow=useRef<HTMLDivElement>(null)
   const [audit,setAudit]=useState<Audit>()
   const [checking,setChecking]=useState(false)
   const [opening,setOpening]=useState(false)
@@ -77,10 +80,13 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     return ()=>req.abort()
   },[place,revision])
   useEffect(()=>()=>auditRequest.current?.abort(),[])
+  useLayoutEffect(()=>{
+    if(restoreError)failedRow.current?.scrollIntoView({block:'nearest',inline:'nearest'})
+  },[restoreError])
 
   function go(next:Place) {
     auditRequest.current?.abort();setChecking(false)
-    setActionError('');setNotice('');setUsage(undefined);setRecycle(undefined);setLoadError('')
+    setActionError('');setRestoreError(undefined);setNotice('');setUsage(undefined);setRecycle(undefined);setLoadError('')
     if(next==='home'&&place!=='home')returnTo.current=place
     setPlace(next)
   }
@@ -104,12 +110,18 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   }
   async function restore(entry:RecycleEntry) {
     if(restoring)return
-    setRestoring(entry.token);setActionError('');setNotice('')
+    setRestoring(entry.token);setRestoreError(undefined);setActionError('');setNotice('')
     try {
       await api('/library/files','POST',{action:'restore',root:entry.root,token:entry.token})
-    } catch(e){setActionError(message(e));setRestoring('');return}
+    } catch(e){
+      const occupied=e instanceof ApiError && e.status===409 && e.code==='EXISTS'
+      setRestoreError({token:entry.token,text:occupied
+        ? '原位置已有同名文件或文件夹。请先移走或重命名现有项目，再重试还原。'
+        : message(e)})
+      setRestoring('');return
+    }
     setRecycle(old=>old?.filter(r=>r.token!==entry.token||r.root!==entry.root))
-    setNotice('已还原 '+entry.original)
+    setNotice('已还原 '+entry.root+'/'+entry.original)
     try {await ws.refresh()}catch{setActionError('已还原，目录暂未刷新。请重新打开文库查看。')}
     finally{setRestoring('')}
   }
@@ -173,7 +185,16 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
           {recycle.length===0?<div className="lh-empty"><Trash2 size={20} aria-hidden="true"/><p>回收站为空</p></div>:
             <Group label={'已删除文档 · '+recycle.length}>{recycle.map(r=>{
               const name=r.original.split('/').at(-1), path=[r.root,...r.original.split('/').slice(0,-1)].join('/')
-              return <div className="lh-recycle" key={r.root+':'+r.token}><div><strong>{name}</strong><small title={path}>{path}</small></div><button className="lh-text" disabled={!!restoring} onClick={()=>void restore(r)}>{restoring===r.token?'正在还原…':'还原'}</button></div>
+              const pending=restoring===r.token, error=restoreError?.token===r.token?restoreError.text:undefined
+              // Keep the active retry target focused during the request; restore() guards reentry.
+              return <div className="lh-recycle" key={r.root+':'+r.token} ref={error?failedRow:undefined}>
+                <div><strong>{name}</strong><small title={path}>{path}</small>
+                  {error&&<p id={restoreErrorId} className="panel-error-text lh-recycle-error" role="alert">{error}</p>}
+                </div>
+                <button type="button" className="lh-text" disabled={!!restoring&&!pending}
+                  aria-disabled={pending||undefined} aria-describedby={error?restoreErrorId:undefined}
+                  onClick={()=>void restore(r)}>{pending?'正在还原…':'还原'}</button>
+              </div>
             })}</Group>}
           {notice&&<p role="status" className="lh-feedback">{notice}</p>}
         </>:<p role="status" className="lh-status">正在读取…</p>}

@@ -87,6 +87,10 @@ dialog.md-panel:has(> .library-home) {
 .library-home .lh-recycle strong, .library-home .lh-recycle small { display: block; overflow-wrap: anywhere; }
 .library-home .lh-recycle strong { font-weight: 500; }
 .library-home .lh-recycle button { flex-shrink: 0; }
+.library-home .lh-recycle button[aria-disabled=true] {
+  background: none; color: var(--text-muted); cursor: not-allowed; opacity: .65; filter: none;
+}
+.library-home .lh-recycle-error { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 .library-home .lh-empty, .library-home .lh-status {
   display: flex; align-items: center; gap: 10px; min-height: 56px; color: var(--text-secondary);
 }
