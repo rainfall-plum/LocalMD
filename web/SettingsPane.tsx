@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react'
 import type { ThemePreference } from './theme'
 import type { ToolbarMode } from './navPrefs'
 import { workspace as ws } from './workspace'
+import { CopyPath } from './filePaths'
 import { LanSettings, useLanStatus, type LanStatus } from './lanControls'
 import { policyGroups, preferenceGroups, type PolicyId } from './settingsIndex'
 
@@ -37,7 +38,7 @@ function policyFor(id:PolicyId,lan?:LanStatus): PolicyFact | undefined {
     case 'roots': return {value:ws.catalog.roots.length?<ul className="settings-roots">{ws.catalog.roots.map(root=>
       <li className="settings-root" key={root.id}>
         <div><strong translate="no">{root.id}</strong><span className="root-access" data-offline={!root.online||undefined}>{!root.online?'离线':root.access==='edit'?'可编辑':'只读'}</span></div>
-        <code translate="no">{root.path}</code>
+        <CopyPath path={root.path} action="复制目录路径" />
       </li>)}</ul>:'未配置监听目录'}
     case 'scan': return {value:policy.recursive?'包含子目录':'仅根目录',detail:<code translate="no">{policy.extensions.join('、')}</code>}
     case 'excludes': return {value:'文件名规则 '+number.format(policy.excludedFiles)+' 条，目录名 '+number.format(policy.excludedDirs)+' 个',detail:'不读取命中文件的正文。'}

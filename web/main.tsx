@@ -11,6 +11,7 @@ import Sidebar from './Sidebar'
 import { FileCaption, distinctParentLabels } from './navigationLabels'
 import Dialogs, { Copy } from './Dialogs'
 import { LayoutMenu } from './LayoutMenu'
+import { CopyPath, copyValue, nativePath } from './filePaths'
 import { WorkspaceMenus } from './WorkspaceMenus'
 import { readPref, writePref, tryWritePref, asBool, asToolbar, type ToolbarMode } from './navPrefs'
 import { useTheme } from './theme'
@@ -146,7 +147,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const canTakeover=doc.disk.access==='edit'&&!doc.lease&&!doc.acquiring&&!doc.leaseUncertain&&!doc.missing
   const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':doc.disk.access!=='edit'?(doc.disk.warning||'当前文档只读'):canTakeover?'当前标签只读，其他标签可能正在编辑。':''
   const takeover=()=>{if(ws.active===doc && doc.disk.access==='edit'&&!doc.lease&&!doc.acquiring&&!doc.missing&&!doc.leaseUncertain)ws.dialog('takeover')}
-  const copy=()=>{if(ws.active===doc)void navigator.clipboard.writeText(doc.text).then(()=>ws.notify('已复制正文')).catch(()=>ws.notify('无法访问剪贴板',true))}
+  const copy=()=>{if(ws.active===doc)void copyValue(doc.text, { success: '已复制正文' })}
   const showHost=large||!!(warning&&!doc.text)||view.reading||view.toolbar==='hidden'
   return <>
     <Notices doc={doc} />
@@ -167,7 +168,8 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   </>
 }
 
-function Breadcrumb({label,search}:{label?:string;search:(term:string)=>void}) {
+function Breadcrumb({doc,search}:{doc?:BufferDoc;search:(term:string)=>void}) {
+  const label = doc?.label
   const segments=label?.split('/')??[], name=segments.at(-1), parents=segments.slice(0,-1)
   return <nav className="breadcrumb" aria-label="当前位置" title={label}>
     {parents.length>0&&<div className="crumb-parents">
@@ -177,7 +179,7 @@ function Breadcrumb({label,search}:{label?:string;search:(term:string)=>void}) {
       </div>)}
     </div>}
     <div className="crumb-current">{parents.length>0&&<ChevronRight size={12} aria-hidden="true"/>}
-      <span className="truncate" aria-current={name?'page':undefined} title={name}>{name??'工作区'}</span>
+      {doc && name ? <CopyPath path={nativePath(doc.file.rootId, doc.file.path)} action="复制文件路径" compact current>{name}</CopyPath> : <span className="truncate">工作区</span>}
     </div>
   </nav>
 }
@@ -295,7 +297,7 @@ function App(){
     <main inert={narrow&&mobileOpen || undefined}>
       <header className="document-bar">
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
-        <Breadcrumb label={doc?.label} search={search}/>
+        <Breadcrumb doc={doc} search={search}/>
         <div className="top-controls">
           {doc&&<>
             <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}

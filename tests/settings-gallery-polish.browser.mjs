@@ -75,7 +75,7 @@ try {
       assert.ok(Math.abs((await dialog.boundingBox()).height-heightBefore)<.5)
       await dialog.getByRole('button',{name:/^本机配置/}).click()
       await dialog.getByRole('heading',{name:'本机配置',exact:true}).waitFor()
-      assert.equal(await dialog.locator('.settings-policy :is(button,input,select)').count(),0,'server policy is read-only')
+      assert.equal(await dialog.locator('.settings-policy :is(button:not(.path-copy-button),input,select)').count(),0,'server policy is read-only')
       await dialog.getByRole('button',{name:'返回设置',exact:true}).click()
       await dialog.getByRole('heading',{name:'设置',exact:true}).waitFor()
       const toggle = dialog.getByRole('switch', { name: '全宽显示' })

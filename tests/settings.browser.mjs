@@ -58,6 +58,11 @@ try{
   const newPage=async context=>{
     await context.route(url=>/^https?:/.test(url.href)&&url.origin!==service.origin,route=>{blocked.push(route.request().url());return route.abort()})
     const page=await context.newPage()
+    await page.addInitScript(()=>{
+      const values=[]
+      Object.defineProperty(window,'settingsCopiedPaths',{value:values})
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{values.push(value)}}})
+    })
     page.on('pageerror',error=>errors.push(error.message))
     await page.goto(service.ticket())
     await page.locator('iframe').waitFor()
@@ -69,6 +74,9 @@ try{
     try{
       const page=await newPage(context)
       await page.waitForFunction(scheme=>document.documentElement.dataset.theme===scheme,colorScheme)
+      const sidebarSettings=page.getByRole('button',{name:'设置',exact:true})
+      const opener=(await sidebarSettings.isVisible())?sidebarSettings:page.getByRole('button',{name:'更多',exact:true})
+      const originalOpener=await opener.elementHandle()
       const dialog=await open(page)
       assert.equal(await dialog.getByRole('tab').count(),0,'settings has no category tabs')
       assert.equal(await dialog.getByRole('textbox').count(),0,'settings has no search box')
@@ -108,7 +116,7 @@ try{
       assert.ok(await local.getByRole('heading',{name:'本机配置',exact:true}).evaluate(el=>el===document.activeElement),'local view heading receives focus')
       assert.equal(await local.locator('.panel-header .settings-badge').innerText(),'只读','local policy badge is visible')
       const policy=local.getByRole('region',{name:'本机配置详情',exact:true})
-      assert.equal(await policy.locator(':is(button,input,textarea,select,[contenteditable=true],[role=switch])').count(),0,'server policy is read-only')
+      assert.equal(await policy.locator(':is(button:not(.path-copy-button),input,textarea,select,[contenteditable=true],[role=switch])').count(),0,'server policy is read-only')
       assert.equal(await local.getByRole('radio').count(),0,'hidden preferences are excluded from the accessibility tree')
       await local.getByText(notes,{exact:true}).waitFor()
       await local.getByText('离线',{exact:true}).waitFor()
@@ -133,10 +141,23 @@ try{
       assert.equal(after.y,before.y,'header stays pinned while reading policies')
       assert.ok(last.y>=after.y+after.height-1 && last.y+last.height<=frame.y+frame.height+1,'final policy row is visible')
       const back=local.getByRole('button',{name:'返回设置',exact:true})
+      const rootPaths=[notes,readOnly,offline]
+      const pathButton=value=>policy.getByRole('button',{name:'复制目录路径：'+value,exact:true})
+      assert.equal(await policy.locator('.path-copy-button').count(),rootPaths.length)
+      for(const value of rootPaths){
+        await page.keyboard.press('Tab')
+        assert.ok(await pathButton(value).evaluate(e=>e===document.activeElement&&e.matches(':focus-visible')),'Tab reaches each copy button in order with a visible focus ring')
+        if(value===notes){
+          await page.keyboard.press('Space')
+          await policy.locator('[data-copy-state=success]').waitFor()
+          assert.deepEqual(await page.evaluate(()=>settingsCopiedPaths),[notes],'keyboard copies the exact root path once, without editing or replacing system clipboard')
+          assert.deepEqual(await local.boundingBox(),box,'copy feedback does not change the modal size')
+        }
+      }
       await page.keyboard.press('Tab')
-      assert.ok(await back.evaluate(e=>e===document.activeElement),'Tab wraps to the first visible control')
+      assert.ok(await back.evaluate(e=>e===document.activeElement),'Tab wraps from the last path to the first visible control')
       await page.keyboard.press('Shift+Tab')
-      assert.ok(await policy.evaluate(e=>e===document.activeElement),'Shift+Tab wraps without reaching hidden preferences')
+      assert.ok(await pathButton(offline).evaluate(e=>e===document.activeElement),'Shift+Tab wraps to the last path without reaching hidden preferences')
       if(width===1440 && colorScheme==='light'){
         for(const viewport of [{width:1024,height:280},{width:390,height:844},{width:320,height:360}]){
           await page.setViewportSize(viewport)
@@ -157,6 +178,8 @@ try{
       assert.ok(await dialog.getByRole('heading',{name:'设置',exact:true}).evaluate(el=>el===document.activeElement),'returning to settings focuses its title')
       await page.keyboard.press('Escape')
       await dialog.waitFor({state:'hidden'})
+      const restore=(await originalOpener.evaluate(el=>el.isConnected))?opener:page.getByRole('button',{name:'更多',exact:true})
+      assert.ok(await restore.evaluate(el=>el===document.activeElement),'Escape restores focus to the opener, or its documented fallback if a responsive resize removed it')
     }finally{await context.close()}
   }
 

@@ -2,15 +2,7 @@ import { Clipboard, Copy, FileText, Images, X } from 'lucide-react'
 import { docPath, fullPath, nameOf, readSnapshot, message, type Entry } from './api'
 import { BufferDoc, workspace as ws } from './workspace'
 import { DocumentShareItem } from './lanControls'
-export function nativePath(rootId:string,path:string){
-  const root=ws.catalog.roots.find(r=>r.id===rootId)
-  if(!root)return rootId+(path?'/'+path:'')
-  const sep=root.path.includes('\\')?'\\':'/'
-  return path?root.path.replace(/[\\/]+$/,'')+sep+path.replace(/[\\/]/g,sep):root.path
-}
-export async function copyValue(value:string){
-  try{await navigator.clipboard.writeText(value);ws.notify('已复制')}catch{ws.notify('无法访问剪贴板，请检查浏览器权限。',true)}
-}
+import { copyValue, nativePath } from './filePaths'
 export type DocPanel='info'|'images'
 export function DocumentActions({file,currentLabel,run,onPanel}:{
   file:Entry; currentLabel:boolean; run:(f:()=>void)=>void; onPanel:(type:DocPanel,doc:BufferDoc)=>void

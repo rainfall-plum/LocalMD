@@ -4,6 +4,7 @@ import { AlertTriangle, ArchiveRestore, ArrowDown, ArrowLeft, Check, Copy as Cop
 import { api, archivedImage, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
 import { imageTargets, replaceImage } from './imageRefs'
 import { type BufferDoc, workspace as ws } from './workspace'
+import { CopyPath, copyValue, nativePath } from './filePaths'
 
 import SettingsPane, { type SettingsView, type WorkspacePreferences } from './SettingsPane'
 import './dialogs.css'
@@ -12,10 +13,10 @@ import './settings.css'
 const dismiss = () => ws.dialog()
 
 type PanelProps = {
-  title: ReactNode; children: ReactNode; subtitle?: string; context?: string; wide?: boolean; variant?: 'settings'
+  title: ReactNode; children: ReactNode; subtitle?: string; copySubtitle?: string; subtitleAction?: string; context?: string; wide?: boolean; variant?: 'settings'
   onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string
 }
-export function Panel({ title, subtitle, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey }: PanelProps) {
+export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const pointerOutside = useRef(false)
@@ -78,7 +79,7 @@ export function Panel({ title, subtitle, context, children, wide = false, varian
               {badge}
             </div>
           : <h2 ref={heading} tabIndex={-1} id={id}>{title}</h2>}
-        {subtitle && <p className="panel-subtitle" title={subtitle}>{subtitle}</p>}
+        {subtitle && <p className="panel-subtitle" title={subtitle}>{copySubtitle ? <CopyPath path={copySubtitle} action={subtitleAction}>{subtitle}</CopyPath> : subtitle}</p>}
         {context && <p className="panel-context" id={id + '-context'}>{context}</p>}
       </div>
       <button type="button" className="icon panel-close" title="关闭" aria-label="关闭对话框" onClick={onDismiss}><X /></button>
@@ -176,7 +177,7 @@ function Conflict({ doc }: { doc: BufferDoc }) {
     finally { setBusy(false) }
   }
   const unavailable = !doc.writable || stale || busy
-  return <Panel wide onDismiss={leave} title={<><AlertTriangle size={19} /> 处理外部修改</>} subtitle={doc.label}
+  return <Panel wide onDismiss={leave} title={<><AlertTriangle size={19} /> 处理外部修改</>} subtitle={doc.label} copySubtitle={nativePath(doc.file.rootId, doc.file.path)}
     context="磁盘内容已更改，自动保存已暂停。">
     <div className="dialog-content conflict">
       {stale && <div className="panel-callout panel-warning">
@@ -271,7 +272,7 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
   }
   const emptyHistory = !drafts && !error && entries?.length === 0
   return <Panel wide={!emptyHistory} lightDismiss={!pending && !busy} onDismiss={leave}
-    title={<><FileClock size={19} /> {drafts ? '恢复草稿' : '版本历史'}</>} subtitle={doc.label}
+    title={<><FileClock size={19} /> {drafts ? '恢复草稿' : '版本历史'}</>} subtitle={doc.label} copySubtitle={nativePath(doc.file.rootId, doc.file.path)}
     context={drafts ? '草稿可恢复到编辑区，不会直接写入原文件。' : entries?.length ? '选择一个历史版本，先比对，再决定是否恢复。' : undefined}>
     <div className={'dialog-content history' + (emptyHistory ? ' empty-history' : '')}>
       {error && <p className="panel-callout panel-error" role="alert">{error}</p>}
@@ -349,6 +350,8 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
   return <Panel wide={!!preview || !!proposal || paths.length > 2} lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : onDismiss}
     title={<><Images size={19} /> {preview ? '图片预览' : proposal ? '确认图片引用' : '文档图片'}</>}
     subtitle={preview?.path ?? proposal?.path ?? doc.label}
+    copySubtitle={preview?.path ?? proposal?.path ?? nativePath(doc.file.rootId, doc.file.path)}
+    subtitleAction={preview || proposal ? '复制图片引用' : '复制文件路径'}
     context={preview ? undefined : proposal ? '先比对引用。应用只会修改编辑区，不会直接写入原文件。' : '查看当前文档引用的图片和集中库状态。'}>
     <div className="dialog-content media-content">
       {error && <p className="bad" role="alert">{error}</p>}
@@ -359,7 +362,7 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
           {item.src ? <button className="image-thumb" aria-label={'预览 ' + item.path}
             ref={el => { if (el) thumbs.current.set(item.path, el); else thumbs.current.delete(item.path) }}
             onClick={() => { setActualSize(false); setPreviewPath(item.path) }}><img src={item.src} alt="" /></button> : <span className="gallery-unavailable" aria-hidden="true"><ImageOff size={18} /></span>}
-          <span className="gallery-path" title={item.path}>{item.path}</span>
+          <div className="gallery-path"><CopyPath path={item.path} action="复制图片引用">{item.path}</CopyPath></div>
           {!item.src && <p className="bad">{item.error}</p>}
           {item.src && (!item.managed ? <small className="bad">集中库不可用</small> : item.path === item.managed
             ? <small><Check size={13} /> 已入库</small>
@@ -395,7 +398,7 @@ function CloseDocument({ doc }: { doc: BufferDoc }) {
     } catch (e) { setError(message(e)) }
     finally { setPending(undefined) }
   }
-  return <Panel title={<><FileText size={18} /> 关闭文档</>} subtitle={doc.label} onDismiss={() => { if (!busy) dismiss() }}
+  return <Panel title={<><FileText size={18} /> 关闭文档</>} subtitle={doc.label} copySubtitle={nativePath(doc.file.rootId, doc.file.path)} onDismiss={() => { if (!busy) dismiss() }}
     context="编辑区的修改尚未写入原文件。">
     <div className="dialog-content">
       <dl className="panel-details close-details">
@@ -430,7 +433,7 @@ export default function Dialogs({ preferences }: { preferences: WorkspacePrefere
   if(review){
     const changed=review.docs.filter(d=>d.dirty||d.conflict)
     return <Panel title="关闭标签" subtitle={`将关闭 ${review.docs.length} 个标签`} context="以下修改尚未写入原文件。保存失败时，所有标签都会保留。" onDismiss={()=>ws.cancelCloseReview()}>
-      <div className="dialog-content"><ul className="close-review-list">{changed.map(d=><li key={d.id}>{d.label}{d.conflict?'（外部修改）':''}</li>)}</ul>
+      <div className="dialog-content"><ul className="close-review-list">{changed.map(d=><li key={d.id}><CopyPath path={nativePath(d.file.rootId, d.file.path)} action="复制文件路径">{d.label}</CopyPath>{d.conflict?'（外部修改）':''}</li>)}</ul>
         {review.error&&<p role="alert" className="panel-callout panel-error">{review.error}</p>}</div>
       <PanelActions detail={review.busy?<Busy>正在处理…</Busy>:'保留草稿不会写入原文件。'} secondary={<button className="plain" disabled={review.busy} onClick={()=>ws.cancelCloseReview()}>取消</button>}>
         <button className="plain" disabled={review.busy} onClick={()=>void ws.resolveCloseReview('draft')}>保留草稿并关闭</button>
@@ -442,7 +445,7 @@ export default function Dialogs({ preferences }: { preferences: WorkspacePrefere
   if (ws.modal === 'history' || ws.modal === 'drafts') return <History key={doc.id + ws.modal} doc={doc} drafts={ws.modal === 'drafts'} />
   if (ws.modal === 'conflict' && doc.conflict) return <Conflict key={doc.id} doc={doc} />
   if (ws.modal === 'images') return <ImageLibrary key={doc.id} doc={doc} />
-  if (ws.modal === 'takeover') return <Panel title={<><FileText size={18} /> 接管编辑权</>} subtitle={doc.label}
+  if (ws.modal === 'takeover') return <Panel title={<><FileText size={18} /> 接管编辑权</>} subtitle={doc.label} copySubtitle={nativePath(doc.file.rootId, doc.file.path)}
     context="其他标签页会转为只读。">
     <div className="dialog-content"><p>接管后会重新核对磁盘内容。其他标签页中尚未保存的草稿可以单独恢复。</p></div>
     <PanelActions><button className="plain" onClick={dismiss}>取消</button><button className="primary" onClick={() => { dismiss(); void doc.acquire(true) }}>确认接管</button></PanelActions>
@@ -452,18 +455,16 @@ export default function Dialogs({ preferences }: { preferences: WorkspacePrefere
 }
 
 export function Copy({ doc }: { doc: BufferDoc }) {
-  return <button className="text-button" onClick={() => void navigator.clipboard.writeText(doc.text).then(() => ws.notify('已复制正文')).catch(() => ws.notify('无法访问剪贴板', true))}><CopyIcon size={14} /> 复制正文</button>
+  return <button className="text-button" onClick={() => void copyValue(doc.text, { success: '已复制正文' })}><CopyIcon size={14} /> 复制正文</button>
 }
 
 export function DocumentInfo({ doc, onDismiss }: { doc: BufferDoc; onDismiss: () => void }) {
   const format = doc.disk.format
-  const root = ws.catalog.roots.find(entry => entry.id === doc.file.rootId)
-  const separator = root?.path.includes('\\') ? '\\' : '/'
-  const path = root ? root.path.replace(/[\\/]+$/, '') + separator + doc.file.path.replaceAll('/', separator) : doc.label
+  const path = nativePath(doc.file.rootId, doc.file.path)
   return <Panel title={<><FileText size={18} /> 文档信息</>} onDismiss={onDismiss} lightDismiss>
     <div className="dialog-content"><dl className="panel-details">
       <dt>文件名</dt><dd>{nameOf(doc.file)}</dd>
-      <dt>文件路径</dt><dd><code>{path}</code></dd>
+      <dt>文件路径</dt><dd><CopyPath path={path} action="复制文件路径" /></dd>
       <dt>磁盘大小</dt><dd>{sizeOf(doc.file.size)}</dd>
       <dt>最后修改</dt><dd>{dateTime(timestamp(doc.file.mtimeNs))}</dd>
       <dt>编码 / 换行</dt><dd>{format ? (format.bom ? 'UTF-8 BOM' : 'UTF-8') + ' · ' + (format.eol === '\r\n' ? 'CRLF' : format.eol === '\r' ? 'CR' : 'LF') : '不可用'}</dd>

@@ -189,7 +189,7 @@ try {
       await local.locator('.panel-header .settings-badge').filter({hasText:'只读'}).waitFor()
       await local.getByText(alias,{exact:true}).waitFor()
       await local.getByText(longDir,{exact:true}).waitFor()
-      assert.equal(await local.locator('.settings-policy :is(button,input,textarea,select,[contenteditable=true],[role=switch])').count(),0)
+      assert.equal(await local.locator('.settings-policy :is(button:not(.path-copy-button),input,textarea,select,[contenteditable=true],[role=switch])').count(),0)
       const policy=await inspect(local,'local')
       assert.deepEqual(policy.frame,main.frame,'preferences and policies use the same dialog dimensions')
       assert.ok(policy.scroll>0,'long policy list really scrolls')

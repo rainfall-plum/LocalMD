@@ -1,3 +1,5 @@
+import {placeProperty,propertyInlineSize} from './property-placement'
+
 /** Context controls and their anchors live in the same opaque iframe: all
  * geometry below is in iframe viewport CSS pixels, not host coordinates. */
 type Entry = {
@@ -91,6 +93,51 @@ function inlineLineBounds(block:HTMLElement|null,line:DOMRect) {
   }
   if(Number.isFinite(left) && right>left)return {left,right}
 }
+/** A rendered code block has no edit caret. The fallback line describes
+ * its header, which can be above painted glyphs that still need clear space. */
+function paintedCodeBounds(e:Entry,view:{top:number;bottom:number}){
+  if(e.target.dataset.type!=='code-block')return
+  const source=e.target.querySelector<HTMLElement>(':scope > .vditor-wysiwyg__pre > code')
+  if(source?.contains(e.caret?.startContainer??null)&&e.caret?.getBoundingClientRect().height)return
+  const preview=e.target.querySelector<HTMLElement>(':scope > .vditor-wysiwyg__preview code')
+  const code=preview?.getClientRects().length?preview:source
+  if(!code)return
+  const rect=code.getBoundingClientRect()
+  const visibleHeight=Math.min(rect.bottom,view.bottom)-Math.max(rect.top,view.top)
+  // Bound painting work: actual editing follows the live caret; very long
+  // previews keep the existing local anchor rather than scanning all lines.
+  if(visibleHeight<=0||rect.height>Math.max(120,(view.bottom-view.top)*.6)||code.childElementCount>128)return
+  const range=document.createRange()
+  range.selectNodeContents(code)
+  const glyphs=range.getBoundingClientRect()
+  if(!glyphs.height)return
+  const top=Math.max(view.top,glyphs.top),bottom=Math.min(view.bottom,glyphs.bottom)
+  if(bottom>top)return {top,bottom}
+}
+function propertyBlock(target:HTMLElement) {
+  return target.tagName==='A'?target.closest<HTMLElement>('p,h1,h2,h3,h4,h5,h6,li,td,th')??target
+    :target.tagName==='IMG'?target.closest<HTMLElement>('figure,p')??target:target
+}
+function neighbouringControls(block:HTMLElement,keepFollowingText:boolean) {
+  const boxes:DOMRect[]=[]
+  const interactive='table,pre,img,figure,[data-type=code-block],[data-type=math-block],p:has(>img),ul:has(>li[data-lmd-fold])'
+  for(const dir of ['previousElementSibling','nextElementSibling'] as const){
+    let next=block[dir]
+    for(let i=0;i<2&&next;i++,next=next[dir]){
+      // Preserve the next short prose target after a code block as well; it
+      // is the normal mouse exit from code properties on a narrow screen.
+      if(next.matches(interactive)||keepFollowingText&&i===0&&dir==='nextElementSibling'&&next.matches('p'))
+        boxes.push(next.getBoundingClientRect())
+    }
+  }
+  return boxes
+}
+function applyPosition(panel:HTMLElement,side:string,x:number,y:number,room:number) {
+  panel.dataset.lmdPropertyPlace=side
+  panel.style.setProperty('--lmd-anchor-x',x+'px')
+  panel.style.setProperty('--lmd-anchor-y',y+'px')
+  panel.style.setProperty('--lmd-anchor-room',room+'px')
+}
 export function anchorPanel(panel:HTMLElement,target:HTMLElement) {
   const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
   if(!area){entries.delete(panel); delete panel.dataset.lmdAnchor; return}
@@ -108,86 +155,79 @@ export function placePanel(panel:HTMLElement) {
   if(e.target.tagName==='TABLE')updateMoves(panel,e.target,e.area)
   const line=visibleLine(e),pane=e.area.getBoundingClientRect()
   const gap=6, bottom=Math.min(pane.bottom,innerHeight)-gap
-  let top=Math.max(pane.top,0)+gap
+  const top=Math.max(pane.top,0)+gap
   const left=Math.max(pane.left,0)+gap,right=Math.min(pane.right,innerWidth)-gap
   const outside=line.bottom<=top-gap||line.top>=bottom+gap||line.right<left-gap||line.left>right+gap
   panel.toggleAttribute('data-lmd-outside',outside)
   if(outside)return
-  // Read the intrinsic height even when a previous placement constrained it.
-  // Fixed positioning does not affect the scrollable Markdown layout.
-  const width=panel.offsetWidth, height=panel.offsetHeight + Math.max(0,panel.scrollHeight-panel.clientHeight)
-  if(!width||!height)return
   const strip=panel.hasAttribute('data-lmd-action-strip')
   const cell=e.cell?.isConnected?e.cell:undefined
   const box=(cell??e.target).getBoundingClientRect()
-  const isInline=['A','IMG','SUP','SPAN'].includes(e.target.tagName)
-  const pad=getComputedStyle(e.area)
-  const columnL=pane.left+(parseFloat(pad.paddingLeft)||0), columnR=pane.right-(parseFloat(pad.paddingRight)||0)
-  // Keep a full writing column clear if there is a gutter. For a table,
-  // the active cell itself is the protected region, not the entire table.
   const sel=getSelection()
   const marked=sel && !sel.isCollapsed && sel.rangeCount && e.area.contains(sel.anchorNode) && e.area.contains(sel.focusNode)
     ?sel.getRangeAt(0).getBoundingClientRect():undefined
-  let gutterRight=Math.max(cell?box.right:Math.max(isInline?columnR:box.right,line.right),marked?.right ?? -Infinity)
-  let gutterLeft=Math.min(cell?box.left:Math.min(isInline?columnL:box.left,line.left),marked?.left ?? Infinity)
-
-  let room=Math.max(1,bottom-top),y=clip((line.top+line.bottom-Math.min(height,room))/2,top,bottom-Math.min(height,room)), x=right-width
-  const linkBlock=e.target.tagName==='A'?e.target.closest<HTMLElement>('p,h1,h2,h3,h4,h5,h6,li,td,th'):null
-  // The link form needs breathing room from prose, independent of the viewport inset.
-  const sideGap=linkBlock?20:gap, verticalGap=linkBlock?14:gap
-  if(linkBlock && gutterRight+sideGap+width>right && gutterLeft-sideGap-width<left){
-    const row=inlineLineBounds(linkBlock,line)
-    if(row){
-      const end=Math.max(row.right,marked?.right ?? -Infinity),start=Math.min(row.left,marked?.left ?? Infinity)
-      const leftEdge=end+sideGap+width<=right?end+sideGap:start-sideGap-width
-      // The inline lane should not steal the click target of a neighbouring
-      // code block, image, formula or table. Only check adjacent siblings.
-      const obscures=[linkBlock.previousElementSibling,linkBlock.nextElementSibling].some(block=>{
-        if(!block?.matches('table,pre,[data-type=code-block],[data-type=math-block],p:has(>img)'))return false
-        const r=block.getBoundingClientRect()
-        return r.left<leftEdge+width && r.right>leftEdge && r.top<y+Math.min(height,room) && r.bottom>y
-      })
-      if(leftEdge>=left && !obscures){gutterRight=end;gutterLeft=start}
+  if(!strip) {
+    const view={left:Math.max(0,pane.left),right:Math.min(innerWidth,pane.right),top:Math.max(0,pane.top),bottom:Math.min(innerHeight,pane.bottom)}
+    panel.style.setProperty('--lmd-property-max-width',propertyInlineSize(view)+'px')
+    const {width,height:visibleHeight}=panel.getBoundingClientRect()
+    const height=visibleHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
+    if(!width||!height)return
+    const block=propertyBlock(e.target)
+    const useText=e.target.tagName==='A'||e.target.matches('h1,h2,h3,h4,h5,h6')
+    const text=useText?inlineLineBounds(block,line):undefined
+    const useFullBox=(Boolean(cell)||e.target.tagName==='IMG')&&box.height<(view.bottom-view.top)/2
+    const painted=paintedCodeBounds(e,view)
+    const anchor={
+      left:Math.min(text?.left??box.left,line.left,marked?.left??Infinity),
+      right:Math.max(text?.right??box.right,line.right,marked?.right??-Infinity),
+      top:Math.min(useFullBox?box.top:line.top,painted?.top??Infinity,marked?.top??Infinity),
+      bottom:Math.max(useFullBox?box.bottom:line.bottom,painted?.bottom??-Infinity,marked?.bottom??-Infinity),
+      lineCenter:painted?(painted.top+painted.bottom)/2:(line.top+line.bottom)/2,selection:Boolean(marked),
     }
+    const size={width,height}, neighbours=neighbouringControls(block,e.target.dataset.type==='code-block')
+    let position=placeProperty(view,anchor,size,neighbours)
+    if(!position&&painted&&!marked&&view.bottom-view.top<220){
+      // In an unusually short editor, neighboring blocks can consume both
+      // lanes. Keep the visible code fully clear and prefer preserving the
+      // following click target; permit an overlap with a neighbor only if no
+      // unoccluded placement above or below could even show a field.
+      position=placeProperty(view,anchor,size,neighbours.filter(r=>r.bottom>anchor.bottom))
+        ??placeProperty(view,anchor,size,[])
+    }
+    if(!position){panel.setAttribute('data-lmd-outside','');return}
+    applyPosition(panel,position.side,position.x,position.y,position.room)
+    return
   }
+
+  // The compact inline action strips retain their established placement.
+  const width=panel.offsetWidth,height=panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
+  if(!width||!height)return
+  const gutterRight=Math.max(box.right,line.right,marked?.right??-Infinity)
+  const gutterLeft=Math.min(box.left,line.left,marked?.left??Infinity)
+  let room=Math.max(1,bottom-top), y=clip((line.top+line.bottom-Math.min(height,room))/2,top,bottom-Math.min(height,room)), x=right-width
   let place='beside'
-  if(gutterRight+sideGap+width<=right) x=gutterRight+sideGap
-  else if(gutterLeft-sideGap-width>=left) x=gutterLeft-sideGap-width
+  if(gutterRight+gap+width<=right) x=gutterRight+gap
+  else if(gutterLeft-gap-width>=left) x=gutterLeft-gap-width
   else {
-    // Prefer end-alignment with the writing surface, not a screen corner.
-    const minY=Math.min(cell && box.height<room/2?box.top:line.top,marked?.top ?? Infinity)
-    const maxY=Math.max(cell && box.height<room/2?box.bottom:line.bottom,marked?.bottom ?? -Infinity)
-    let above=Math.max(0,minY-verticalGap-top)
-    const below=Math.max(0,bottom-maxY-verticalGap)
-    if(!strip && Math.max(above,below)<48 && top>gap){top=gap;above=Math.max(0,minY-verticalGap-top)}
-    // If a multi-block selection fills the entire viewport, leave it visible.
-    if(marked && Math.max(above,below)<24){panel.setAttribute('data-lmd-outside','');return}
-    const up=above>=height || (below<height && above>below)
+    const minY=Math.min(cell&&box.height<room/2?box.top:line.top,marked?.top??Infinity)
+    const maxY=Math.max(cell&&box.height<room/2?box.bottom:line.bottom,marked?.bottom??-Infinity)
+    const above=Math.max(0,minY-gap-top), below=Math.max(0,bottom-maxY-gap)
+    if(marked&&Math.max(above,below)<24){panel.setAttribute('data-lmd-outside','');return}
+    const up=above>=height||(below<height&&above>below)
     room=Math.max(1,up?above:below)
-    y=up?minY-verticalGap-Math.min(height,room):maxY+verticalGap
+    y=up?minY-gap-Math.min(height,room):maxY+gap
     place=up?'above':'below'
-    // If the form would cover a short following paragraph or image, see
-    // whether it can sit just beyond it. Bound the lookahead to two blocks;
-    // never walk the document on scroll.
     if(!up){
-      let next=(linkBlock??e.target).nextElementSibling
-      for(let i=0;i<2 && next;i++,next=next.nextElementSibling){
+      let next=e.target.nextElementSibling
+      for(let i=0;i<2&&next;i++,next=next.nextElementSibling){
         const r=next.getBoundingClientRect()
-        if(r.top<y+height && r.bottom>y && r.bottom+verticalGap+height<=bottom){
-          y=r.bottom+verticalGap;room=bottom-y
-        } else break
+        if(r.top<y+height&&r.bottom>y&&r.bottom+gap+height<=bottom){
+          y=r.bottom+gap;room=bottom-y
+        }else break
       }
     }
-    // A very tall image or a short, zoomed viewport can exhaust both
-    // lanes; cap the form to the pane and keep the actual caret uncovered.
-    if(room<24 && !strip && right-left>width+sideGap && (line.left-left>width+sideGap||right-line.right>width+sideGap)){
-      x=line.left-left>width+sideGap?left:right-width; room=bottom-top; y=top;place='beside'
-    }
   }
-  panel.dataset.lmdPropertyPlace=place
-  panel.style.setProperty('--lmd-anchor-x',clip(x,left,right-width)+'px')
-  panel.style.setProperty('--lmd-anchor-y',clip(y,top,bottom-Math.min(height,room))+'px')
-  panel.style.setProperty('--lmd-anchor-room',room+'px')
+  applyPosition(panel,place,clip(x,left,right-width),clip(y,top,bottom-Math.min(height,room)),room)
 }
 export function trackPanels(root:HTMLElement) {
   let scheduled=0

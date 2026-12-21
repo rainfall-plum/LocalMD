@@ -141,7 +141,15 @@
   max-height:var(--lmd-anchor-room,calc(100vh - 12px));
   box-sizing:border-box;align-content:flex-start;overscroll-behavior:contain;
 }
-#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor]:not([data-lmd-action-strip]){overflow-y:auto}
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor]:not([data-lmd-action-strip]){
+  overflow-y:auto;max-width:var(--lmd-property-max-width,calc(100vw - 24px));
+}
+/* The default absolute auto-width shrinks after the left coordinate moves.
+   Measure the table's content width independent of the chosen anchor. */
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor]:has(>.lmd-table-dimensions){
+  width:max-content;
+}
+
 #editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-outside]{visibility:hidden;pointer-events:none}
 #editor .vditor-toolbar__item .vditor-hint > button[data-tag]:focus-visible{
   outline:2px solid var(--accent);outline-offset:-2px;

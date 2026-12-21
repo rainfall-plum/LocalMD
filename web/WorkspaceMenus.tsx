@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Clipboard, FileText, Folder, FolderOpen, LocateFixed, Network, Undo2, X } from 'lucide-react'
 import { fullPath, nameOf, dateTime, timestamp, type Entry } from './api'
 import { workspace as ws, type BufferDoc } from './workspace'
-import { copyValue, DocumentActions, nativePath, type DocPanel } from './documentActions'
+import { DocumentActions, type DocPanel } from './documentActions'
+import { CopyPath, copyValue, nativePath } from './filePaths'
 import { Panel, DocumentInfo, ImageLibrary } from './Dialogs'
 import { useOwnerSetting } from './lanControls'
 
@@ -50,7 +51,7 @@ function FolderInfo({folder,onClose}:{folder:Folder;onClose:()=>void}){
   const share=useOwnerSetting<FolderState>('/lan/folders/'+encodeURIComponent(folder.id),'shared')
   return <Panel title="目录信息" subtitle={folder.label} lightDismiss onDismiss={onClose}>
     <div className="dialog-content"><dl className="panel-details">
-      <dt>目录路径</dt><dd><code>{nativePath(folder.rootId,folder.path)}</code></dd>
+      <dt>目录路径</dt><dd><CopyPath path={nativePath(folder.rootId,folder.path)} action="复制目录路径" /></dd>
       <dt>可见内容</dt><dd>{folder.count} 份 Markdown · {folder.children} 个含文档的子目录</dd>
       <dt>最近文档修改</dt><dd>{folder.modified==='0'?'暂无':dateTime(timestamp(folder.modified))}</dd>
       <dt>本机权限</dt><dd>{folder.online?folder.access:'离线'}</dd>

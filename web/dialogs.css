@@ -121,7 +121,7 @@ dialog.md-panel::backdrop { background:var(--overlay-bg); }
   .md-panel .gallery-single .gallery-path { align-self:end; }
   .md-panel .gallery-single article :is(.plain,small) { align-self:start; justify-self:start; margin-top:0; }
 }
-.md-panel .gallery-path { color:var(--text-secondary); font-size:12px; min-width:0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.md-panel .gallery-path { color:var(--text-secondary); font-size:12px; min-width:0; }
 .md-panel .gallery :is(.plain,small) { margin-top:auto; }
 .md-panel .gallery small:not(.bad) { color:var(--success); }
 .md-panel .image-thumb { display:block; overflow:hidden; width:100%; border-radius:3px; cursor:zoom-in; background:var(--bg-sidebar); }
