@@ -67,11 +67,13 @@ try{
  await page.getByRole('button',{name:'收起侧栏',exact:true}).click()
  await page.reload();await page.getByRole('button',{name:'展开侧栏',exact:true}).click()
  assert.equal(await splitter.getAttribute('aria-valuenow'),'302')
+ assert.equal(await page.locator('aside > .tree-body .file-row').count(),0,'tree starts folded')
+ await page.getByRole('button',{name:'展开目录',exact:true}).click()
  assert.ok(await page.locator('aside .tree-row').count()<110,'large directory must be virtualized')
  const tree=page.locator('aside > .tree-body')
  // Explicitly scroll away from the active file. A watcher refresh must not pull the list back.
  await tree.evaluate(el=>el.scrollTop=1650)
- const scrolled=await tree.evaluate(el=>el.scrollTop)
+ const scrolled=await tree.evaluate(el=>el.scrollTop);assert.ok(scrolled>0,'large, explicitly expanded tree scrolls')
  const catalog=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/catalog'&&r.ok())
  await writeFile(path.join(archive,'新发现.md'),'# 新发现\n')
  await catalog

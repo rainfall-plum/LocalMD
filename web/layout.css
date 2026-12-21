@@ -216,5 +216,12 @@
 .workspace-shell .tab-track {display:flex;flex:0 0 max-content;min-width:100%;gap:2px;align-items:stretch}
 .workspace-shell .tab-overflow {display:flex;align-items:center;flex:none;gap:1px;padding-inline-start:4px;border-inline-start:1px solid var(--border-subtle)}
 .workspace-shell .tab-overflow .icon {width:27px;height:27px}
+.workspace-shell .tab-menu-trigger{align-self:center;flex:none;width:29px;height:29px;margin-inline-start:2px}
+.workspace-context button{text-align:start}
+.workspace-context .menu-caption{overflow-wrap:anywhere}
+.owner-access-bar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:3px 14px;min-height:32px;color:var(--text-secondary);font-size:13px;border-bottom:1px solid var(--border-subtle)}
+.owner-access-bar .text-button{min-height:28px}
+.close-review-list{margin:0;padding-inline-start:1.4em;overflow-wrap:anywhere}
+
 .workspace-shell .tab-overflow .icon svg {width:15px;height:15px}
 .workspace-shell .tab-overflow button[aria-disabled=true] {color:var(--text-muted);opacity:.55;cursor:default;background:none}

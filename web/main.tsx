@@ -2,15 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { createRoot } from 'react-dom/client'
 import {
   AlertTriangle, BookOpen, Check, ChevronLeft, ChevronRight, Columns2, FileText, FolderOpen, History,
-  LoaderCircle, LockKeyhole, PanelLeftOpen, PenLine, RefreshCcw, Save, Search, SquarePen, X,
+  Ellipsis, LoaderCircle, LockKeyhole, PanelLeftOpen, PenLine, RefreshCcw, Save, Search, SquarePen, X,
 } from 'lucide-react'
 import Editor from '../editor/Editor'
-import { clock, diagram, image, nameOf } from './api'
+import { clock, diagram, image, nameOf, type Entry } from './api'
 import { workspace as ws, type BufferDoc } from './workspace'
 import Sidebar from './Sidebar'
 import { FileCaption, distinctParentLabels } from './navigationLabels'
 import Dialogs, { Copy } from './Dialogs'
 import { LayoutMenu } from './LayoutMenu'
+import { WorkspaceMenus } from './WorkspaceMenus'
 import { readPref, writePref, tryWritePref, asBool, asToolbar, type ToolbarMode } from './navPrefs'
 import { useTheme } from './theme'
 import './styles.css'
@@ -38,7 +39,7 @@ function Tabs() {
     const hostStyle = getComputedStyle(host)
     // Compare against the entire available bar so the controls don't keep
     // themselves visible after the tab strip would fit without them.
-    const available = host.clientWidth - parseFloat(hostStyle.paddingInlineStart) - parseFloat(hostStyle.paddingInlineEnd)
+    const available = host.clientWidth - parseFloat(hostStyle.paddingInlineStart) - parseFloat(hostStyle.paddingInlineEnd) - (host.querySelector('.tab-menu-trigger')?.getBoundingClientRect().width??0)
     const overflow = row.scrollWidth > available + 1
     const tab = active.current
     if (tab && viewport.clientWidth < previous.width && previous.activeVisible) revealTab(viewport, tab)
@@ -83,7 +84,7 @@ function Tabs() {
     <div className="tabs" id="localmd-open-tabs" ref={rail}><div className="tab-track" ref={track}>
       {ws.tabs.map(doc => {
         const name = nameOf(doc.file), note = context.get(doc.id)
-        return <div key={doc.id} ref={selected === doc ? active : undefined} className={'tab'+(selected === doc ? ' current' : '')}
+        return <div key={doc.id} data-menu-doc={doc.id} ref={selected === doc ? active : undefined} className={'tab'+(selected === doc ? ' current' : '')}
           onAuxClick={e=>{if(e.button===1){e.preventDefault();ws.close(doc)}}} onMouseDown={e=>{if(e.button===1)e.preventDefault()}}>
           <button className="tab-name" title={doc.label} aria-label={note ? doc.label : name} aria-description={doc.conflict ? '存在外部修改' : doc.dirty ? '未保存' : !doc.writable && !doc.acquiring ? '只读' : undefined} aria-current={selected===doc?'page':undefined} onClick={()=>void ws.open(doc.file)}>
             <FileCaption name={name} />
@@ -98,6 +99,7 @@ function Tabs() {
       <button className="icon" type="button" aria-controls="localmd-open-tabs" aria-label="查看左侧的标签" title="查看左侧的标签" aria-disabled={!edges.left} onClick={()=>advance(-1)}><ChevronLeft aria-hidden="true" /></button>
       <button className="icon" type="button" aria-controls="localmd-open-tabs" aria-label="查看右侧的标签" title="查看右侧的标签" aria-disabled={!edges.right} onClick={()=>advance(1)}><ChevronRight aria-hidden="true" /></button>
     </div>}
+    <button className="icon tab-menu-trigger" aria-label="标签管理" aria-expanded={false} aria-haspopup="menu" title="标签管理" onClick={e=>window.dispatchEvent(new CustomEvent('localmd:manage-tabs',{detail:e.currentTarget}))}><Ellipsis size={16}/></button>
   </nav>
 }
 
@@ -116,12 +118,9 @@ function Notices({ doc }: { doc: BufferDoc }) {
   return <>
     {doc.missing
       ? <section role="alert" className="banner warn"><AlertTriangle />文件已移除或暂时不可访问。<Copy doc={doc} /><button onClick={() => void doc.check()}>重试</button></section>
-      : doc.disk.access !== 'edit'
-        ? <section className="banner"><LockKeyhole />{doc.disk.warning || '当前文档只读'}</section>
-        : doc.leaseUncertain ? <section role="status" className="banner warn"><LockKeyhole />暂时无法确认编辑权，已暂停编辑。连接恢复后会自动核对。
+      : doc.leaseUncertain ? <section role="status" className="banner warn"><LockKeyhole />暂时无法确认编辑权，已暂停编辑。连接恢复后会自动核对。
           {doc.dirty && <Copy doc={doc} />}<button onClick={() => void doc.renew()}>重新核对</button></section>
-        : !doc.lease && !doc.acquiring && <section className="banner"><LockKeyhole />当前标签只读，其他标签可能正在编辑。
-          {doc.dirty && <Copy doc={doc} />}<button onClick={() => ws.dialog('takeover')}>接管编辑</button></section>}
+        : null}
     {doc.conflict && <section role="alert" className="banner warn"><AlertTriangle />检测到外部修改，已保留双方内容。<button onClick={() => ws.dialog('conflict')}>查看差异</button></section>}
     {!!doc.drafts.length && !doc.conflict && <section className="banner"><History />发现 {doc.drafts.length} 份未提交的草稿。<button onClick={() => ws.dialog('drafts')}>查看草稿</button></section>}
     {(doc.error || doc.draftError) && <section role="alert" className="banner warn"><AlertTriangle />{doc.error || doc.draftError}
@@ -144,12 +143,19 @@ type Presentation={ full:boolean; reading:boolean; outline:boolean; toolbar:Tool
 function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const {warning}=doc.disk
   const large=doc.file.size>ws.session.ui.maxFileMiB*1048576
+  const canTakeover=doc.disk.access==='edit'&&!doc.lease&&!doc.acquiring&&!doc.leaseUncertain&&!doc.missing
+  const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':doc.disk.access!=='edit'?(doc.disk.warning||'当前文档只读'):canTakeover?'当前标签只读，其他标签可能正在编辑。':''
+  const takeover=()=>{if(ws.active===doc && doc.disk.access==='edit'&&!doc.lease&&!doc.acquiring&&!doc.missing&&!doc.leaseUncertain)ws.dialog('takeover')}
+  const copy=()=>{if(ws.active===doc)void navigator.clipboard.writeText(doc.text).then(()=>ws.notify('已复制正文')).catch(()=>ws.notify('无法访问剪贴板',true))}
+  const showHost=large||!!(warning&&!doc.text)||view.reading||view.toolbar==='hidden'
   return <>
     <Notices doc={doc} />
+    {note&&showHost&&<div className="owner-access-bar" aria-label="文档权限"><span>{note}</span><Copy doc={doc}/>{canTakeover&&<button type="button" className="text-button" onClick={takeover}>接管编辑</button>}</div>}
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
         <Editor docId={doc.id} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
+          accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
           resolveImage={path => image(doc.id, path)} renderPlantUML={source => diagram(doc.id, source)}
           onComposing={active => doc.setComposing(active)}
@@ -184,6 +190,7 @@ function Empty({search}:{search:()=>void}) {
       <p>按文件名或路径查找，或继续最近修改的文档。<span className="empty-keyboard-hint"> 也可按 <kbd>Ctrl + K</kbd>。</span></p>
       <div className="empty-actions">
         <button className="primary" onClick={() => search()}><Search size={16} aria-hidden="true" />搜索文件</button>
+        {ws.closedFiles.some(f=>ws.catalog.docs.some(d=>d.docId===f.docId))&&<button className="plain" onClick={()=>void ws.reopenLast()}>重新打开已关闭标签</button>}
         <button className="plain" onClick={() => void ws.open(ws.catalog.docs[0])}><FileText size={16} aria-hidden="true" />打开最近修改的文档</button>
       </div>
     </> : <>
@@ -208,7 +215,7 @@ function App(){
   const [width,setWidth]=useState(()=>readPref('sidebarWidth',initialWidth,v=>typeof v==='number'&&v>=minWidth&&v<=maxWidth))
   const drag=useRef<{x:number;width:number;last:number}|null>(null)
   const [dragging,setDragging]=useState(false)
-  const [request,setRequest]=useState<{term:string}>()
+  const [request,setRequest]=useState<{term:string;locate?:Entry}>()
   const [full,setFull]=useState(()=>readPref('fullWidth',false,asBool))
   const [toolbar,setToolbar]=useState<ToolbarMode>(()=>readPref('toolbar','compact',asToolbar))
   const [outline,setOutline]=useState(false)
@@ -308,6 +315,7 @@ function App(){
       <Tabs/>
       {doc?<DocumentView doc={doc} view={{full,reading,outline,toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
+    <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>
     <Dialogs preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference}}/>
     {ws.notice&&<Toast notice={ws.notice}/>}
   </div>

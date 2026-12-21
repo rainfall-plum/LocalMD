@@ -6,8 +6,10 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp,mkdir,writeFile,readFile,rm,utimes } from 'node:fs/promises'
-import { loadConfig } from '../dist/server/config.js'
-import { createServer } from '../dist/server/server.js'
+import { pathToFileURL } from 'node:url'
+const build=path.resolve(process.env.LOCALMD_STAGED_ROOT || process.cwd())
+const {loadConfig}=await import(pathToFileURL(path.join(build,'dist/server/config.js')))
+const {createServer}=await import(pathToFileURL(path.join(build,'dist/server/server.js')))
 const root=process.cwd(),temp=await mkdtemp(path.join(os.tmpdir(),'LocalMD-table-fidelity-')),notes=path.join(temp,'notes')
 const hash=b=>createHash('sha256').update(b).digest('hex')
 const ticks=String.fromCharCode(96).repeat(3)
@@ -19,13 +21,18 @@ const scenarios=[
   ['literal',other,ticks+'text\n'+aligned+'\n'+ticks+'\n\n'],
   ['equal',canonical,''],
   ['move',other,''],['insert',other,''],['edit',other,''],['undo',other,''],
-  ['ambiguous',canonical,''],
+  ['ambiguous',canonical,''], ['rowMove',other,''],
   ['longFence',other,ticks+'`text\n'+ticks+'\n'+aligned+'\n'+ticks+'`\n\n'],
   ['ir',other,ticks+'text\n'+aligned+'\n'+ticks+'\n\n'],
   ['tilde',other,'~~~text\n'+aligned+'\n~~~\n\n'],
 ]
-const cases=scenarios.map(([id,right,between])=>{
+const cases=scenarios.filter(([id])=>!process.argv[2] || process.argv[2]===id).map(([id,right,between])=>{
   const before='# Test '+id+'\n\nFirst table.\n\n'+left+'\n\nBetween blocks.\n\n'+between+'Last table.\n\n'+right+'\n\nEnd.\n'
+  if(id==='rowMove'){
+    const head='|Key|Value|\n|:---|---:|', a='| A | `left` |',b='| B | [link](#note) |',d='| C | escaped \\| pipe |'
+    const table=[head,a,b,d].join('\n'),swapped=[head,b,a,d].join('\n')
+    return {id,before:before.replace(left,table),after:before.replace(left,swapped),file:path.join(notes,id+'.md')}
+  }
   if(id==='ambiguous'){
     const wrap=t=>'Repeated left.\n\n'+t+'\n\nRepeated right.'
     const header='# Test ambiguous\n\n';return {id,before:header+wrap(left)+'\n\n'+wrap(right)+'\n',after:header+'Repeated left.\n\nRepeated right.\n\n'+wrap(aligned)+'\n',file:path.join(notes,id+'.md')}
@@ -72,6 +79,49 @@ try{
       await p.getByRole('button',{name:'所见即所得',exact:true}).click();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();continue
     }
     assert.equal(await f.locator('#guard').isVisible(),false,'guard for '+c.id+': '+(await f.locator('#guard pre').allTextContents()).join(' '))
+    if(c.id==='rowMove'){
+      const table=pane.locator('table').first(), panel=f.locator('.vditor-panel--none:visible')
+      const data=table.locator('tbody tr'),names=()=>data.locator('td:first-child').allTextContents()
+      // Vditor reuses the same menu when the caret changes rows. Its accessible
+      // name alone can match a previous row until selectionchange's animation
+      // frame updates the controls. Meet the exact bound state, then verify the
+      // selected cell independently so a stale hidden/disabled menu cannot pass.
+      const cell=i=>data.nth(i).locator('td').first()
+      const onCell=i=>cell(i).evaluate(el=>el.contains(getSelection()?.focusNode))
+      await cell(0).click()
+      await panel.getByRole('button',{name:'下移当前行',exact:true,disabled:false}).waitFor()
+      await panel.getByRole('button',{name:'上移当前行',exact:true,disabled:true}).waitFor()
+      assert.ok(await onCell(0),'caret belongs to the first data row')
+      assert.equal(await panel.locator('[data-type=up]:enabled').count(),0,'cannot cross table header')
+      await cell(2).click()
+      await panel.getByRole('button',{name:'上移当前行',exact:true,disabled:false}).waitFor()
+      await panel.getByRole('button',{name:'下移当前行',exact:true,disabled:true}).waitFor()
+      assert.ok(await onCell(2),'caret belongs to the last data row')
+      assert.equal(await panel.locator('[data-type=down]:enabled').count(),0,'cannot leave table body')
+      await cell(1).click()
+      await panel.getByRole('button',{name:'下移当前行',exact:true,disabled:false}).waitFor()
+      assert.ok(await onCell(1),'caret belongs to the middle data row')
+      await panel.getByRole('button',{name:'上移当前行',exact:true,disabled:false}).click()
+      await table.getByRole('cell',{name:'B',exact:true}).evaluate(e=>{if(!e.contains(getSelection()?.focusNode))throw Error('caret not restored to moved row')})
+      assert.deepEqual(await names(),['B','A','C'])
+      assert.equal(await table.locator('th').nth(1).getAttribute('align'),'right')
+      assert.equal(await data.nth(0).locator('a').getAttribute('href'),'#note')
+      assert.equal((await data.nth(1).locator('code').innerText()).replace(/\u200b/g,''),'left')
+      assert.match(await data.nth(2).innerText(),/escaped \| pipe/)
+      await p.waitForTimeout(230)
+      await p.keyboard.press('Control+z')
+      await table.locator('tbody>tr:first-child>td:first-child').filter({hasText:'A'}).waitFor()
+      assert.deepEqual(await names(),['A','B','C'])
+      await p.keyboard.press('Control+y')
+      await table.locator('tbody>tr:first-child>td:first-child').filter({hasText:'B'}).waitFor()
+      assert.deepEqual(await names(),['B','A','C'])
+      const save=p.waitForResponse(r=>r.url().endsWith('/content')&&r.request().method()==='PUT'&&r.ok());await p.keyboard.press('Control+s');await save
+      const actual=await readFile(c.file)
+      assert.equal(actual.toString('utf8'),bytes(c.after).toString('utf8'),'row move must preserve other bytes and formatting')
+      await p.reload();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+      await table.locator('tbody>tr:first-child>td:first-child').filter({hasText:'B'}).waitFor()
+      console.log('PASS',c.id,hash(actual));continue
+    }
     if(c.id==='ambiguous'){
       // Deliberately model the third-party editor replacing both equivalent DOM nodes;
       // the edit, guard, acceptance, save and byte verification are real UI operations.
@@ -94,7 +144,7 @@ try{
       const cell=pane.locator('table td').first()
       await cell.click();await p.keyboard.press('End');await p.keyboard.insertText('!');expect=''
     }else{
-      await pane.locator('table td').first().click()
+      await pane.locator(c.id==='move'?'table th':'table td').first().click()
       const panel=f.locator('.vditor-panel--none:visible')
       if(c.id==='move'){
         await panel.locator('[data-type=down]').click();expect=c.before.replace(left+'\n\nBetween blocks.','Between blocks.\n\n'+left)

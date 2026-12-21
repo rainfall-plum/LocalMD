@@ -211,6 +211,23 @@ export class Storage {
     try { return await this.livePublishedStamp(this.index.get(id)) === stamp; }
     catch (error) { this.publishedStamps.delete(id); fileError(error); }
   }
+  /** Resolve a tree selection without accepting any path from the browser. */
+  async folderShareRef(selector: string): Promise<{ root: string; path: string }> {
+    const rootId = /^r:([\p{L}\d_-]{1,64})$/u.exec(selector)?.[1];
+    if (rootId) {
+      try { await this.index.requireOnlineRoot(rootId); } catch (error) { fileError(error); }
+      return { root: rootId, path: '.' };
+    }
+    // Sidebar builds directories from catalog document paths. The witness must
+    // still exist under the same root and level; renames/deletion need a fresh menu.
+    const hit = /^d:([0-9a-f]{32}):([1-9]\d{0,4})$/.exec(selector);
+    if (!hit) fail(404, 'NOT_FOUND', '目录不在当前文件树中');
+    const meta = this.index.get(hit[1]).meta, parts = meta.path.split('/'), depth = Number(hit[2]);
+    if (depth >= parts.length) fail(404, 'NOT_FOUND', '目录不在当前文件树中');
+    await this.pathFor(meta.docId);
+    return { root: meta.rootId, path: parts.slice(0, depth).join('/') };
+  }
+
   publishedMeta(id: string) { return { ...this.index.get(id).meta }; }
   get publishedGeneration() { return this.index.publishedGeneration; }
   publishedEntries() { return this.index.visibleEntries(); }

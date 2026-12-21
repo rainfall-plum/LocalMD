@@ -23,6 +23,9 @@ export interface EditorProps extends EditorAppearance {
   resolveImage: (src: string) => Promise<Blob>
   renderPlantUML: (source: string) => Promise<Blob>
   onError: (message: string) => void
+  accessNote?: string
+  onAccessCopy?: () => void
+  onAccessTakeover?: () => void
   onComposing?: (active: boolean) => void
 }
 
@@ -64,11 +67,11 @@ function IsolatedEditor(props: EditorProps) {
 
   function appearance(p: EditorProps) {
     return {type:'appearance', reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,
-      toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch}
+      toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch,accessNote:p.accessNote??'',canAccessCopy:!!p.onAccessCopy,canTakeover:!!p.onAccessTakeover}
   }
   useEffect(() => {
     port.current?.postMessage(appearance(latest.current))
-  }, [props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch])
+  }, [props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch,props.accessNote,!!props.onAccessCopy,!!props.onAccessTakeover])
 
   // A sandbox document's clicks do not bubble to its host. While its outline
   // is open, dismiss on a real host click without eating the click or focus.
@@ -108,6 +111,8 @@ function IsolatedEditor(props: EditorProps) {
               launcher.current.focus({preventScroll:true})
           }
           return
+        case 'accessCopy': if(current.readOnly && current.accessNote) current.onAccessCopy?.(); return
+        case 'accessTakeover': if(current.readOnly && current.accessNote) current.onAccessTakeover?.(); return
         case 'search': current.onSearch?.(); return
         case 'ready': setReady(true); return
         case 'failed': current.onError('富文本编辑器初始化失败，已进入源码保护模式'); setFailed(true); return
@@ -140,7 +145,11 @@ function IsolatedEditor(props: EditorProps) {
     // to this iframe's exact WindowProxy and the child must echo a fresh challenge.
     target.postMessage({type: 'connect', challenge}, '*', [channel.port2])
   }
-  if (failed) return <textarea aria-label="源码保护模式" className="lmd-source" readOnly={props.readOnly}
+  if (failed) return <div className="lmd-fallback">
+    {props.readOnly&&props.accessNote&&<div className="owner-access-bar" aria-label="文档权限"><span>{props.accessNote}</span>
+      {props.onAccessCopy&&<button className="text-button" onClick={props.onAccessCopy}>复制正文</button>}
+      {props.onAccessTakeover&&<button className="text-button" onClick={props.onAccessTakeover}>接管编辑</button>}</div>}
+    <textarea aria-label="源码保护模式" className="lmd-source" readOnly={props.readOnly}
     value={props.value} onChange={e => props.onChange(e.currentTarget.value)}
     onCompositionStart={() => props.onComposing?.(true)}
     onCompositionEnd={e => {
@@ -150,7 +159,7 @@ function IsolatedEditor(props: EditorProps) {
     onKeyDown={e => {if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
       if (!props.readOnly) props.onSave()
-    }}} />
+    }}} /></div>
   return <iframe className="lmd-editor" title="Markdown 编辑器" sandbox="allow-scripts"
     aria-busy={!ready} referrerPolicy="no-referrer" src="/editor.html"
     onLoad={e => connect(e.currentTarget.contentWindow)} />

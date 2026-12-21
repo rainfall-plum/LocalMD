@@ -262,7 +262,7 @@ try {
   try {
     await other.setViewportSize({width:390,height:844})
     await other.goto(service.origin)
-    const claim=other.getByRole('button',{name:'接管编辑',exact:true})
+    const claim=other.frameLocator('iframe.lmd-editor').getByRole('button',{name:'接管编辑',exact:true})
     await claim.click()
     const lease=other.getByRole('dialog',{name:'接管编辑权'})
     await lease.waitFor();await panelLayout(lease,'takeover on narrow screen')

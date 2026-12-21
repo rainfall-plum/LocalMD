@@ -25,10 +25,18 @@ function buildTree({ roots, docs }: Catalog) {
   return trees
 }
 
-function rowsOf(trees: Map<string, Tree>, closed: Set<string>) {
+// Keep disclosure state for this workspace session, including when its drawer unmounts.
+// New folders, a fresh launch and newly registered roots always start collapsed.
+let sessionOpen = new Set<string>()
+function folderKeys(tree: Tree, into = new Set<string>()) {
+  into.add(tree.key)
+  for (const child of tree.children.values()) folderKeys(child, into)
+  return into
+}
+function rowsOf(trees: Map<string, Tree>, opened: Set<string>) {
   const result: Row[] = []
   const visit = (dir: Tree, depth: number) => {
-    const expanded = !closed.has(dir.key)
+    const expanded = opened.has(dir.key)
     result.push({ key: dir.key, dir, depth, expanded })
     if (!expanded) return
     ;[...dir.children.values()].sort((a, b) => compare(a.label, b.label)).forEach(item => visit(item, depth + 1))
@@ -51,7 +59,7 @@ function FileRow({ file, recent, onOpen, option, context }: { file: Entry; recen
   const selected = ws.active?.id === file.docId
   const name = nameOf(file), filepath = fullPath(file), date = recent ? relative(file.mtimeNs) : undefined
   return <button type="button" className={'file-row' + (selected && !recent && !option ? ' selected' : '') + (option?.highlighted ? ' highlighted' : '')} aria-current={selected || undefined}
-    id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
+    data-menu-doc={option ? undefined : file.docId} id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
     aria-posinset={option ? option.index+1 : undefined} aria-setsize={option?.total}
     onMouseDown={option ? e=>e.preventDefault() : undefined}
     onClick={() => { void ws.open(file, false, onOpen) }} aria-label={option ? name+' '+filepath : date ? name+' '+date : name}
@@ -64,7 +72,7 @@ function FileRow({ file, recent, onOpen, option, context }: { file: Entry; recen
 }
 
 const rowHeight = 33
-function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, contexts }: { rows: Row[]; toggle: (key: string) => void; onOpen: () => void; cursor?: number; hidden?:boolean; searchTerm?:string; recent?:boolean; contexts?: ReadonlyMap<string, string> }) {
+function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, contexts, locate }: { locate?: {id:string}; rows: Row[]; toggle: (key: string) => void; onOpen: () => void; cursor?: number; hidden?:boolean; searchTerm?:string; recent?:boolean; contexts?: ReadonlyMap<string, string> }) {
   const viewport = useRef<HTMLDivElement>(null)
   const [offset, setOffset] = useState(0)
   const [height, setHeight] = useState(600)
@@ -91,13 +99,21 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
       el.scrollTop = Math.max(0, i * heightPerRow - el.clientHeight / 2)
     }
   }, [id, cursor, heightPerRow, rows.length, hidden, recent])
+  useLayoutEffect(() => {
+    if (!locate || hidden || recent || cursor !== undefined) return
+    const i = rows.findIndex(row => 'file' in row && row.file.docId === locate.id)
+    if (i >= 0 && viewport.current) {
+      viewport.current.scrollTop = Math.max(0, i * heightPerRow - viewport.current.clientHeight / 2)
+      setOffset(viewport.current.scrollTop)
+    }
+  }, [locate])
   const start = Math.max(0, Math.min(rows.length - 1, Math.floor(offset / heightPerRow)) - 10)
   const end = Math.min(rows.length, start + Math.ceil(height / heightPerRow) + 20)
   return <div className="tree-body" hidden={hidden} ref={viewport} role={cursor === undefined ? undefined : "listbox"} aria-label={cursor === undefined ? undefined : "搜索结果"} id={cursor === undefined ? undefined : "quick-results"} onScroll={e => setOffset(e.currentTarget.scrollTop)}>
     <div style={{ height: start * heightPerRow }} />
     {rows.slice(start, end).map((row, n) => <div key={row.key} className="tree-row" style={{ height: heightPerRow, paddingLeft: Math.min(8, row.depth) * 13 }}>
       {'dir' in row
-        ? <button type="button" className={'folder-row' + (row.depth ? '' : ' root-row')} onClick={() => toggle(row.key)} aria-expanded={row.expanded}
+        ? <button type="button" className={'folder-row' + (row.depth ? '' : ' root-row')} data-menu-folder={row.key} onClick={() => toggle(row.key)} aria-expanded={row.expanded}
             title={row.depth ? row.key : ws.catalog.roots.find(root => root.id === row.key)?.path}>
             {row.expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             {row.expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
@@ -110,10 +126,11 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
   </div>
 }
 
-type SidebarProps = { request?: { term:string }; input: RefObject<HTMLInputElement | null>; close: () => void; onOpen: () => void }
+type SidebarProps = { request?: { term:string; locate?:Entry }; input: RefObject<HTMLInputElement | null>; close: () => void; onOpen: () => void }
 export default function Sidebar({ request, input, close, onOpen }: SidebarProps) {
   const [query, setQuery] = useState('')
-  const [closed, setClosed] = useState(() => new Set(readPref<string[]>('closedFolders', [], v => Array.isArray(v) && v.length <= 20000 && v.every(s => typeof s === 'string'))))
+  const [opened, setOpened] = useState(() => sessionOpen)
+  const [locate,setLocate]=useState<{id:string}>()
   const [cursor, setCursor] = useState<string>()
   const [searching,setSearching] = useState(false)
   const searchBox=useRef<HTMLDivElement>(null)
@@ -121,8 +138,8 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
   const suppressFocus=useRef(false)
   const [recentOpen, setRecentOpen] = useState(() => readPref('recentOpen',true,asBool))
   const [allRecent, setAllRecent] = useState(false)
-  const { catalog, active } = ws
-  useEffect(()=>{if(request){setSearching(true);setQuery(request.term);setCursor(undefined);input.current?.focus()}},[request,input])
+  const { catalog } = ws
+  useEffect(()=>{if(request?.locate){const file=request.locate;setSearching(false);setQuery('');setOpened(old=>{const next=new Set(old);let key=file.rootId;next.add(key);for(const part of file.path.split(/[\\/]/).slice(0,-1)){key+='/'+part;next.add(key)}return next});setLocate({id:file.docId})}else if(request){setSearching(true);setQuery(request.term);setCursor(undefined);input.current?.focus()}},[request,input])
   // Explorer copies native paths (often quoted), while the catalog stores
   // logical root IDs and slash-separated relative names. Resolve only against
   // the configured roots, never by reading the pasted path from disk.
@@ -143,7 +160,7 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
     return {text:q}
   },[query,catalog.roots])
   const trees = useMemo(() => buildTree(catalog), [catalog])
-  const treeRows=useMemo(()=>rowsOf(trees,closed),[trees,closed])
+  const treeRows=useMemo(()=>rowsOf(trees,opened),[trees,opened])
   const rows=useMemo<Row[]>(()=>{
     if(!searching)return []
     const matches:Row[]=[]
@@ -159,10 +176,25 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
     return matches
   },[searching,filter,catalog.docs])
   const searchContexts = useMemo(() => distinctParentLabels(rows.flatMap(row => 'file' in row ? [row.file] : [])), [rows])
-  useEffect(() => {
-    if (active) setClosed(old => { const next=[...old].filter(key => !active.label.startsWith(key + '/'));return next.length === old.size ? old : new Set(next) })
-  }, [active])
-  useEffect(() => writePref('closedFolders',[...closed]),[closed])
+  useLayoutEffect(()=>{sessionOpen=opened},[opened])
+  useEffect(()=>{
+    const alter=(event:Event)=>{
+      const detail=(event as CustomEvent<{key:string;open:boolean}>).detail
+      let tree:Tree|undefined
+      for(const root of trees.values()){
+        if(detail.key===root.key||detail.key.startsWith(root.key+'/')){
+          tree=root
+          for(const part of detail.key.slice(root.key.length+1).split('/').filter(Boolean))tree=tree?.children.get(part)
+          break
+        }
+      }
+      if(!tree)return
+      const keys=folderKeys(tree)
+      setOpened(old=>{const next=new Set(old);for(const key of keys)detail.open?next.add(key):next.delete(key);return next})
+    }
+    window.addEventListener('localmd:folder-disclosure',alter)
+    return ()=>window.removeEventListener('localmd:folder-disclosure',alter)
+  },[trees])
   useEffect(() => writePref('recentOpen',recentOpen),[recentOpen])
   // A watcher refresh can reorder results while the user is holding a choice.
   // Keep that document selected; if it disappears, Enter must not open a replacement.
@@ -203,14 +235,14 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
     if (e.key === 'Enter' && rows[current] && 'file' in rows[current]) {e.preventDefault();void ws.open(rows[current].file, false, accept)}
   }
   function toggle(key: string) {
-    setClosed(old => {
+    setOpened(old => {
       const next = new Set(old)
       if (old.has(key)) next.delete(key)
       else next.add(key)
       return next
     })
   }
-  const allClosed = [...trees.keys()].every(key => closed.has(key))
+  const allClosed = [...trees.keys()].every(key => !opened.has(key))
   return <aside className="sidebar" aria-label="文件导航">
     <header className="brand"><BookOpen size={21} strokeWidth={1.7} aria-hidden="true" /><strong>LocalMD</strong>
       <button className="icon push" title="收起侧栏" onClick={close}><PanelLeftClose /></button>
@@ -235,9 +267,9 @@ export default function Sidebar({ request, input, close, onOpen }: SidebarProps)
     </section>
     <div className="section-heading" hidden={searching}>
       <span className="heading-label"><ListTree size={16} />文件<span className="count">{catalog.docs.length}</span></span>
-      <button className="icon push" title={allClosed ? '展开目录' : '折叠目录'} onClick={() => setClosed(new Set(allClosed ? [] : trees.keys()))}><ChevronsDownUp /></button>
+      <button className="icon push" title={allClosed ? '展开目录' : '折叠目录'} onClick={() => {const next=new Set<string>();if(allClosed)for(const tree of trees.values())folderKeys(tree,next);setOpened(next)}}><ChevronsDownUp /></button>
     </div>
-    {treeRows.length ? <FileTree rows={treeRows} toggle={toggle} onOpen={onOpen} hidden={searching} />
+    {treeRows.length ? <FileTree rows={treeRows} locate={locate} toggle={toggle} onOpen={onOpen} hidden={searching} />
       : <p className="muted empty-small" hidden={searching}>暂无目录</p>}
     {searching&&<section className="search-results" ref={resultsBox} aria-label="快速搜索">
       <div className="search-heading"><span>{query.trim()?'搜索结果':'最近修改'}</span><span aria-live="polite">{rows.length} 个</span></div>

@@ -4,6 +4,8 @@
 import type Vditor from 'vditor'
 import type { Mode } from './Editor'
 const marker='lmd:toggle'
+// Outside the editable text: JS placement and CSS hit area use the same size.
+const foldTargetSize=28
 const scrub=(s:string)=>s.replace(/\u200b/g,'')
 export const foldTemplate='- `lmd:toggle` 折叠标题\n  - 子项'
 export const foldTool={name:'lmd-fold',tip:'插入折叠列表',tipPosition:'n',
@@ -48,7 +50,7 @@ export function foldedHeadingToken(heading:HTMLElement){
 }
 
 export function installFolds(root:HTMLElement,mode:()=>Mode){
-  const layer=document.createElement('div');layer.id='lmd-fold-controls';document.body.append(layer)
+  const layer=document.createElement('div');layer.id='lmd-fold-controls';layer.style.setProperty('--fold-target-size',foldTargetSize+'px');document.body.append(layer)
   const closed=new Set<string>()
   let entries:Entry[]=[], frame=0,dirty=true,seq=0
   const buttons=new Map<string,HTMLButtonElement>(), byLi=new WeakMap<HTMLElement,Entry>()
@@ -107,8 +109,8 @@ export function installFolds(root:HTMLElement,mode:()=>Mode){
       const r=document.createRange(),index=(e.anchor.data.match(/^[\s\u200b]*/u)?.[0].length??0)
       if(!e.anchor.isConnected||index>=e.anchor.length){e.button.hidden=true;continue}
       r.setStart(e.anchor,index);r.setEnd(e.anchor,index+1)
-      const b=r.getBoundingClientRect(),y=b.top+(b.height-24)/2,x=b.left-25
-      const visible=b.height>0&&y>=minY-1&&y+24<=maxY+1&&x>=region.left&&x+24<region.right
+      const b=r.getBoundingClientRect(),y=b.top+(b.height-foldTargetSize)/2,x=b.left-foldTargetSize-2
+      const visible=b.height>0&&y>=minY-1&&y+foldTargetSize<=maxY+1&&x>=region.left&&x+foldTargetSize<region.right
       e.button.hidden=!visible
       if(visible){e.button.style.left=x+'px';e.button.style.top=y+'px'}
     }

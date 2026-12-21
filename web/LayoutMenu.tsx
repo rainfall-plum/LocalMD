@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { BookOpen, Check, Clipboard, Copy, Ellipsis, FileText, Images, Keyboard, List, Maximize2, Settings2, X } from 'lucide-react'
+import { BookOpen, Check, Ellipsis, Keyboard, List, Maximize2, Settings2 } from 'lucide-react'
 import type { BufferDoc } from './workspace'
 import { workspace as ws } from './workspace'
-import { DocumentShareItem } from './lanControls'
+import { DocumentActions } from './documentActions'
 import { DocumentInfo, Shortcuts } from './Dialogs'
 
 type Props = { doc?: BufferDoc; full: boolean; outline: boolean; reading: boolean; toggleFull:()=>void; toggleOutline:()=>void; toggleReading:()=>void }
@@ -87,7 +87,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     }
   },[open])
   useEffect(()=>{dismiss();setPanel(undefined)},[doc?.id])
-  const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);ws.notify('已复制')}catch{ws.notify('无法访问剪贴板，请检查浏览器权限。',true)}}
+  useEffect(()=>{const close=()=>dismiss();window.addEventListener('localmd:context-open',close);return ()=>window.removeEventListener('localmd:context-open',close)},[])
   const style:CSSProperties|undefined=placement?{
     left:placement.left,width:placement.width,top:placement.edge,maxHeight:placement.maxHeight,transform:placement.above?'translateY(-100%)':undefined,
   }:undefined
@@ -119,15 +119,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
           <button tabIndex={-1} role="menuitemcheckbox" aria-checked={outline} onClick={()=>run(toggleOutline)}><List/>文档大纲{outline&&<Check className="end"/>}</button>
         </div>
         <hr role="separator"/>
-        <div role="group" aria-label="文档">
-          <div className="menu-caption" aria-hidden="true">文档</div>
-          <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>ws.dialog('images'))}><Images/>文档图片</button>
-          <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>setPanel('info'))}><FileText/>文档信息</button>
-          <DocumentShareItem key={doc.id} docId={doc.id}/>
-          <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>{const root=ws.catalog.roots.find(r=>r.id===doc.file.rootId);const sep=root?.path.includes('\\')?'\\':'/';void copy(root ? root.path.replace(/[\\/]+$/,'')+sep+doc.file.path.replace(/[\\/]/g,sep) : doc.label)})}><Clipboard/>复制文件路径</button>
-          <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>void copy(doc.text))}><Copy/>复制 Markdown 内容</button>
-          <button tabIndex={-1} role="menuitem" disabled={doc.saving||!!doc.uploading||doc.composing||doc.acquiring} onClick={()=>run(()=>ws.close(doc))}><X/>关闭当前文档</button>
-        </div>
+        <DocumentActions file={doc.file} currentLabel run={run} onPanel={type=>{if(type==='images')ws.dialog('images');else setPanel('info')}}/>
         <hr role="separator"/>
       </>}
       <div role="group" aria-label="工作区">

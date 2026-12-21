@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { Config } from './config.js'
 import type { Storage } from './storage.js'
 import { fail } from './leases.js'
-import { LanPolicy, allows } from './lan-policy.js'
+import { LanPolicy, allows, folderState } from './lan-policy.js'
 import { chooseLanInterface } from './lan-network.js'
 import { createVisitorRoutes } from './lan-server.js'
 
@@ -133,6 +133,20 @@ export class LanAccess {
       }
       return this.view()
     })
+  }
+  async folder(id:string,next?:boolean){
+    if(!this.poll||this.closed){
+      if(next!==undefined)fail(503,'LAN_CLOSED','当前实例未启用共享策略管理。')
+      return {shared:false,explicit:false,inherited:false}
+    }
+    const ref=await this.files.folderShareRef(id)
+    try{
+      const rule=next===undefined?await this.policy.read():await this.policy.updateFolder(ref.root,ref.path,next)
+      return folderState(rule,ref.root,ref.path)
+    }catch(e){
+      if((e as {code?:string}).code==='FOLDER_INHERITED')throw e
+      fail(409,'LAN_POLICY','无法读取或保存共享名单，请检查文件内容及权限。')
+    }
   }
   async share(id:string,next?:boolean){
     if(!this.poll||this.closed){

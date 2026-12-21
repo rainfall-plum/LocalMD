@@ -6,9 +6,6 @@ roots:
   - id: notes
     path: 'D:\Notes'
     access: edit
-  - id: reference
-    path: 'D:\Reference'
-    access: read
 scan:
   recursive: true
   extensions: ['.md', '.markdown']

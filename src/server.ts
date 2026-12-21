@@ -168,6 +168,8 @@ export async function createServer(cfg:Config,log?:DiagnosticLog){
   // All owner LAN management routes inherit the existing session/origin/CSRF checks.
   app.get('/api/lan/status',async()=>lan.state())
   app.put('/api/lan/status',async req=>lan.setEnabled(z.strictObject({enabled:z.boolean()}).parse(req.body).enabled))
+  app.get<Doc>('/api/lan/folders/:id',async req=>lan.folder(req.params.id))
+  app.put<Doc>('/api/lan/folders/:id',async req=>lan.folder(req.params.id,z.strictObject({shared:z.boolean()}).parse(req.body).shared))
   app.get<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id))
   app.put<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id,z.strictObject({shared:z.boolean()}).parse(req.body).shared))
   await files.start()

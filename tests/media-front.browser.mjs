@@ -33,7 +33,7 @@ try{
   const test=async(n,fn)=>{try{await fn();results.push(w+': '+n)}catch(e){failures.push(w+': '+n+' '+e.message?.slice(0,400));console.log('FAIL',failures.at(-1))}}
   await p.goto(service.ticket());await f.locator('.vditor-wysiwyg h1:visible').waitFor()
   await p.keyboard.press('Control+k');const search=p.getByRole('combobox',{name:'搜索文件'});await search.fill('图集-'+w+'.md');await p.getByRole('option').filter({hasText:'图集-'+w+'.md'}).click();await p.waitForFunction(name=>document.title===name,'图集-'+w);await f.locator('.vditor-wysiwyg h1:visible').waitFor()
-  const take=btn('接管编辑');if(await take.isVisible()){await take.click();await btn('确认接管').click();await take.waitFor({state:'hidden'})}
+  const take=f.getByRole('button',{name:'接管编辑',exact:true});if(await take.isVisible()){await take.click();await btn('确认接管').click();await take.waitFor({state:'hidden'})}
   await test('document image with nested parentheses decodes',async()=>{const target=f.locator('.vditor-wysiwyg img[alt="路线"][src^="blob:"]');await target.evaluate(im=>im.decode());assert.equal(await target.evaluate(im=>im.naturalWidth),640)})
   const gallery=async()=>{await btn('更多').click();await p.getByRole('menuitem',{name:'文档图片',exact:true}).click();await dlg().getByRole('heading',{name:'文档图片'}).waitFor()}
   await gallery();await dlg().getByRole('button',{name:'预览 '+normal,exact:true}).waitFor();await dlg().getByRole('status').waitFor({state:'hidden'});await shot('gallery')

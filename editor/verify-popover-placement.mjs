@@ -76,6 +76,41 @@ export async function verifyPopoverPlacement(page,editor,state,dir){
     await panel.locator('button[data-type=down]').click()
     assert.ok(await end.evaluate(p=>p.previousElementSibling?.textContent==='Immediate follower'),'one real click moves only selected paragraph')
   }
+  // Test the visible anchor, not just the CSS declaration: keyboard-only
+  // caret/selection, scroll-away/back and explicit dismissal in the iframe.
+  await iframe.evaluate(e=>{e.style.width='1100px';e.style.height='540px'})
+  const lead=Array.from({length:16},(_,i)=>'Before '+i).join('\n\n')
+  const tail=Array.from({length:20},(_,i)=>'After '+i).join('\n\n')
+  for(const tag of ['h1','h2','h3','h4','h5','h6','inline','math','mermaid','code','fold']){
+    const ticks=String.fromCharCode(96),fence=ticks.repeat(3)
+    const part=tag[0]==='h'?'#'.repeat(Number(tag[1]))+' Heading '+tag:tag==='inline'?'Text '+ticks+'inline'+ticks+' suffix':tag==='math'?'$$\nx+1\n$$':tag==='fold'?'- '+ticks+'lmd:toggle'+ticks+' Folded example\n  - Child':fence+(tag==='mermaid'?'mermaid\ngraph TD\n A --> B':'js\nconst one = 1;\nconst two = 2;')+'\n'+fence
+    await state('wysiwyg',lead+'\n\n'+part+'\n\n'+tail)
+    const target=body.locator(tag[0]==='h'?tag:tag==='inline'?'p > code':tag==='math'?'[data-type=math-block]':tag==='fold'?'li':'[data-type=code-block]').first()
+    await target.evaluate(t=>t.scrollIntoView({block:'center'}))
+    await target.click()
+    await panel.waitFor()
+    await page.waitForTimeout(250)
+    const position=()=>panel.evaluate(p=>p.getBoundingClientRect().top)
+    const t0=await position(),prev=await body.evaluate(e=>e.scrollTop)
+    await body.evaluate(el=>el.scrollBy(0,24))
+    await page.waitForTimeout(75)
+    const t1=await position()
+    assert.ok(Math.abs(t0-t1-24)<2,tag+' panel follows anchor while scrolling: '+[t0,t1])
+    await body.evaluate(el=>el.scrollTo(0,el.scrollHeight));await panel.waitFor({state:'hidden'})
+    await body.evaluate((el,v)=>el.scrollTop=v,prev);await panel.waitFor()
+    if(tag==='h2'){
+      await page.keyboard.press('Home');await page.keyboard.press('Shift+End')
+      await page.waitForTimeout(150)
+      assert.ok(await target.evaluate(t=>{
+        const s=getSelection();if(!s || s.isCollapsed || !t.contains(s.focusNode))return false
+        const a=s.getRangeAt(0).getBoundingClientRect(),b=t.closest('.vditor-wysiwyg').querySelector('.vditor-panel--none').getBoundingClientRect()
+        return b.right<=a.left || b.left>=a.right || b.bottom<=a.top || b.top>=a.bottom
+      }),'selected text remains unobstructed')
+      await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'})
+      await target.click();await panel.waitFor()
+    }
+    results.push({kind:'scroll-follow-'+tag,width:1100,panelBefore:t0,panelAfter:t1})
+  }
   // With tabs and a wrapped full toolbar a short host viewport leaves
   // only 135 CSS px for the editor. Controls below the heading must still
   // scroll into view and remain usable without moving out of the editor.

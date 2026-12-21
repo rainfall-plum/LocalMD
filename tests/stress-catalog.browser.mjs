@@ -96,6 +96,8 @@ try{
   assert.equal((await cat()).roots.find(r=>r.id==='归档').online,false)
   assert.equal((await cat()).docs[0].path,home.rel)
   const tree=page.locator('aside > .tree-body')
+  assert.equal(await tree.locator('.file-row').count(),0,'new session starts collapsed')
+  await page.getByRole('button',{name:'展开目录',exact:true}).click()
   const renderedRows=await tree.locator('.tree-row').count();assert.ok(renderedRows<100)
   report.observations.renderedTreeRows=renderedRows
   await page.getByRole('button',{name:'折叠目录',exact:true}).click()
@@ -128,7 +130,7 @@ try{
   assert.equal((await cat()).roots.find(r=>r.id==='资料').online,false)
   await page.locator('.banner.warn').filter({hasText:'文件已移除或暂时不可访问'}).waitFor()
   await rename(moved,roots.get('资料'));await settle('readonlyRootRestored')
-  await page.locator('.banner').filter({hasText:'当前文档只读'}).waitFor()
+  await page.frameLocator('iframe.lmd-editor').locator('.localmd-access-tools').filter({hasText:'当前文档只读'}).waitFor()
   await page.setViewportSize({width:390,height:844})
   await page.getByRole('button',{name:'展开侧栏',exact:true}).click()
   await openSearch(newest.key,1);await search.press('Enter');await current.filter({hasText:path.basename(newest.rel)}).waitFor()

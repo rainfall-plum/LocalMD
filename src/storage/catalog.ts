@@ -240,6 +240,14 @@ export class Catalog {
     this.timer = setInterval(() => this.queue(true), cfg.reconcileSeconds * 1000);
   }
 
+  async requireOnlineRoot(id: string) {
+    const root = this.config.roots.find(candidate => candidate.id === id);
+    const expected = this.online.get(id);
+    if (!expected || !root || identity(await checkRoot(root.path)) !== expected) {
+      fail(404, 'NOT_FOUND', '目录不存在、已改变或未连接');
+    }
+  }
+
   get(id: string) {
     const item = this.entries.get(id);
     if (!item || this.online.get(item.root.id) !== item.rootIdentity) fail(404, 'NOT_FOUND', '文档不存在或目录离线');

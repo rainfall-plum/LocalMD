@@ -1,14 +1,15 @@
 :root {
   color-scheme:light; --bg-primary:#ffffff; --bg-sidebar:#f7f6f3; --bg-hover:#efeeeb; --bg-active:#e9e7e3;
-  --bg-code:#f6f5f2; --text-primary:#2f2d2a; --text-secondary:#53514d; --text-muted:#696660;
+  --bg-code:#f6f5f2; --inline-code-ink:#ad3d45; --inline-code-bg:#f2f0ed; --text-primary:#2f2d2a; --text-secondary:#53514d; --text-muted:#696660;
   --border-subtle:#e8e6e1; --border-divider:#dedbd4; --accent:#326457; --bg-tooltip:#373633;
   --warning-bg:#faf5e6; --warning-fg:#6c501d; --warning-border:#ddceb0; --selected:#dce7e0;
+  --code-inset:14px 17px; --code-leading:1.65; --code-radius:6px;
   --gutter:clamp(20px,4vw,52px); --control-radius:5px; --mono:Consolas,"SFMono-Regular","Microsoft YaHei UI",monospace;
   --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
 }
 :root[data-theme=dark] {
   color-scheme:dark; --bg-primary:#20201e; --bg-sidebar:#252522; --bg-hover:#32322e; --bg-active:#3c3b36;
-  --bg-code:#2b2b28; --text-primary:#e6e4dd; --text-secondary:#c2bfb6; --text-muted:#a6a299;
+  --bg-code:#2b2b28; --inline-code-ink:#f4a3a5; --inline-code-bg:#34322f; --text-primary:#e6e4dd; --text-secondary:#c2bfb6; --text-muted:#a6a299;
   --border-subtle:#363632; --border-divider:#484741; --accent:#a0c4b4; --bg-tooltip:#e5e3dc; --selected:#3b5145;
   --warning-bg:#373021; --warning-fg:#e9cf98; --warning-border:#69573a;
 }
@@ -84,11 +85,21 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
    Leave empty-editor placeholders and callout decoration untouched. */
 #editor .vditor-reset blockquote:not(:empty,.callout)::before{content:none}
 #editor .vditor-reset hr{background:var(--border-divider);border:0;height:1px}
-#editor .vditor-reset code,#editor .vditor-sv{font-family:var(--mono);font-size:14px}
-#editor .vditor-reset :not(pre)>code{color:var(--text-secondary);background:var(--bg-code);border-radius:3px;overflow-wrap:anywhere}
+#editor .vditor-reset code,#editor .vditor-sv{font-family:var(--mono)}
+#editor .vditor-sv{font-size:14px}
+/* Inline code is part of the surrounding sentence, not a miniature code block.
+   Do not style source tokens, KaTeX or fenced previews as inline content. */
+#editor .vditor-reset :not(pre)>code:not(pre:not(.vditor-reset) code,.katex code){
+  color:var(--inline-code-ink);background:var(--inline-code-bg);font-size:.94em;
+  line-height:inherit;vertical-align:baseline;padding:0 .24em;border-radius:4px;
+  box-decoration-break:clone;-webkit-box-decoration-break:clone;overflow-wrap:anywhere;
+}
+#editor .vditor-reset :is(h1,h2,h3,h4,h5,h6) code:not(pre:not(.vditor-reset) code,.katex code){
+  font-size:inherit;font-weight:inherit;line-height:inherit;letter-spacing:normal;
+}
 #editor .vditor-reset pre{max-width:100%;box-sizing:border-box}
 #editor .vditor-reset pre>code{box-sizing:border-box;max-width:100%;display:block;overflow-x:auto;white-space:pre;
- color:var(--text-primary);background:var(--bg-code);border-radius:var(--control-radius);padding:14px 17px;font-size:14px;line-height:1.65;tab-size:4}
+ color:var(--text-primary);background:var(--bg-code);border-radius:var(--code-radius);padding:var(--code-inset);font-size:14px;line-height:var(--code-leading);tab-size:4}
 
 /* Vditor keeps a source pre and a rendered pre for each WYSIWYG code block.
    It already toggles the source on entry and exit; suppress only its redundant
@@ -132,7 +143,15 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #editor .vditor-reset img[data-lmd-src]:not([src]){display:inline-block;min-width:5em;min-height:1.5em;max-width:100%;font-size:.82em;color:var(--text-muted);background:var(--bg-code)}
 #editor .vditor-reset img[data-lmd-src]:not([src])::after{content:'图片 · ' attr(alt);position:absolute;background:var(--bg-code);padding:0 .3em}
 #editor .vditor-wysiwyg__preview .language-plantuml img,#editor .vditor-wysiwyg__preview .language-puml img{pointer-events:auto}
-#editor.locked .vditor-toolbar{pointer-events:none;opacity:.55}
+#editor.locked .vditor-toolbar{pointer-events:none}
+#editor.locked .vditor-toolbar>:not(.localmd-access-tools){opacity:.55}
+.localmd-access-tools{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-inline-start:auto;max-width:100%;min-width:0;pointer-events:auto;font:13px/1.4 system-ui,sans-serif;color:var(--text-secondary)}
+.localmd-access-note{max-width:22em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.localmd-access-tools button{font:inherit;min-height:29px;padding:3px 7px;border:0;border-radius:4px;background:transparent;color:var(--accent,var(--text-primary));cursor:pointer}
+.localmd-access-tools button:hover{background:var(--bg-hover)}
+.localmd-access-tools button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+@media(max-width:650px){.localmd-access-note{max-width:7em}}
+
 #editor.locked .vditor-reset[contenteditable=false],#editor.locked .vditor-sv{opacity:1;color:var(--text-primary);cursor:text}
 #editor.locked input{pointer-events:none}
 #guard:not([hidden]){padding:8px 15px;background:var(--warning-bg);color:var(--warning-fg);display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;border-bottom:1px solid var(--warning-border)}

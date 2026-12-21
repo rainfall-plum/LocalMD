@@ -1,3 +1,4 @@
+import {anchorPanel,trackPanels,bindTableMoves} from './context-anchor'
 import {languagePicker} from './code-languages'
 
 // Adapt only Vditor-owned chrome, never Markdown or the rendered content.
@@ -27,87 +28,6 @@ function nameButton(b:HTMLElement){
   b.dataset.lmdNativeName='yes'
 }
 
-// Vditor's upstream -21px offset assumes its original, shorter action icons.
-// Position our larger button-only strip beside the block or clear of its
-// edited line. Property forms and their keyboard/range handlers stay native.
-const actionTargets=new WeakMap<HTMLElement,HTMLElement>()
-function positionActions(panel:HTMLElement,target:HTMLElement){
-  if(!panel.isConnected||panel.style.display!=='block')return
-  const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
-  if(!area)return
-  const bounds=area.getBoundingClientRect(), block=target.getBoundingClientRect(), gap=6
-  const top=Math.max(0,bounds.top)+gap, bottom=Math.min(innerHeight,bounds.bottom)-gap
-  const width=panel.offsetWidth,height=panel.offsetHeight
-  if(!width||!height)return
-  const sel=getSelection()
-  const range=sel?.rangeCount&&target.contains(sel.focusNode)?sel.getRangeAt(0):undefined
-  const point=range?.cloneRange()
-  point?.collapse(sel?.focusNode===range?.startContainer && sel?.focusOffset===range?.startOffset)
-  const caret=point?.getBoundingClientRect(), line=caret?.height?caret:block
-  const outside=line.bottom<top-gap||line.top>bottom+gap
-  panel.toggleAttribute('data-lmd-outside',outside)
-  if(outside)return
-  const maxX=innerWidth-width-gap, clamp=(n:number,a:number,b:number)=>Math.max(a,Math.min(n,b))
-  let x=maxX, y=clamp((line.top+line.bottom-height)/2,top,bottom-height)
-  if(block.right+gap<=maxX)x=block.right+gap
-  else if(block.left>=width+gap*2+32)x=block.left-width-gap-32
-  else if(line.top-height-gap>=top)y=line.top-height-gap
-  else if(line.bottom+height+gap<=bottom)y=line.bottom+gap
-  else {
-    // A tall non-text block may fill the frame: put its actions at the far
-    // edge, rather than on the editable text at the near edge.
-    x=maxX;y=clamp(line.bottom+gap,top,bottom-height)
-  }
-  panel.style.setProperty('--lmd-strip-x',clamp(x,gap,maxX)+'px')
-  panel.style.setProperty('--lmd-strip-y',y+'px')
-}
-
-type PropertyAnchor = {kind:'table'|'link'; target:HTMLElement; area:HTMLElement}
-const propertyAnchors=new WeakMap<HTMLElement,PropertyAnchor>()
-function clearPropertyPosition(panel:HTMLElement) {
-  delete panel.dataset.lmdPropertyPlace
-  for(const name of ['x','y','room'])panel.style.removeProperty('--lmd-property-'+name)
-}
-function selectedCell(table:HTMLElement) {
-  const focus=getSelection()?.focusNode
-  const cell=(focus instanceof Element?focus:focus?.parentElement)?.closest<HTMLElement>('td,th')
-  return cell?.closest('table')===table?cell:undefined
-}
-function placeProperty(panel:HTMLElement,{kind,target,area}:PropertyAnchor) {
-  if(!panel.isConnected||panel.style.display!=='block')return
-  clearPropertyPosition(panel)
-  if(!target.isConnected||!area.contains(target))return
-  const pane=area.getBoundingClientRect(), anchor=target.getBoundingClientRect(), normal=panel.getBoundingClientRect()
-  const gap=8, top=Math.max(0,pane.top)+gap, bottom=Math.min(innerHeight,pane.bottom)-gap
-  if(!normal.width||!normal.height||!anchor.height||anchor.bottom<top||anchor.top>bottom)return
-  const set=(y:number,place:string,x?:number,room?:number)=>{
-    panel.dataset.lmdPropertyPlace=place
-    panel.style.setProperty('--lmd-property-y',y+'px')
-    if(x!==undefined)panel.style.setProperty('--lmd-property-x',x+'px')
-    if(room!==undefined)panel.style.setProperty('--lmd-property-room',room+'px')
-  }
-  if(kind==='link'){
-    // When the writing column leaves enough side clearance, let the form
-    // follow its link without floating over adjacent paragraphs or the outline.
-    if(innerWidth<1200||normal.height>bottom-top)return
-    const style=getComputedStyle(area)
-    const left=pane.left+parseFloat(style.paddingLeft),right=pane.right-parseFloat(style.paddingRight)
-    const x=right+16+normal.width<=innerWidth-32?right+16:left-16-normal.width>=32?left-16-normal.width:undefined
-    if(x!==undefined)set(Math.max(top,Math.min(bottom-normal.height,(anchor.top+anchor.bottom-normal.height)/2)),'beside',x)
-    return
-  }
-  // Don't move an unobstructed panel. If it intersects the active cell, first
-  // try above, then below. At short zoomed frames scroll the panel, not the note.
-  if(normal.left>=anchor.right||normal.right<=anchor.left||normal.top>=anchor.bottom||normal.bottom<=anchor.top)return
-  const above=anchor.top-gap-top, below=bottom-anchor.bottom-gap
-  if(normal.height<=above)set(anchor.top-gap-normal.height,'above')
-  else if(normal.height<=below)set(anchor.bottom+gap,'below')
-  else if(Math.max(above,below)>0){
-    if(above>=below)set(top,'above',undefined,above)
-    else set(anchor.bottom+gap,'below',undefined,below)
-  }
-}
-
 // Vditor initially places a completion list below the caret. A whole-list
 // vertical flip can lose the first items above a short iframe. Size against
 // the actual scrolling edit pane, keeping the caret and pinned toolbar clear.
@@ -125,7 +45,7 @@ export function fitSuggestion(hint:HTMLElement,editor:HTMLElement,y:number,lineH
 // One Vditor surface per sandbox. Its delayed toolbar refresh can fire after
 // a host dialog already took focus (especially following a touch edit).
 let focusLeftEditor=false
-export function annotateContextPanel(panel:HTMLElement, target:HTMLElement) {
+export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, notify?:()=>void) {
   if(focusLeftEditor){panel.style.display='none';return}
   const type=target.dataset.type||''
   const kind=target.matches('h1,h2,h3,h4,h5,h6')?'heading':target.tagName==='TABLE'?'table'
@@ -170,26 +90,11 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement) {
       group.append(rows,columns)
     }
   }
-  clearPropertyPosition(panel)
-  propertyAnchors.delete(panel)
-  const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
-  const anchor=kind==='table'?selectedCell(target):kind==='a'?target:undefined
-  if(area&&anchor){
-    const placement:PropertyAnchor={kind:kind==='a'?'link':'table',target:anchor,area}
-    propertyAnchors.set(panel,placement)
-    placeProperty(panel,placement)
-  }
   const actions=panel.querySelectorAll<HTMLElement>(':scope > button.vditor-icon')
   actions.forEach(nameButton)
-  const strip=actions.length>0 && !panel.querySelector('input,select,textarea')
-  panel.toggleAttribute('data-lmd-action-strip',strip)
-  if(strip){
-    actionTargets.set(panel,target)
-    positionActions(panel,target)
-  }else {
-    actionTargets.delete(panel)
-    panel.removeAttribute('data-lmd-outside')
-  }
+  if(kind==='table' && notify)bindTableMoves(panel,target,notify)
+  panel.toggleAttribute('data-lmd-action-strip',actions.length>0 && !panel.querySelector('input,select,textarea'))
+  anchorPanel(panel,target)
 }
 
 /** Adapt keyboard access without reimplementing Vditor's heading commands. */
@@ -351,22 +256,7 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
       if(popup.style.display==='block')popup.style.display='none'
     }
   })
-  let scheduled=0
-  function refreshActions(){
-    if(scheduled)return
-    const panel=root.querySelector<HTMLElement>('.vditor-wysiwyg > .vditor-panel--none')
-    const target=panel&&actionTargets.get(panel)
-    const placement=panel&&propertyAnchors.get(panel)
-    if(!panel||(!target&&!placement)||panel.style.display!=='block')return
-    scheduled=requestAnimationFrame(()=>{
-      scheduled=0
-      if(!panel.isConnected)return
-      if(target && actionTargets.get(panel)===target)positionActions(panel,target)
-      if(placement && propertyAnchors.get(panel)===placement)placeProperty(panel,placement)
-    })
-  }
-  root.addEventListener('scroll',refreshActions,{capture:true,passive:true})
-  window.addEventListener('resize',refreshActions)
+  trackPanels(root)
   // There is no emoji toolbar button in LocalMD, so upstream doesn't route
   // the keys even when its own completion list is visible. Use its existing
   // selector/fill handler; never steal modified arrows or IME candidate keys.

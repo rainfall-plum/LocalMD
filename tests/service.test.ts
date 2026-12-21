@@ -14,6 +14,7 @@ describe('回环服务与权限控制',()=>{
   beforeAll(async()=>{
     dir=await mkdtemp(path.join(tmpdir(),'localmd-api-'))
     const cfg=loadConfig('localmd.example.yaml')
+    cfg.roots.push({id:'fixture-readonly',path:path.join(dir,'fixture-readonly'),access:'read'})
     cfg.storage.stateDir=path.join(dir,'state')
     cfg.storage.imageDir=path.join(dir,'images')
     for(const root of cfg.roots){

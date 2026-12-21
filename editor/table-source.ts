@@ -33,16 +33,38 @@ function neighbors(text:string,h:Hit){
 }
 const compact=(s:string)=>s.split('\n').map((line,i)=>line.split('|').map(c=>i===1?c.trim().replace(/-+/g,'-'):c.trim()).join('|')).join('\n')
 export function rememberTables(src:string,serialized:string,nodes:Element[],ir:boolean){
-  const records:Rec[]=[],byNode=new WeakMap<Element,Rec>(),byContent=new Map<string,Rec[]>()
+  const records:Rec[]=[],byNode=new WeakMap<Element,Rec>(),byContent=new Map<string,Rec[]>(),byHeader=new Map<string,Rec[]>()
   const a=hits(src),b=hits(serialized)
   if(a.length===b.length&&b.length===nodes.length)for(let i=0;i<a.length;i++){
     const l=a[i],r=b[i],same=compact(l.raw)===compact(r.raw),x=neighbors(src,l),y=neighbors(serialized,r)
     const gap=ir&&same&&l.raw.startsWith('|')&&x.left&&x.left===y.left&&x.gap>=2&&y.gap===x.gap+1?x.gap:undefined
     const rec={original:same?l.raw:r.raw,aligned:r.raw,left:y.left,right:y.right,gap}
     records.push(rec);byNode.set(nodes[i],rec)
+    const key=r.raw.slice(0,r.raw.indexOf('\n')),bucket=byHeader.get(key)
+    if(bucket)bucket.push(rec);else byHeader.set(key,[rec])
     const g=byContent.get(rec.aligned);if(g)g.push(rec);else byContent.set(rec.aligned,[rec])
   }
-  return {records,byNode,byContent}
+  return {records,byNode,byContent,byHeader}
+}
+// Moving a row changes its position, not its source spelling. Preserve the
+// original separator, escapes and spacing only on a proven row permutation.
+function permutedSource(r:Rec, now:string):string|undefined {
+  if(r.original===r.aligned)return
+  const from=r.aligned.split('\n'), out=now.split('\n'), src=r.original.split('\n')
+  if(from.length!==out.length||from.length!==src.length||from.length<4||from[0]!==out[0]||from[1]!==out[1])return
+  const records=new Map<string,{source:string;count:number}>()
+  for(let i=2;i<from.length;i++){
+    const k=from[i],old=records.get(k)
+    if(old && old.source!==src[i])return // serialized duplicates with different source spellings
+    if(old)old.count++;else records.set(k,{source:src[i],count:1})
+  }
+  const restored=[src[0],src[1]]
+  for(const line of out.slice(2)){
+    const item=records.get(line)
+    if(!item?.count)return
+    item.count--;restored.push(item.source)
+  }
+  return restored.join('\n')
 }
 export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:Element[]){
   const rows=hits(serialized),parts:string[]=[]
@@ -54,7 +76,20 @@ export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:El
   let ambiguous=false
   for(const [raw,ids] of unknown){
     const refs=layout.byContent.get(raw)?.filter(r=>!used.has(r))??[]
-    if(!refs.length)continue // new table or deliberate content/alignment edit
+    if(!refs.length){
+      // Native undo/redo can replace the table element wholesale. Recover
+      // its spelling only when both block neighbours and every row match.
+      // A new/edited table or ambiguous duplicates keep their own serializer.
+      if(ids.length===1){
+        const id=ids[0], near=neighbors(serialized,rows[id])
+        const bucket=layout.byHeader.get(raw.slice(0,raw.indexOf('\n')))
+        if(bucket && bucket.length<=64){
+          const matches=bucket.filter(r=>!used.has(r)&&r.left===near.left&&r.right===near.right&&permutedSource(r,raw)!==undefined)
+          if(matches.length===1){known[id]=matches[0];used.add(matches[0]);layout.byNode.set(nodes[id],matches[0])}
+        }
+      }
+      continue
+    }
     if(refs.length===1&&ids.length===1){known[ids[0]]=refs[0];continue}
     // If Vditor rebuilt adjacent DOM nodes, identify distinct source spellings
     // by their surrounding blocks. Never assign the removed table's spelling.
@@ -81,7 +116,7 @@ export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:El
     let prefix=serialized.slice(end,m.at)
     const r=known[i], unchanged=r&&r.aligned===m.raw
     if(unchanged&&r.gap!==undefined){const n=neighbors(serialized,m);if(n.left===r.left&&n.gap===r.gap+1)prefix=prefix.slice(0,-1)}
-    parts.push(prefix,unchanged?r.original:m.raw);end=m.at+m.raw.length
+    parts.push(prefix,unchanged?r.original:(r && permutedSource(r,m.raw)) ?? m.raw);end=m.at+m.raw.length
   })
   return {text:parts.join('')+serialized.slice(end),ambiguous}
 }

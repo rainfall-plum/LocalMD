@@ -104,7 +104,7 @@ try{
    if(await outer.isVisible()){await outer.press('Enter');await collapsed.waitFor();assert.equal(await leaf.locator('blockquote').first().isVisible(),false);assert(await p.getByText(tail,{exact:true}).first().isVisible());await collapsed.press('Space');await outer.waitFor();}
    if(mode==='wysiwyg'||mode==='ir')assert.equal(guard,c.category!=='canonical','source protection must distinguish canonical and noncanonical forms');
    m.width=(await outer.boundingBox())?.width;
-   assert.equal(m.width,24,'disclosure has a 24 CSS px target');
+   assert.equal(m.width,28,'disclosure has a 28 CSS px target');
    if(mode==='sv'){m.exactSource=await area.inputValue()===c.source;assert.equal(m.exactSource,true);}
    return m;
  }

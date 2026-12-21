@@ -11,7 +11,7 @@ const project=process.cwd(), build=path.resolve(process.env.LOCALMD_STAGED_ROOT 
 const { createServer }=await import(pathToFileURL(path.join(build,'dist/server/server.js')))
 const { loadConfig }=await import(pathToFileURL(path.join(build,'dist/server/config.js')))
 const evidence=process.env.LOCALMD_DESKTOP_POPOVER_EVIDENCE
-const cases=[[1920,1080,100],[1440,900,100],[1024,768,100],[1024,768,125],[1024,768,150]]
+const cases=[[1366,768,80],[1920,1080,100],[1440,900,100],[1024,768,100],[1024,768,125],[1024,768,150]]
 if(process.argv.includes('--zoom-first'))cases.sort((a,b)=>b[2]-a[2])
 const rows=['# 桌面编辑验收','## 原有标题','页首[交接说明](https://example.invalid/desktop/long-path-for-testing "测试说明")继续阅读。',
   '待转标题 W','待转标题 I','待转标题 S','页末脚注[^note]。',
@@ -65,8 +65,16 @@ for(const [width,height,zoom] of cases){
       if(!await f.getByRole('group',{name:'链接属性',exact:true}).isVisible())await page.keyboard.press('ArrowRight')
     }
     await show('链接属性')
+    const fields=await panel.locator('input').evaluateAll(inputs=>inputs.map(e=>{
+      const r=e.getBoundingClientRect()
+      return {left:r.left,width:r.width,top:r.top,height:r.height,
+        clickable:e===document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)}
+    }))
+    assert.equal(fields.length,3,'all link property fields remain available')
+    assert.ok(fields.every(f=>Math.abs(f.left-fields[0].left)<1 && Math.abs(f.width-fields[0].width)<1 && f.clickable),
+      'link fields share a left edge and width, with visible click targets: '+JSON.stringify(fields))
     const linkPosition=await panel.getAttribute('data-lmd-property-place')
-    assert.equal(linkPosition,width===1920?'beside':null)
+    assert.ok(['beside','above','below'].includes(linkPosition),'link follows its anchor at every width')
     if(width===1920){
       const a=await link.evaluate(box),b=await panel.evaluate(box)
       assert.ok(b.x>a.x+a.width&&Math.abs(a.y+a.height/2-b.y-b.height/2)<=12,JSON.stringify({a,b}))
@@ -89,7 +97,7 @@ for(const [width,height,zoom] of cases){
     })
     // Check ordinary placement when the selected table is safely near the top.
     await cell.evaluate(e=>{const s=e.closest('.vditor-reset');s.scrollTop+=e.getBoundingClientRect().top-s.getBoundingClientRect().top-70})
-    await cell.click();await show('表格设置');assert.equal((await tableStatus()).place,undefined)
+    await cell.click();await show('表格设置');assert.ok(['beside','above','below'].includes((await tableStatus()).place))
     assert.equal((await tableStatus()).cellHit,true)
     await editor('wysiwyg').getByRole('heading',{name:'原有标题'}).click()
     // Reproduce the audit's fixed-footer collision at low/high native zoom.
@@ -106,7 +114,8 @@ for(const [width,height,zoom] of cases){
     assert.ok(Math.abs(geometry.lower-geometry.y-18)<4,JSON.stringify(geometry))
     assert.ok(geometry.cellHit&&!geometry.overlaps&&geometry.inPane&&geometry.controls,JSON.stringify(geometry))
     console.log('table geometry '+width+'x'+height+' @'+zoom+'% '+JSON.stringify(geometry))
-    if(zoom===150){assert.equal(geometry.place,'above');await shot('last-visible-cell')}
+    if(zoom===80)await shot('table-caret');
+    if(zoom===150){assert.ok(['above','beside'].includes(geometry.place));await shot('last-visible-cell')}
     await f.locator('input[aria-label=行数]').focus()
     await page.keyboard.press('Escape')
     assert.equal(await cell.evaluate(e=>e.contains(getSelection()?.focusNode)),true)

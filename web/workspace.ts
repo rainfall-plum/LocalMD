@@ -28,6 +28,8 @@ class Workspace {
   fatal = ''
   tabs: BufferDoc[] = []
   active?: BufferDoc
+  closeReview?: { docs: BufferDoc[]; busy: boolean; error: string }
+  closedFiles: Entry[] = []
   modal?: DialogKind
   notice?: Notice
   opening?: string
@@ -254,6 +256,59 @@ class Workspace {
       this.update()
     }
   }
+  closingBusy(doc: BufferDoc) { return doc.saving || !!doc.uploading || doc.acquiring || doc.composing }
+  rememberClosed(doc: BufferDoc) {
+    this.closedFiles=[doc.file,...this.closedFiles.filter(f=>f.docId!==doc.id)].slice(0,20)
+  }
+  async reopenLast() {
+    const file=this.closedFiles.find(f=>this.catalog.docs.some(e=>e.docId===f.docId)&&!this.tabs.some(d=>d.id===f.docId))
+    if(file && await this.open(file))this.closedFiles=this.closedFiles.filter(f=>f.docId!==file.docId)
+    this.update()
+  }
+  requestClose(docs: BufferDoc[]) {
+    if (this.closeReview || !docs.length) return
+    const targets=[...new Set(docs)].filter(d=>this.tabs.includes(d))
+    if (targets.some(d=>this.closingBusy(d))) { this.notify('请等待文档完成当前操作。'); return }
+    if (targets.some(d=>d.dirty||d.conflict)) {
+      this.closeReview={docs:targets,busy:false,error:''};this.update();return
+    }
+    this.finishClose(targets)
+  }
+  cancelCloseReview() {
+    if(!this.closeReview?.busy){this.closeReview=undefined;this.update()}
+  }
+  async resolveCloseReview(mode:'draft'|'save') {
+    const review=this.closeReview
+    if(!review || review.busy)return
+    review.busy=true;review.error='';this.update()
+    try {
+      const confirmed=new Map<BufferDoc,number>()
+      for(const d of review.docs) {
+        if(!this.tabs.includes(d)||this.closingBusy(d))throw new Error('文档状态已变化，请稍后重试。')
+        if(d.dirty||d.conflict) {
+          if(mode==='draft') {
+            if(!await d.flush() || d.draftSeq!==d.seq)throw new Error(d.label+'：草稿尚未保存。')
+          }else if(!d.editable||!await d.save()||d.dirty||d.conflict)throw new Error(d.label+'：未能写入原文件；标签仍然保留。')
+        }
+        confirmed.set(d,d.seq)
+      }
+      if(this.closeReview!==review || review.docs.some(d=>!this.tabs.includes(d)||d.seq!==confirmed.get(d)||this.closingBusy(d)||
+        ((d.dirty||d.conflict)&&(mode==='save'||d.draftSeq!==d.seq))))
+        throw new Error('文档在处理期间发生变化，本次未关闭标签。')
+      this.closeReview=undefined
+      this.finishClose(review.docs)
+    } catch(e){review.error=message(e)}
+    finally{review.busy=false;this.update()}
+  }
+  private finishClose(docs:BufferDoc[]) {
+    const closed=new Set(docs)
+    const at=this.active ? this.tabs.indexOf(this.active) : -1
+    const replacement=this.tabs.slice(at+1).find(d=>!closed.has(d)) ?? this.tabs.slice(0,Math.max(0,at)).reverse().find(d=>!closed.has(d))
+    for(const d of docs){d.release();this.rememberClosed(d)}
+    this.tabs=this.tabs.filter(d=>!closed.has(d))
+    if(this.active && closed.has(this.active)){this.active=undefined;this.select(replacement)}
+    else this.update()
+  }
   close(doc: BufferDoc, confirmed = false) {
     if (doc.saving || doc.uploading || doc.acquiring || doc.composing) {
       this.notify('正在处理文档，请稍后关闭。')
@@ -261,6 +316,8 @@ class Workspace {
     }
     if (doc.dirty && !confirmed) { this.select(doc); this.dialog('close'); return }
     const index = this.tabs.indexOf(doc)
+    if(index<0)return
+    this.rememberClosed(doc)
     doc.release()
     this.tabs = this.tabs.filter(item => item !== doc)
     if (doc === this.active) this.select(this.tabs[index] || this.tabs[index - 1])

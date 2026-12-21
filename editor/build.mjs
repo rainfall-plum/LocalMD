@@ -184,7 +184,11 @@ const offline = {
                     }
                     const codeElement = blockRenderElement.firstElementChild.firstElementChild;`
         if (!original.includes(hook) || !original.includes(langInput)) throw new Error('Vditor context-popover adapter has changed')
-        return result(original.replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement);')
+        // LocalMD's table arrows resolve the live cell instead of capturing a
+        // stale row in Vditor's debounced toolbar. Keep upstream notifications.
+        const tableMoves = /gen(Up|Down)\(range, tableElement, vditor\);/g
+        if ((original.match(tableMoves) || []).length !== 2) throw new Error('Vditor table move adapter has changed')
+        return result(original.replace(tableMoves,'').replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) });')
           .replace('imgElement.getAttribute("src")', 'imgElement.getAttribute("data-lmd-src")')
           .replace('imgElement.setAttribute("src", inputElement.value);',
             'imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value);'))

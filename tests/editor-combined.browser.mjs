@@ -42,7 +42,7 @@ try{
       const other=await browser.newContext({viewport:{width:1024,height:768}})
       try{
         const locked=await other.newPage();await locked.goto(service.ticket())
-        await locked.getByRole('button',{name:'接管编辑',exact:true}).waitFor()
+        await locked.frameLocator('iframe.lmd-editor').getByRole('button',{name:'接管编辑',exact:true}).waitFor()
         const frame=locked.frameLocator('iframe.lmd-editor')
         const block=frame.locator('.vditor-wysiwyg > [contenteditable=false] [data-type=code-block]').filter({hasText:'联合回归注释'}).first()
         const preview=block.locator(':scope > .vditor-wysiwyg__preview')

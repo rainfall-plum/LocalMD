@@ -175,10 +175,10 @@ try{
     const other=await page.context().newPage()
     try {
       await other.goto(service.origin)
-      await other.getByRole('button',{name:'接管编辑',exact:true}).waitFor()
-      await other.getByRole('button',{name:'接管编辑',exact:true}).click()
+      await other.frameLocator('iframe.lmd-editor').getByRole('button',{name:'接管编辑',exact:true}).waitFor()
+      await other.frameLocator('iframe.lmd-editor').getByRole('button',{name:'接管编辑',exact:true}).click()
       await other.getByRole('button',{name:'确认接管',exact:true}).click()
-      await page.getByText(/当前标签只读/).waitFor()
+      await page.frameLocator('iframe.lmd-editor').getByText(/当前标签只读/).waitFor()
       await other.getByRole('button',{name:'查看草稿',exact:true}).waitFor()
       assert.equal(await readFile(file,'utf8'),historical)
     } finally { await other.close() }

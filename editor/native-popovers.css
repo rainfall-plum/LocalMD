@@ -123,18 +123,50 @@
   }
 }
 
-/* Only these native property forms ask for an alternate fixed position. */
-#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions)[data-lmd-property-place]{
-  top:var(--lmd-property-y)!important;bottom:auto!important;
+/* All native property panels and action strips follow the same iframe anchor.
+   Repeated class specificity only supersedes the upstream per-form position. */
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-property-place][style][class]{
+  position:fixed;left:var(--lmd-anchor-x)!important;right:auto!important;
+  top:var(--lmd-anchor-y)!important;bottom:auto!important;
+  max-height:var(--lmd-anchor-room,calc(100vh - 12px));
+  box-sizing:border-box;align-content:flex-start;overscroll-behavior:contain;
 }
-#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions)[data-lmd-property-place="beside"]{
-  left:var(--lmd-property-x)!important;right:auto!important;
-}
-#editor .vditor-wysiwyg > .vditor-panel--none:has(>span>.vditor-input,>.lmd-table-dimensions)[data-lmd-property-place]:not([data-lmd-property-place="beside"]){
-  max-height:var(--lmd-property-room,calc(100vh - 66px));
-  overflow-y:auto;overscroll-behavior:contain;align-content:flex-start;
-}
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor]:not([data-lmd-action-strip]){overflow-y:auto}
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-outside]{visibility:hidden;pointer-events:none}
 #editor .vditor-toolbar__item .vditor-hint > button[data-tag]:focus-visible{
   outline:2px solid var(--accent);outline-offset:-2px;
   background:var(--bg-hover);color:var(--text-primary);
+}
+
+/* At phone width in a very short pane, fit the three block buttons and
+   language control on one line. The picker and manual input share that cell. */
+@media(max-width:360px){
+  #editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-title="代码块设置"]{
+    padding:3px 6px;gap:2px;
+  }
+  #editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-title="代码块设置"]::before{
+    padding:0 1px;line-height:1.3;
+  }
+  #editor .vditor-panel--none > span[data-lmd-language-picker][data-lmd-field]{
+    flex-wrap:nowrap;gap:3px;
+  }
+  #editor :is(.lmd-code-rule,.lmd-code-custom){
+    width:clamp(60px,calc(100vw - 219px),138px)!important;
+  }
+}
+
+/* Keep link labels and fields on a shared grid. A destructive action belongs
+   with the title, not in a column that shifts the first input. */
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-title="链接属性"][style*="display: block"]{
+  display:grid!important;grid-template-columns:minmax(0,1fr);gap:6px;
+}
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-title="链接属性"]::before{
+  grid-area:1 / 1;min-height:29px;display:flex;align-items:center;padding:0 35px 3px 3px;
+}
+#editor .vditor-panel--none[data-lmd-anchor][data-lmd-title="链接属性"] > button[data-type="remove"]{
+  grid-area:1 / 1;justify-self:end;align-self:center;
+}
+#editor .vditor-panel--none[data-lmd-anchor][data-lmd-title="链接属性"] > span[data-lmd-field]{
+  display:grid;grid-template-columns:minmax(76px,94px) minmax(0,1fr);align-items:center;
+  gap:8px;min-width:0;
 }

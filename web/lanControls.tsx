@@ -18,7 +18,7 @@ function notifyOpenControls(url:string){
   const channel=openChannel()
   try { channel?.postMessage({url,sender:senderId}) } catch { /* fallback: refetch on focus */ } finally { channel?.close() }
 }
-function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
+export function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
   const [state,setState]=useState<Resource<T>>({busy:true})
   const revision=useRef(0)
   const needsRetry=useRef(false)

@@ -15,7 +15,7 @@ type PanelProps = {
   title: ReactNode; children: ReactNode; subtitle?: string; context?: string; wide?: boolean; variant?: 'settings'
   onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string
 }
-function Panel({ title, subtitle, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey }: PanelProps) {
+export function Panel({ title, subtitle, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const pointerOutside = useRef(false)
@@ -302,7 +302,7 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
   </Panel>
 }
 
-function ImageLibrary({ doc }: { doc: BufferDoc }) {
+export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDismiss?:()=>void }) {
   const [items, setItems] = useState<Array<{ path: string; src?: string; managed?: string; error?: string }>>([])
   const [proposal, setProposal] = useState<{ base: string; next: string; path: string }>()
   const [previewPath, setPreviewPath] = useState('')
@@ -346,7 +346,7 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
     if (origin) (origin.from === 'proposal' ? proposalButtons : thumbs).current.get(origin.path)?.focus()
   }, [preview, proposal])
   const staleProposal = !!proposal && proposal.base !== doc.text
-  return <Panel wide={!!preview || !!proposal || paths.length > 2} lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : dismiss}
+  return <Panel wide={!!preview || !!proposal || paths.length > 2} lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : onDismiss}
     title={<><Images size={19} /> {preview ? '图片预览' : proposal ? '确认图片引用' : '文档图片'}</>}
     subtitle={preview?.path ?? proposal?.path ?? doc.label}
     context={preview ? undefined : proposal ? '先比对引用。应用只会修改编辑区，不会直接写入原文件。' : '查看当前文档引用的图片和集中库状态。'}>
@@ -374,9 +374,9 @@ function ImageLibrary({ doc }: { doc: BufferDoc }) {
     </div>
     <PanelActions detail={staleProposal ? <p className="panel-error-text" role="status">编辑区内容已变化，请返回并重新生成差异。</p> : undefined}
       secondary={preview && <button ref={zoomToggle} className="plain" aria-pressed={actualSize} onClick={() => setActualSize(!actualSize)}>{actualSize ? '适应窗口' : '查看原始尺寸'}</button>}>
-      <button ref={proposalBack} className="plain" onClick={() => preview ? closePreview() : proposal ? leaveProposal() : dismiss()}>{preview ? '返回图片列表' : proposal ? '返回图片列表' : '关闭'}</button>
+      <button ref={proposalBack} className="plain" onClick={() => preview ? closePreview() : proposal ? leaveProposal() : onDismiss()}>{preview ? '返回图片列表' : proposal ? '返回图片列表' : '关闭'}</button>
       {proposal && <button className="primary" disabled={!doc.editable || staleProposal}
-        onClick={() => { doc.edit(proposal.next, true); dismiss() }}>应用到编辑区</button>}
+        onClick={() => { doc.edit(proposal.next, true); onDismiss() }}>应用到编辑区</button>}
     </PanelActions>
   </Panel>
 }
@@ -426,6 +426,17 @@ function SettingsDialog({ preferences }: { preferences: WorkspacePreferences }) 
 
 export default function Dialogs({ preferences }: { preferences: WorkspacePreferences }) {
   const doc = ws.active
+  const review=ws.closeReview
+  if(review){
+    const changed=review.docs.filter(d=>d.dirty||d.conflict)
+    return <Panel title="关闭标签" subtitle={`将关闭 ${review.docs.length} 个标签`} context="以下修改尚未写入原文件。保存失败时，所有标签都会保留。" onDismiss={()=>ws.cancelCloseReview()}>
+      <div className="dialog-content"><ul className="close-review-list">{changed.map(d=><li key={d.id}>{d.label}{d.conflict?'（外部修改）':''}</li>)}</ul>
+        {review.error&&<p role="alert" className="panel-callout panel-error">{review.error}</p>}</div>
+      <PanelActions detail={review.busy?<Busy>正在处理…</Busy>:'保留草稿不会写入原文件。'} secondary={<button className="plain" disabled={review.busy} onClick={()=>ws.cancelCloseReview()}>取消</button>}>
+        <button className="plain" disabled={review.busy} onClick={()=>void ws.resolveCloseReview('draft')}>保留草稿并关闭</button>
+        <button className="primary" disabled={review.busy||changed.some(d=>!d.editable)} onClick={()=>void ws.resolveCloseReview('save')}>保存并关闭</button>
+      </PanelActions></Panel>
+  }
   if (ws.modal === 'settings') return <SettingsDialog preferences={preferences} />
   if (!doc || !ws.modal) return null
   if (ws.modal === 'history' || ws.modal === 'drafts') return <History key={doc.id + ws.modal} doc={doc} drafts={ws.modal === 'drafts'} />
@@ -472,7 +483,8 @@ export function Shortcuts({ onDismiss }: { onDismiss: () => void }) {
       <dt>打开选中的结果</dt><dd><kbd>Enter</kbd></dd>
       <dt>关闭当前文档（主界面）</dt><dd><kbd>Alt</kbd> + <kbd>W</kbd></dd>
       <dt>关闭一个标签</dt><dd>鼠标中键点击标签</dd>
-      <dt>关闭菜单或对话框</dt><dd><kbd>Esc</kbd></dd>
+      <dt>跳转到文内标题（编辑时）</dt><dd><kbd>Ctrl</kbd> + 单击目录链接</dd>
+      <dt>关闭菜单、浮层或对话框</dt><dd><kbd>Esc</kbd></dd>
       <dt>切换控件焦点</dt><dd><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd></dd>
     </dl></div><PanelActions><button className="primary" onClick={onDismiss}>完成</button></PanelActions>
   </Panel>

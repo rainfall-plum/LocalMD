@@ -86,6 +86,16 @@ export function allows(value: SharePolicy, root: string, filename: string): bool
   return !ix.excludeFiles.has(id) && (ix.files.has(id) || covered(ix.folders, root, p));
 }
 
+/** Scope of a folder rule; file exceptions always take precedence in allows(). */
+export function folderState(value: SharePolicy, root: string, folder: string) {
+  const p = relative(folder, true);
+  if (!validRoot(root) || !p) return invalid();
+  const folders = index(value).folders;
+  const explicit = folders.has(key(root, p));
+  const inherited = p !== '.' && covered(folders, root, p);
+  return { shared: explicit || inherited, explicit, inherited };
+}
+
 const queues = new Map<string, Promise<unknown>>();
 const refreshAfterMs = 2000;
 const sameStamp = (a:BigIntStats,b:BigIntStats) =>
@@ -204,6 +214,21 @@ export class LanPolicy {
       return true;
     });
   }
+  async updateFolder(root: string, folder: string, allowed: boolean) {
+    const p = relative(folder, true);
+    if (!validRoot(root) || !p || typeof allowed !== 'boolean') return invalid();
+    return this.mutate((yaml, current) => {
+      const state = folderState(current, root, p);
+      if (state.shared === allowed) return false;
+      if (state.inherited) fail(409, 'FOLDER_INHERITED', '此目录由上级目录共享；请在上级目录修改。');
+      const seq = yaml.get('folders', true);
+      if (!isSeq(seq)) return invalid();
+      if (allowed) seq.items.push(yaml.createNode({ root, path: p }));
+      else seq.items = seq.items.filter((_, i) => key(current.folders[i].root, current.folders[i].path) !== key(root, p));
+      return true;
+    });
+  }
+
   async updateDocument(root: string, filename: string, allowed: boolean) {
     const p = relative(filename, false);
     if (!validRoot(root) || !p || typeof allowed !== 'boolean') return invalid();

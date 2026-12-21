@@ -1,8 +1,8 @@
-import {foldedHeadingToken} from './folds'
+import {documentHeadings,headingTitle,installDocumentAnchors,revealHeading} from './document-anchors'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
-type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean}
+type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
 export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void) {
   const html=document.documentElement
   const button=(label:string,fn:()=>void) => {
@@ -81,13 +81,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   function pane() {
     return root.querySelector<HTMLElement>(usesPreview()?'.vditor-preview > .vditor-reset':getMode()==='ir'?'.vditor-ir > .vditor-reset':'.vditor-wysiwyg > .vditor-reset')
   }
-  function title(h:HTMLElement) {
-    // An IR heading may carry a separate Markdown marker. Never strip leading
-    // characters from ordinary heading text (literal '#' may be significant).
-    const token=foldedHeadingToken(h)
-    if (!token && getMode()!=='ir') return (h.textContent||'').trim()
-    return Array.from(h.childNodes).filter(n=>n!==token && !(n instanceof Element && n.classList.contains('vditor-ir__marker'))).map(n=>n.textContent).join('').trim()
-  }
+  installDocumentAnchors(root,pane,()=>{visibleIndexes=undefined;mark()})
   function mark() {
     // A visible position:fixed rail has a null offsetParent in Chromium.
     // Skip tracking only when neither outline surface is laid out.
@@ -109,6 +103,10 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   })
   expandTools.className='lmd-more-tools';expandTools.setAttribute('aria-expanded','false')
   const guard=document.getElementById('guard')
+  const accessTools=document.createElement('div');accessTools.className='localmd-access-tools'
+  const accessNote=document.createElement('span');accessNote.className='localmd-access-note'
+  const copyAction=button('复制正文',()=>emit({type:'accessCopy'})),takeover=button('接管编辑',()=>emit({type:'accessTakeover'}))
+  accessTools.append(accessNote,copyAction,takeover)
   let toolbar:Element|null=null, lastOutlineInset=-1
   // In narrow or zoomed layouts the toolbar may span multiple lines. Anchor
   // below its real lower edge, including any visible format warning above it.
@@ -122,6 +120,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     const bar=root.querySelector('.vditor-toolbar')
     if(html.dataset.toolbar==='compact'){if(bar && expandTools.parentNode!==bar)bar.append(expandTools)}
     else if(expandTools.isConnected)expandTools.remove()
+    if(bar && accessNote.textContent){if(accessTools.parentNode!==bar||bar.lastElementChild!==accessTools)bar.append(accessTools)}else accessTools.remove()
     if(toolbar!==bar){
       if(toolbar)observeControls.unobserve(toolbar)
       toolbar=bar
@@ -142,16 +141,16 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     list.removeAttribute('aria-busy')
     timer=0
     positionTools()
-    headings=Array.from(pane()?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')??[]).filter(h=>!h.closest('pre code,[data-type="html-block"],.vditor-toc'))
+    headings=documentHeadings(pane())
     visibleIndexes=undefined
-    const descriptors=headings.map(h=>[Number(h.tagName[1]),title(h)] as const)
+    const descriptors=headings.map(h=>[Number(h.tagName[1]),headingTitle(h)] as const)
     const next=JSON.stringify(descriptors); const same=signature===next
     if(!same) {
       hideOutlineTitle()
       signature=next;displayed=-1
       const frag=document.createDocumentFragment(); const focused=list.contains(document.activeElement)?Array.prototype.indexOf.call(list.children,document.activeElement):-1
       descriptors.forEach(([level,text],index)=>{
-        const b=button(text||'无标题',()=>{headings[index]?.dispatchEvent(new Event('lmd-reveal',{bubbles:true}));headings[index]?.scrollIntoView({block:'start',behavior:'instant'}); mark()})
+        const b=button(text||'无标题',()=>{const h=headings[index];if(h)revealHeading(h);visibleIndexes=undefined;mark()})
         b.style.setProperty('--level',String(level));frag.append(b)
       }); list.replaceChildren(frag)
       if(!outline.hidden && (focused>=0 || document.activeElement===outline)){
@@ -246,6 +245,8 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     html.dataset.reading=reader
     html.dataset.theme=a.theme==='dark'?'dark':'light';html.dataset.width=a.fullWidth?'full':'normal'
     html.dataset.toolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'
+    accessNote.textContent=a.accessNote||'';accessNote.title=a.accessNote||''
+    copyAction.hidden=!a.canAccessCopy;takeover.hidden=!a.canTakeover
     positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
   }
   window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule()})
