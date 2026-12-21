@@ -38,6 +38,8 @@ function IsolatedEditor(props: EditorProps) {
   const latest = useRef(props)
   latest.current = props
   const port = useRef<MessagePort | null>(null)
+  const frameRef=useRef<HTMLIFrameElement>(null)
+  const contextWatch=useRef(0)
   const last = useRef(props.value)
   const launcher = useRef<HTMLElement | null>(null)
   const [failed, setFailed] = useState(false)
@@ -86,6 +88,21 @@ function IsolatedEditor(props: EditorProps) {
     return ()=>{document.removeEventListener('click',outside,true);document.removeEventListener('keydown',escape)}
   },[props.outlineOpen])
 
+  // The iframe is intentionally opaque. Send only sampled mouse positions
+  // over its authenticated, current port, and only during an open menu.
+  useEffect(()=>{
+    const frame=frameRef.current
+    if(!frame)return
+    const watch=(event:Event)=>{
+      const id=(event as CustomEvent<number>).detail
+      if(!Number.isSafeInteger(id)||id<0)return
+      contextWatch.current=id
+      port.current?.postMessage({type:'contextWatch',id})
+    }
+    frame.addEventListener('localmd:context-watch',watch)
+    return ()=>{frame.removeEventListener('localmd:context-watch',watch);contextWatch.current=0}
+  },[failed])
+
   function connect(target: Window | null) {
     if (!target) return
     port.current?.close()
@@ -100,10 +117,19 @@ function IsolatedEditor(props: EditorProps) {
         client.postMessage(appearance(current))
         last.current = current.value
         client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly})
+        if(contextWatch.current)client.postMessage({type:'contextWatch',id:contextWatch.current})
         return
       }
       if (port.current !== client) return
       switch (data?.type) {
+        case 'contextPointer': {
+          const frame=frameRef.current,{id,x,y,buttons,time}=data
+          if(contextWatch.current&&id===contextWatch.current&&frame?.contentWindow===target&&
+             Number.isFinite(x)&&Number.isFinite(y)&&x>=0&&y>=0&&x<=frame.clientWidth+1&&y<=frame.clientHeight+1&&
+             Number.isInteger(buttons)&&buttons>=0&&buttons<=31&&Number.isFinite(time))
+            frame.dispatchEvent(new CustomEvent('localmd:context-pointer',{detail:{watch:id,x,y,buttons,time}}))
+          return
+        }
         case 'outlineToggle':
           if(typeof data.open==='boolean'){
             current.onOutlineToggle?.(data.open)
@@ -160,7 +186,7 @@ function IsolatedEditor(props: EditorProps) {
       e.preventDefault()
       if (!props.readOnly) props.onSave()
     }}} /></div>
-  return <iframe className="lmd-editor" title="Markdown 编辑器" sandbox="allow-scripts"
+  return <iframe ref={frameRef} className="lmd-editor" title="Markdown 编辑器" sandbox="allow-scripts"
     aria-busy={!ready} referrerPolicy="no-referrer" src="/editor.html"
     onLoad={e => connect(e.currentTarget.contentWindow)} />
 }

@@ -82,11 +82,41 @@ try{
     assert.ok(Math.abs(delta)<=5,'direct content starts at the fold title text: '+delta)
     await heading.click()
     await page.keyboard.press('End')
-    if(!await f.locator('[data-type=lmd-fold]').isVisible())await btn('更多格式').click()
-    await f.locator('[data-type=lmd-fold]').click()
+    const foldTool=f.locator('button[data-type=lmd-fold]')
+    if(!await foldTool.isVisible())await btn('更多格式').click()
+    const glyph=await foldTool.evaluate(button=>{
+      const svg=button.querySelector('svg'), bold=document.querySelector('.vditor-toolbar button[data-type=bold]')
+      const b=button.getBoundingClientRect(),g=svg.getBoundingClientRect(),peer=bold.getBoundingClientRect()
+      return {size:[g.width,g.height],touch:[b.width,b.height],peer:[peer.width,peer.height],
+        peerIcon:bold.querySelector('svg').getBoundingClientRect().width,hidden:svg.getAttribute('aria-hidden'),
+        centered:Math.abs(g.x+g.width/2-b.x-b.width/2)<1&&Math.abs(g.y+g.height/2-b.y-b.height/2)<1,ink:svg.getBBox().width}
+    })
+    assert.deepEqual(glyph.size,[20,20],'fold insertion icon has a larger glyph box')
+    assert.deepEqual(glyph.touch,glyph.peer,'enlarging the glyph preserves the original control size')
+    assert.equal(glyph.peerIcon,14,'enlarging the fold glyph does not enlarge other toolbar icons')
+    assert.ok(glyph.centered&&glyph.ink>=15&&glyph.hidden==='true',JSON.stringify(glyph))
+    if(out)await f.locator('.vditor-toolbar').screenshot({path:path.join(out,'fold-toolbar-'+width+'-'+theme+'.png'),animations:'disabled'})
+    await foldTool.click()
     const folded=f.locator('.vditor-wysiwyg li[data-lmd-fold] h2').filter({hasText:'保留层级的转换标题'})
     await folded.waitFor()
-    await folded.click();await page.keyboard.press('End');await page.keyboard.type(' QA')
+    // A heading fills the row, but the property panel can intentionally occupy
+    // the blank space beside its text. Exercise the actual text hit target.
+    await folded.scrollIntoViewIfNeeded()
+    const textHit=await folded.evaluate(el=>{
+      const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT)
+      for(let text=walker.nextNode();text;text=walker.nextNode()){
+        const offset=text.textContent.indexOf('保留层级的转换标题')
+        if(offset<0)continue
+        const range=document.createRange()
+        range.setStart(text,offset);range.setEnd(text,offset+1)
+        const glyph=range.getBoundingClientRect(),box=el.getBoundingClientRect()
+        const x=glyph.left+glyph.width/2,y=glyph.top+glyph.height/2
+        return {position:{x:x-box.left,y:y-box.top},visible:glyph.width>0&&el.contains(document.elementFromPoint(x,y))}
+      }
+      return null
+    })
+    assert.ok(textHit?.visible,'the converted heading text remains clickable beside the floating panel')
+    await folded.click({position:textHit.position});await page.keyboard.press('End');await page.keyboard.type(' QA')
     await page.keyboard.press('Control+s')
     for(let i=0;i<75&&!(await readFile(file,'utf8')).includes('保留层级的转换标题 QA');i++)await page.waitForTimeout(100)
     const saved=await readFile(file,'utf8')

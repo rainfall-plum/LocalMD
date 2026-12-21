@@ -183,6 +183,25 @@ try {
       await p.mouse.move(2,2)
       assert.equal(await d.locator('select,[role=tablist],input[type=search]').count(),0)
       const main=await inspect(d,'main')
+      assert.ok(Math.abs(main.frame.width-680)<1,JSON.stringify(main.frame))
+      assert.ok(Math.abs(main.frame.height-488.75)<1,JSON.stringify(main.frame))
+      if(width===1440 && theme==='light'){
+        const density=await d.evaluate(modal=>{
+          const content=modal.querySelector('.settings-content')
+          const footer=modal.querySelector('.settings-footer')
+          const gap=()=>content.scrollHeight-content.clientHeight
+          const chosen=gap()
+          modal.style.height='425px'
+          const alternative=gap()
+          modal.style.removeProperty('height')
+          const footerVisible=footer.getBoundingClientRect().bottom<=modal.getBoundingClientRect().bottom
+          const lanVisible=content.querySelector('[data-setting=lanAccess] button').getBoundingClientRect().bottom<=content.getBoundingClientRect().bottom
+          return {chosen,alternative,footerVisible,lanVisible}
+        })
+        assert.ok(density.footerVisible && density.lanVisible,JSON.stringify(density))
+        assert.ok(density.alternative>density.chosen,JSON.stringify(density))
+        console.log('Settings 680px: 11.5:16 vs 10:16 content scroll '+JSON.stringify(density))
+      }
       await screenshot(p,prefix+'-settings')
       await d.getByRole('button',{name:/^本机配置/}).click()
       const local=p.getByRole('dialog',{name:'本机配置',exact:true})

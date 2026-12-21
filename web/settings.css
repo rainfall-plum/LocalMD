@@ -1,8 +1,9 @@
 /* LocalMD settings.
    Browser preferences are the first view; server policy is a read-only second view.
-   The dialog sizes to its content and only this dialog's own body scrolls. */
+   Desktop uses the same proportion for both views; only the inner body scrolls. */
 dialog.md-panel-settings {
-  width: min(540px, calc(100vw - 32px));
+  --settings-width: min(680px, calc(100vw - 32px));
+  width: var(--settings-width);
   max-height: min(720px, calc(100dvh - 32px));
   font: 13px/1.5 var(--font-ui);
 }
@@ -152,6 +153,17 @@ dialog.md-panel-settings {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; min-height: 48px; padding: 0 12px;
   border-radius: 5px; color: var(--text-primary); font-size: 13px; text-align: left;
+}
+@media (min-width: 561px) {
+  dialog.md-panel-settings { height: min(calc(var(--settings-width) * 0.71875), calc(100dvh - 32px)); }
+  .md-panel-settings .settings-surface, .md-panel-settings .settings-content { flex: 1 1 auto; }
+  .md-panel-settings > .panel-header { padding-block: 12px; }
+  .md-panel-settings .settings-content { padding-inline: max(20px, calc((100% - 520px) / 2)); }
+  .md-panel-settings .settings-footer { padding-inline: max(8px, calc((100% - 544px) / 2)); }
+  .md-panel-settings .settings-row { min-height: 43px; padding-block: 1px; }
+  .md-panel-settings .settings-section-label { margin-top: 8px; }
+  .md-panel-settings .settings-support { margin-block: -1px 1px; }
+  .md-panel-settings .settings-footnote, .md-panel-settings .settings-lan { margin-top: 8px; }
 }
 .md-panel-settings .settings-navigation > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .md-panel-settings .settings-navigation:hover { background: var(--bg-hover); }

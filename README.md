@@ -134,3 +134,7 @@ Windows x64，使用 Node.js 24.11 或更新的 24.x、npm、Windows PowerShell�
 - [DESIGN.md](./DESIGN.md) 记录目标规格。当前采用单进程 SQLite 和串行写入队列，图表超时用 Windows 进程树终止。大于默认 8 MiB 的文件只显示受限内容，非 UTF-8 或混合换行文件只读。文件锁只约束本应用，外部程序仍可改写原件。
 
 本轮验收见 [测试报告](./docs/TEST_REPORT.md)、[变更记录](./docs/CHANGELOG.md) 与 [开发状态](./docs/DEVELOPMENT_STATUS.md)。Windows 批量验证可在开发环境运行 `node tests/windows-workload.mjs`，只创建临时文档。日常用户无需运行测试。
+
+## 代理开发指引
+
+从 [LocalMD Skill](.agents/skills/localmd/SKILL.md) 开始。里面说明本机启动、Markdown 原件与草稿、模板、局域网只读共享，以及如何用隔离数据验证更改。

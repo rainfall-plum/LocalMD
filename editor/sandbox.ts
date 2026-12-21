@@ -33,6 +33,27 @@ bridge.localFitSuggestion = fitSuggestion
 bridge.localContextPanel = annotateContextPanel
 const nativePopovers = installNativePopovers(root,e=>Boolean(editor?.vditor.hint.select(e,editor.vditor)))
 let channel: MessagePort
+let contextWatch=0,contextSampleTimer:number|undefined
+let contextPointer:{x:number;y:number;buttons:number;time:number}|undefined
+function sampleContextPointer(event:PointerEvent){
+  if(event.pointerType!=='mouse'||!event.isTrusted)return
+  contextPointer={x:event.clientX,y:event.clientY,buttons:event.buttons,time:performance.timeOrigin+event.timeStamp}
+  if(contextSampleTimer!==undefined)return
+  // Trailing sample ensures that a quick final move into the iframe is
+  // observed, without sending every pointer event across browsing contexts.
+  contextSampleTimer=window.setTimeout(()=>{
+    contextSampleTimer=undefined
+    if(contextWatch&&contextPointer)channel.postMessage({type:'contextPointer',id:contextWatch,...contextPointer})
+    contextPointer=undefined
+  },32)
+}
+function watchContextPointer(id:number){
+  if(!Number.isSafeInteger(id)||id<0||id===contextWatch)return
+  window.clearTimeout(contextSampleTimer);contextSampleTimer=undefined;contextPointer=undefined
+  if(!contextWatch&&id)document.addEventListener('pointermove',sampleContextPointer,{capture:true,passive:true})
+  if(contextWatch&&!id)document.removeEventListener('pointermove',sampleContextPointer,true)
+  contextWatch=id
+}
 let editor: Vditor | undefined
 let source = ''
 let reading = false
@@ -461,7 +482,8 @@ window.addEventListener('message', e => {
   if (channel || e.source !== parent || e.origin !== location.origin || e.data?.type !== 'connect' || !e.ports[0]) return
   channel = e.ports[0]
   channel.onmessage = ({data}) => {
-    if (data.type === 'state') {
+    if(data.type==='contextWatch')watchContextPointer(data.id)
+    else if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }
     } else if (data.type === 'appearance') {
       const changed=reading!==!!data.reading

@@ -7,6 +7,10 @@ import { CopyPath, copyValue, nativePath } from './filePaths'
 import { Panel, DocumentInfo, ImageLibrary } from './Dialogs'
 import { useOwnerSetting } from './lanControls'
 
+// Pointer exit uses CSS pixels and a short grace period to tolerate hand jitter.
+const leaveMargin = 24
+const leaveDelay = 140
+
 type Surface = { trigger:HTMLElement; point?:{x:number;y:number} } & ({type:'folder'; key:string}|{type:'file';file:Entry;tab:boolean}|{type:'tabs';file:Entry})
 type Folder = { key:string; id:string; rootId:string; path:string; label:string; count:number; children:number; modified:string; online:boolean; access:string }
 function getFolder(key:string):Folder|undefined {
@@ -122,11 +126,57 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
     for(const b of items())b.tabIndex=-1
     items()[0]?.focus({preventScroll:true})
     const ro=new ResizeObserver(reposition);ro.observe(el)
-    const outside=(e:PointerEvent)=>{if(!el.contains(e.target as Node)&&!target.trigger.contains(e.target as Node)){version.current++;setTarget(undefined)}}
-    const blur=()=>{if(document.activeElement?.tagName==='IFRAME'){version.current++;setTarget(undefined)}}
-    const scroll=(e:Event)=>{if(!el.contains(e.target as Node)){version.current++;setTarget(undefined)}}
+    let leaveTimer: number|undefined
+    const cancelLeave=()=>{window.clearTimeout(leaveTimer);leaveTimer=undefined}
+    const dismiss=()=>{cancelLeave();version.current++;setTarget(undefined)}
+    const outside=(e:PointerEvent)=>{if(!el.contains(e.target as Node)&&!target.trigger.contains(e.target as Node))dismiss()}
+    const blur=()=>{if(document.activeElement?.tagName==='IFRAME')dismiss()}
+    const scroll=(e:Event)=>{if(!el.contains(e.target as Node))dismiss()}
+    const checkPointer=(x:number,y:number,buttons:number)=>{
+      if(buttons){cancelLeave();return}
+      const {left,right,top,bottom}=el.getBoundingClientRect()
+      const distance=Math.max(left-x,x-right,top-y,y-bottom)
+      if(distance<=leaveMargin){cancelLeave();return}
+      if(leaveTimer!==undefined)return
+      leaveTimer=window.setTimeout(dismiss,leaveDelay)
+    }
+    let lastHostMove=0
+    const hover=(e:PointerEvent)=>{
+      if(e.pointerType!=='mouse')return
+      lastHostMove=performance.timeOrigin+e.timeStamp
+      checkPointer(e.clientX,e.clientY,e.buttons)
+    }
+    const frame=target.point?document.querySelector<HTMLIFrameElement>('iframe.lmd-editor'):null
+    const watch=version.current
+    const framePointer=(e:Event)=>{
+      const p=(e as CustomEvent<{watch:number;x:number;y:number;buttons:number;time:number}>).detail
+      if(!frame?.isConnected||p?.watch!==watch||p.time<=lastHostMove)return
+      const rect=frame.getBoundingClientRect()
+      checkPointer(rect.left+p.x,rect.top+p.y,p.buttons)
+    }
+    // Shrinking the menu (e.g. after sharing confirmation) can send a
+    // pointerover to its newly exposed neighbour without the mouse moving.
+    const enter=(e:PointerEvent)=>{if(e.pointerType==='mouse'&&el.contains(e.target as Node))cancelLeave()}
+    // A pointer-opened context menu follows the mouse. Shift+F10 and the
+    // left-click toolbar menu keep their existing keyboard/click dismissal.
+    if(target.point){
+      document.addEventListener('pointermove',hover,{capture:true,passive:true})
+      el.addEventListener('pointerover',enter,{passive:true})
+      el.addEventListener('keydown',cancelLeave)
+      frame?.addEventListener('localmd:context-pointer',framePointer)
+      frame?.dispatchEvent(new CustomEvent('localmd:context-watch',{detail:watch}))
+    }
     window.addEventListener('resize',reposition);document.addEventListener('pointerdown',outside,true);document.addEventListener('scroll',scroll,true);window.addEventListener('blur',blur)
-    return ()=>{if(target.type==='tabs')target.trigger.setAttribute('aria-expanded','false');ro.disconnect();window.removeEventListener('resize',reposition);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('scroll',scroll,true);window.removeEventListener('blur',blur)}
+    return ()=>{
+      if(target.type==='tabs')target.trigger.setAttribute('aria-expanded','false')
+      cancelLeave();ro.disconnect()
+      document.removeEventListener('pointermove',hover,true)
+      el.removeEventListener('pointerover',enter)
+      el.removeEventListener('keydown',cancelLeave)
+      frame?.removeEventListener('localmd:context-pointer',framePointer)
+      frame?.dispatchEvent(new CustomEvent('localmd:context-watch',{detail:0}))
+      window.removeEventListener('resize',reposition);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('scroll',scroll,true);window.removeEventListener('blur',blur)
+    }
   },[target])
   const close=()=>{setTarget(undefined);if(target?.trigger.isConnected)(target.trigger.matches('button')?target.trigger:target.trigger.querySelector<HTMLElement>('button'))?.focus({preventScroll:true})}
   const run=(action:()=>void)=>{close();action()}

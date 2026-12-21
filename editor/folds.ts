@@ -9,7 +9,7 @@ const foldTargetSize=28
 const scrub=(s:string)=>s.replace(/\u200b/g,'')
 export const foldTemplate='- `lmd:toggle` 折叠标题\n  - 子项'
 export const foldTool={name:'lmd-fold',tip:'插入折叠列表',tipPosition:'n',
-  icon:'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 5 4 4-4 4M10 7h11M10 12h8M10 17h11"/></svg>'}
+  icon:'<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5v10l5.75-5z" fill="currentColor"/><path d="M11 4.5h6.5M11 10h6.5M11 15.5h6.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>'}
 type Entry={li:HTMLElement;head:HTMLElement;token:HTMLElement;title:string;anchor:Text;bodies:HTMLElement[];key:string;button:HTMLButtonElement}
 function parse(li:HTMLElement){
   if(li.parentElement?.tagName!=='UL'||li.classList.contains('vditor-task'))return
