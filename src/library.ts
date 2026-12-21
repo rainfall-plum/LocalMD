@@ -9,7 +9,7 @@ import type { Config } from './config.js'
 import type { Storage } from './storage.js'
 import type { Leases } from './leases.js'
 import { LanPolicy, allows } from './lan-policy.js'
-import { checkPath, checkRoot, durableCreate, fail, fileError, inside, norm, stableRead, validName } from './storage/files.js'
+import { checkPath, checkRoot, durableCreate, fail, fileError, identity, inside, norm, stableRead, validName } from './storage/files.js'
 import type { Hit } from './contracts.js'
 import { createRecycleFiles, transferRecycleFile } from './storage/recycle.js'
 import safeRegex from 'safe-regex2'
@@ -39,6 +39,18 @@ async function moveUnique(from:string,to:string) {
   // Exclusive creation on the same volume. Never overwrite a concurrently created file.
   await link(from,to)
   try { await unlink(from) } catch(e) { await unlink(to).catch(()=>{}); throw e }
+}
+async function caseAlias(from:string,to:string) {
+  // Both spellings must currently resolve to the same ordinary entry. Reject
+  // exact destination entries (including a second spelling in a case-sensitive directory).
+  const names=await readdir(path.dirname(from))
+  if(!names.includes(path.basename(from)) || names.includes(path.basename(to)))return
+  const current=await lstat(from,{bigint:true})
+  if(current.isSymbolicLink() || !(current.isDirectory() || (current.isFile() && current.nlink===1n)))return
+  const other=await lstat(to,{bigint:true}).catch((error:NodeJS.ErrnoException)=>{
+    if(error.code!=='ENOENT')throw error
+  })
+  if(other && !other.isSymbolicLink() && identity(other)===identity(current))return identity(current)
 }
 export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string) {
   let cache:SearchCache|undefined
@@ -189,9 +201,13 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       const privatePath=(p:string)=>{
         if(allows(policy,root.id,p))fail(409,'SHARED','该路径已共享，请先取消共享再操作。')
       }
+      let casingEntry:string|undefined
       if(target){
         await checkDir(path.dirname(to))
-        await available(to)
+        if(process.platform==='win32' && (action==='rename' || (action==='move' && doc)) &&
+            source && from!==to && path.dirname(from)===path.dirname(to) && norm(from)===norm(to))
+          casingEntry=await caseAlias(from,to)
+        if(!casingEntry)await available(to)
         privatePath(target)
       }
       if(action==='folder'){
@@ -259,7 +275,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               const destId=index.aliases.get(key)??key
               if(destId!==item.docId && (journal.history(destId).length || journal.drafts(destId).length || journal.recycled().some(r=>r.doc===destId)))
                 fail(409,'HISTORY','目标存在历史记录，请换一个名称。')
-              pairs.push({from:index.pathId(root,path.join(root.path,item.path)),to:key,doc:item.docId})
+              const fromKey=index.pathId(root,path.join(root.path,item.path))
+              if(fromKey!==key)pairs.push({from:fromKey,to:key,doc:item.docId})
             }
           }
           if(action==='trash' && doc){
@@ -271,10 +288,17 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               await transferRecycleFile(from,bin.filename(token),()=>checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument),()=>bin.check())
             }catch(e){journal.forget(token);throw e}
           }else{
-            const move=doc?moveUnique:rename
+            if(casingEntry){
+              await index.requireOnlineRoot(root.id)
+              await checkDir(doc?path.dirname(from):from)
+              if(await caseAlias(from,to)!==casingEntry)fail(409,'EXISTS','目标已变化，请刷新后重试。')
+            }
+            const move=doc && !casingEntry?moveUnique:rename
             await move(from,to)
-            try {journal.moveIdentities(pairs)}catch(e){await move(to,from);throw e}
-            index.aliases=journal.aliases()
+            if(pairs.length){
+              try {journal.moveIdentities(pairs)}catch(e){await move(to,from);throw e}
+              index.aliases=journal.aliases()
+            }
           }
           await index.reconcile()
           return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}

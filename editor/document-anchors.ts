@@ -1,3 +1,4 @@
+import {headingKey,headingTargets} from '../shared/headingTargets'
 import {foldedHeadingToken} from './folds'
 
 const headingSelector='h1,h2,h3,h4,h5,h6'
@@ -19,28 +20,67 @@ export function headingTitle(heading:HTMLElement):string {
   return visible(heading).replace(/\u200b/g,'').trim()
 }
 
-const key=(v:string)=>v.trim().normalize('NFC').toLowerCase()
-const slug=(v:string)=>key(v).replace(/[^\p{L}\p{M}\p{N}\s_-]/gu,'').replace(/\s+/g,'-')
+function explicitHeadingId(h:HTMLElement) {
+  const attr=h.getAttribute('data-id') ?? h.getAttribute('data-lmd-heading-id')
+  // IR keeps the user's source token as an inactive Markdown marker.
+  const marker=h.querySelector(':scope > .vditor-ir__marker[data-type=heading-id]')?.textContent?.trim()
+  return attr ?? (marker?.startsWith('{') && marker.endsWith('}') ? marker.slice(1,-1) : '')
+}
+
+// Inspect only heading-shaped lines. A greedy regex over a long code line
+// containing many braces would search the same suffix once per brace group.
+export function hasPossibleHeadingId(md:string){
+  if(!md.includes('{'))return false
+  const marker=/^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*(?:(#{1,6})[ \t]+|(?:=+|-+)[ \t]*\r?$)/gm
+  for(const match of md.matchAll(marker)){
+    const offset=match.index??0
+    let start:number,end:number
+    if(match[1]){
+      start=offset+match[0].length
+      const newline=md.indexOf('\n',start)
+      end=newline<0?md.length:newline
+    }else{
+      if(offset===0)continue
+      start=offset>1?md.lastIndexOf('\n',offset-2)+1:0
+      end=offset-1
+    }
+    if(/\{[^{}\r\n]+\}/.test(md.slice(start,end)))return true
+  }
+  return false
+}
+
+type HeadingNode={Type:string;HeadingLevel?:number;Data?:string;Children?:HeadingNode[]}
+// Lute's read-only HTML omits the rich-editor data-id. Restore only source
+// heading IDs, as inert metadata, after sanitization; never keep HTML id/name
+// or borrow generated vendor slugs. The usual no-ID render needs no AST.
+export function previewHeadingIds(safe:string, ast:string) {
+  const source: {level:number;id:string}[]=[]
+  const pending:HeadingNode[]=[JSON.parse(ast)]
+  while(pending.length){
+    const n=pending.pop()!
+    if(n.Type==='NodeHeading')source.push({level:n.HeadingLevel??0,id:n.Children?.find(c=>c.Type==='NodeHeadingID')?.Data??''})
+    for(let i=(n.Children?.length??0)-1;i>=0;i--)pending.push(n.Children![i])
+  }
+  if(!source.some(h=>h.id))return safe
+  const t=document.createElement('template')
+  t.innerHTML=safe
+  const headings=Array.from(t.content.querySelectorAll<HTMLElement>(headingSelector)).filter(h=>!h.closest(ignored))
+  // Unexpected markup (e.g. extra raw HTML headings) must never assign an
+  // explicit id to the wrong heading. Keep ordinary slug navigation usable.
+  if(headings.length!==source.length || headings.some((h,i)=>Number(h.tagName[1])!==source[i].level))return safe
+  headings.forEach((h,i)=>{if(source[i].id)h.dataset.lmdHeadingId=source[i].id})
+  return t.innerHTML
+}
 
 export function resolveHeading(fragment:string,headings:HTMLElement[]) {
   let value:string
-  try {value=key(decodeURIComponent(fragment.slice(1)))}catch{return}
+  try {value=headingKey(decodeURIComponent(fragment.slice(1)))}catch{return}
   if(!value)return
-  const titles=headings.map(headingTitle)
-  const explicit=headings.find(h=>key(h.getAttribute('data-id')??'')===value)
-  if(explicit)return explicit
-  // Slugs are unique in document order; a literal “topic-1” also reserves
-  // that suffix. Explicit human-readable titles with punctuation work too.
-  const seen=new Set<string>(), next=new Map<string,number>()
-  for(const [i,title] of titles.entries()){
-    const base=slug(title)
-    if(!base)continue
-    let n=next.get(base)??0,id=n?base+'-'+n:base
-    while(seen.has(id)){id=base+'-'+(++n)}
-    seen.add(id);next.set(base,n+1)
-    if(id===value)return headings[i]
-  }
-  return headings[titles.findIndex(t=>key(t)===value)]
+  const items=headings.map(h=>({title:headingTitle(h),explicit:explicitHeadingId(h)}))
+  const targets=headingTargets(items)
+  const i=targets.findIndex(h=>h.id===value||h.natural===value)
+  if(i!==-1)return headings[i]
+  return headings[items.findIndex(h=>headingKey(h.title)===value)]
 }
 
 export function revealHeading(heading:HTMLElement) {

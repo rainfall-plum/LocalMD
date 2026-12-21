@@ -118,16 +118,36 @@ export async function verifyActionTooltips(page,editor,state,dir){
       await page.keyboard.press('Escape')
       await tip.waitFor({state:'hidden'})
     }
-    // Focus independently of the mouse and escape without consuming the
-    // underlying command/panel focus behavior.
-    await toolbar('undo').hover()
-    await page.keyboard.press('Tab')
-    await toolbar('bold').focus()
-    await tip.getByText(await toolbar('bold').getAttribute('aria-label'),{exact:true}).waitFor()
-    assert.equal((await measureActionTip(tip,toolbar('bold'))).tip.label,await toolbar('bold').getAttribute('aria-label'))
-    await page.keyboard.press('Escape')
-    await tip.waitFor({state:'hidden'})
-    assert.equal(await toolbar('bold').evaluate(e=>document.activeElement===e),true)
+    // Give native Tab navigation a known starting point outside the sandbox.
+    // Don't inherit modality/focus from the preceding property-panel checks.
+    const beforeFrame=await iframe.evaluateHandle(frame=>{
+      const start=document.createElement('button')
+      start.type='button'
+      start.textContent='Keyboard entry for tooltip test'
+      start.style.cssText='position:fixed;left:-10000px;top:0'
+      frame.before(start)
+      start.focus({preventScroll:true})
+      return start
+    })
+    try {
+      await toolbar('undo').hover()
+      const bold=toolbar('bold')
+      let focused=false
+      for(let i=0;i<24&&!focused;i++){
+        await page.keyboard.press('Tab')
+        focused=await bold.evaluate(el=>el===document.activeElement&&el.matches(':focus-visible'))
+      }
+      assert.ok(focused,'native Tab reaches the bold action with visible keyboard focus'+suffix)
+      const name=await bold.getAttribute('aria-label')
+      await tip.getByText(name,{exact:true}).waitFor()
+      assert.equal((await measureActionTip(tip,bold)).tip.label,name)
+      await page.keyboard.press('Escape')
+      await tip.waitFor({state:'hidden'})
+      assert.equal(await bold.evaluate(e=>document.activeElement===e),true)
+    } finally {
+      await beforeFrame.evaluate(el=>el.remove())
+      await beforeFrame.dispose()
+    }
     assert.equal(await page.evaluate(()=>window.messages.some(m=>m.type==='change')),false)
   }
   // The outline is a separate custom tooltip. It must remain whole outside

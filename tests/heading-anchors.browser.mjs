@@ -10,7 +10,8 @@ const origin='http://127.0.0.1:17680', evidence=process.env.LOCALMD_ANCHOR_EVIDE
 if(evidence)await mkdir(evidence,{recursive:true})
 const spacer=Array.from({length:19},(_,i)=>'段落 '+i+'，测试只滚动当前内容，不改变 Markdown 原文。').join('\n\n')
 const md=['# 手写目录','[跳到混排标题](#%E9%85%8D%E7%BD%AE-node-%E4%B8%8E-api-2)','[跳到重复标题](#重复-1)','[找不到的标题](#不存在)','[折叠内的标题](#内部标题)','[外部链接](https://example.invalid/)',
-  spacer,'## 配置 **Node** 与 `API` 2！',spacer,'### 重复',spacer,'#### 重复',spacer,'- `lmd:toggle` 外层内容\n\n  ##### 内部标题\n\n  折叠内的说明',spacer,'###### 完毕'].join('\n\n')+'\n'
+  '[Explicit title](#QA_Anchor)','[Explicit fold](#inside%20fold)',
+  spacer,'## 配置 **Node** 与 `API` 2！ {#QA_Anchor}',spacer,'### 重复',spacer,'#### 重复',spacer,'- `lmd:toggle` 外层内容\n\n  ##### 内部标题 {inside fold}\n\n  折叠内的说明',spacer,'###### 完毕'].join('\n\n')+'\n'
 const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true}), errors=[]
 let checks=0
 try{
@@ -74,6 +75,10 @@ try{
     const fold=frame.getByRole('button',{name:'折叠：外层内容',exact:true});await fold.click()
     await pane.locator('h5').waitFor({state:'hidden'})
     await activate(pane,kind,'折叠内的标题',modifiers);assert.ok(await inView(pane.locator('h5')),sub+' reveals target inside fold');checks++
+    await activate(pane,kind,'Explicit title',modifiers)
+    assert.ok(await inView(target),sub+' authored ID is prioritized and case-normalized');checks++
+    await activate(pane,kind,'Explicit fold',modifiers)
+    assert.ok(await inView(pane.locator('h5')),sub+' encoded ID reaches folded heading');checks++
     if(mode==='sv'&&!reading){
       const source=frame.locator('textarea.vditor-sv')
       // Click line 3 of the actual textarea using its rendered line height and

@@ -8,11 +8,12 @@ import DOMPurify from 'dompurify'
 import { annotateContextPanel, fitSuggestion, installNativePopovers } from './native-popovers'
 import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds'
 import { createPresentation } from './presentation'
+import {hasPossibleHeadingId,previewHeadingIds} from './document-anchors'
 import type { Mode } from './Editor'
 
 type State = { mode: Mode; readOnly: boolean; value?: string }
 type Reply = string | Blob
-type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string>
+type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string> & {SetHeadingID(enabled:boolean):void}
 const bridge = window as Window & typeof globalThis & {
   localFitSuggestion?: typeof fitSuggestion
   localContextPanel?: typeof annotateContextPanel
@@ -181,7 +182,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: ['style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body'],
+    FORBID_ATTR: ['style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')
@@ -201,12 +202,20 @@ function clean(markup: string) {
   return t.innerHTML
 }
 bridge.localLute = lute => {
+  // Retain authored heading IDs across open/save in the WYSIWYG DOM. DOM
+  // id/name still go through the existing sanitizer unchanged.
+  lute.SetHeadingID(true)
   const normalize = (name: string, pre: (s: string) => string, post: (s: string) => string) => {
     const original = lute[name].bind(lute)
     lute[name] = (s: string, ...args: unknown[]) => post(original(pre(s), ...args))
   }
   const identity = (s: string) => s
-  for (const fn of ['Md2VditorDOM','Md2VditorIRDOM','Md2HTML']) normalize(fn, identity, clean)
+  for (const fn of ['Md2VditorDOM','Md2VditorIRDOM']) normalize(fn, identity, clean)
+  const mdToHtml=lute.Md2HTML.bind(lute)
+  lute.Md2HTML=(s:string,...args:unknown[])=>{
+    const safe=clean(mdToHtml(s,...args))
+    return hasPossibleHeadingId(s)?previewHeadingIds(safe,lute.RenderJSON(s)):safe
+  }
   for (const fn of ['SpinVditorDOM','SpinVditorIRDOM','HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
   normalize('VditorDOM2Md', restore, identity)
   const irToMd=lute.VditorIRDOM2Md.bind(lute)
