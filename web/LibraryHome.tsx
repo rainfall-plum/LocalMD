@@ -13,7 +13,13 @@ import './libraryHome.css'
 
 type Place = 'home' | 'maintenance' | 'trash'
 type Action = 'create' | 'folder' | 'search'
-type RecycleEntry = {root:string;original:string;token:string}
+type BackupState = 'present'|'missing'|'unavailable'|'busy'
+type RecycleEntry = {root:string;original:string;token:string;backup?:BackupState}
+const backupNote = {
+  missing:'未找到回收副本。请查看文档原位置；回收记录已保留。',
+  unavailable:'暂时无法核对回收副本。请检查磁盘后刷新状态。',
+  busy:'正在移动文档，稍后请刷新状态。'
+}
 type Usage = {
   documents:number; bytes:number; images:number|null; logs:number|null; database:number; canOpenLogs:boolean; recycleCount:number
   versions:{count:number;bytes:number}; drafts:{count:number;bytes:number}
@@ -63,6 +69,9 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   const body=useRef<HTMLDivElement>(null)
   const returnTo=useRef<Exclude<Place,'home'>|null>(null)
   const returnButton=useRef<Partial<Record<Place,HTMLButtonElement|null>>>({})
+  const backButton=useRef<HTMLButtonElement>(null)
+  const recycleReloadButton=useRef<HTMLButtonElement>(null)
+  const resumeRecycleReloadFocus=useRef(false)
   useLayoutEffect(()=>{
     if(body.current)body.current.scrollTop=0
     if(place==='home' && returnTo.current) {
@@ -84,7 +93,26 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     if(restoreError)failedRow.current?.scrollIntoView({block:'nearest',inline:'nearest'})
   },[restoreError])
 
+  // The reload trigger is removed while the list loads. Park its focus on the
+  // stable Back control; leave focus alone if the user moves it while waiting.
+  useLayoutEffect(()=>{
+    if(place!=='trash'||(!recycle&&!loadError)||!resumeRecycleReloadFocus.current)return
+    resumeRecycleReloadFocus.current=false
+    if(document.activeElement===backButton.current)
+      recycleReloadButton.current?.focus({preventScroll:true})
+  },[place,recycle,loadError])
+
+  function refreshRecycle(from:HTMLButtonElement) {
+    if(document.activeElement===from && backButton.current){
+      backButton.current.focus({preventScroll:true})
+      resumeRecycleReloadFocus.current=document.activeElement===backButton.current
+    }
+    setRestoreError(undefined)
+    reload(n=>n+1)
+  }
+
   function go(next:Place) {
+    resumeRecycleReloadFocus.current=false
     auditRequest.current?.abort();setChecking(false)
     setActionError('');setRestoreError(undefined);setNotice('');setUsage(undefined);setRecycle(undefined);setLoadError('')
     if(next==='home'&&place!=='home')returnTo.current=place
@@ -109,14 +137,18 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     finally{if(!req.signal.aborted)setChecking(false)}
   }
   async function restore(entry:RecycleEntry) {
-    if(restoring)return
+    if(restoring || (entry.backup && entry.backup!=='present'))return
     setRestoring(entry.token);setRestoreError(undefined);setActionError('');setNotice('')
     try {
       await api('/library/files','POST',{action:'restore',root:entry.root,token:entry.token})
     } catch(e){
+      if(e instanceof ApiError && (e.code==='RECYCLE_UNRESOLVED'||e.code==='RECYCLE_UNAVAILABLE')){
+        const backup:BackupState=e.code==='RECYCLE_UNRESOLVED'?'missing':'unavailable'
+        setRecycle(old=>old?.map(r=>r.token===entry.token?{...r,backup}:r))
+      }
       const occupied=e instanceof ApiError && e.status===409 && e.code==='EXISTS'
       setRestoreError({token:entry.token,text:occupied
-        ? '原位置已有同名文件或文件夹。请先移走或重命名现有项目，再重试还原。'
+        ? '原位置已有同名文件或文件夹，未覆盖。请先核对内容，确认是其他项目后再移走或重命名并重试。'
         : message(e)})
       setRestoring('');return
     }
@@ -132,7 +164,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     finally{setOpening(false)}
   }
   return <Panel title={titles[place]} focusKey={place} lightDismiss onDismiss={()=>{if(!restoring)done()}}
-    leading={place==='home'?undefined:<button className="icon" type="button" title="返回文库与工作区" aria-label="返回文库与工作区" disabled={!!restoring} onClick={()=>go('home')}><ArrowLeft size={17}/></button>}>
+    leading={place==='home'?undefined:<button ref={backButton} className="icon" type="button" title="返回文库与工作区" aria-label="返回文库与工作区" disabled={!!restoring}
+      onBlur={()=>{resumeRecycleReloadFocus.current=false}} onClick={()=>go('home')}><ArrowLeft size={17}/></button>}>
     <div ref={body} className="dialog-content library-home" data-view={place}>
       {place==='home'?<>
         <Group label="常用操作"><div className="lh-actions">
@@ -157,7 +190,9 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
         </Group>
         {prefsError&&<p role="alert" className="panel-error-text">{prefsError}</p>}
         <nav className="lh-subpages" aria-label="文库维护">{(['maintenance','trash'] as const).map(p=><button className="lh-nav" key={p} ref={el=>{returnButton.current[p]=el}} onClick={()=>go(p)}>{titles[p]}<ChevronRight/></button>)}</nav>
-      </>:loadError?<div className="lh-status"><p role="alert" className="panel-error-text">{loadError}</p><button className="plain" onClick={()=>reload(n=>n+1)}>重试</button></div>
+      </>:loadError?<div className="lh-status"><p role="alert" className="panel-error-text">{loadError}</p>
+        <button className="plain" ref={place==='trash'?recycleReloadButton:undefined}
+          onClick={e=>place==='trash'?refreshRecycle(e.currentTarget):reload(n=>n+1)}>重试</button></div>
         :place==='maintenance'&&usage?<>
           <Group label="存储用量"><FactList items={[
             ['Markdown 文档',usage.documents+' 份 · '+sizeOf(usage.bytes)],['版本快照',usage.versions.count+' 个 · '+sizeOf(usage.versions.bytes)],
@@ -185,17 +220,21 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
           {recycle.length===0?<div className="lh-empty"><Trash2 size={20} aria-hidden="true"/><p>回收站为空</p></div>:
             <Group label={'已删除文档 · '+recycle.length}>{recycle.map(r=>{
               const name=r.original.split('/').at(-1), path=[r.root,...r.original.split('/').slice(0,-1)].join('/')
+              const blocked=r.backup && r.backup!=='present'?backupNote[r.backup]:undefined
               const pending=restoring===r.token, error=restoreError?.token===r.token?restoreError.text:undefined
               // Keep the active retry target focused during the request; restore() guards reentry.
               return <div className="lh-recycle" key={r.root+':'+r.token} ref={error?failedRow:undefined}>
                 <div><strong>{name}</strong><small title={path}>{path}</small>
+                  {blocked&&!error&&<small>{blocked}</small>}
                   {error&&<p id={restoreErrorId} className="panel-error-text lh-recycle-error" role="alert">{error}</p>}
                 </div>
-                <button type="button" className="lh-text" disabled={!!restoring&&!pending}
+                <button type="button" className="lh-text" disabled={!!blocked||!!restoring&&!pending}
                   aria-disabled={pending||undefined} aria-describedby={error?restoreErrorId:undefined}
                   onClick={()=>void restore(r)}>{pending?'正在还原…':'还原'}</button>
               </div>
             })}</Group>}
+          {recycle.some(r=>r.backup && r.backup!=='present')&&<button ref={recycleReloadButton} type="button" className="plain" disabled={!!restoring}
+            onClick={e=>refreshRecycle(e.currentTarget)}>刷新状态</button>}
           {notice&&<p role="status" className="lh-feedback">{notice}</p>}
         </>:<p role="status" className="lh-status">正在读取…</p>}
       {place!=='home'&&actionError&&<p role="alert" className="panel-error-text">{actionError}</p>}

@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
+import { markRecyclePublicationUncertain, moveRecycleStageWindows, recyclePublicationUncertain } from './recycle-publish.js'
 import { realpathSync, type BigIntStats } from 'node:fs'
-import { lstat, mkdir, open, unlink } from 'node:fs/promises'
+import { link, lstat, mkdir, open, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { checkRoot, fail, identity, norm } from './files.js'
 
@@ -40,16 +42,41 @@ const same = (a: BigIntStats, b: BigIntStats) => a.isFile() && b.isFile() &&
   a.nlink === 1n && b.nlink === 1n && identity(a) === identity(b) &&
   a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 
-/** Exclusive, durable copy before unlinking. Works across Windows volumes. */
+function stageMatches(a: BigIntStats, b: BigIntStats, links: bigint) {
+  // Rename and link/unlink may change ctime. The inode, bytes, and mtime must
+  // remain those of the completed, synced stage.
+  return a.isFile() && a.nlink===links && identity(a)===identity(b) &&
+    a.size===b.size && a.mtimeNs===b.mtimeNs
+}
+
+export { recyclePublicationUncertain } from './recycle-publish.js'
+
+/** Publish only a complete file. The source remains until publication is verified. */
 export async function transferRecycleFile(from:string,to:string,guardSource:GuardFile,guardTarget:()=>Promise<unknown>) {
   const before = await guardSource()
   await guardTarget()
+  const parent = path.dirname(to), initialParent = await lstat(parent,{bigint:true})
+  async function checkParent() {
+    await guardTarget()
+    const current=await lstat(parent,{bigint:true})
+    if (!current.isDirectory() || current.isSymbolicLink() || identity(current)!==identity(initialParent))
+      fail(403,'RECYCLE_PATH','目标目录已改变，原文件未移动。')
+  }
+  await checkParent()
+  // Fast-path an existing target. Publication below still independently refuses
+  // to replace a path created after this check.
+  try {
+    await lstat(to)
+    fail(409,'EEXIST','目标已存在，不会覆盖。')
+  } catch(e) { if((e as NodeJS.ErrnoException).code!=='ENOENT') throw e }
+  const stage=path.join(parent,'.localmd-recycle-'+randomUUID()+'.tmp')
   const input = await open(from,'r')
   let output: Awaited<ReturnType<typeof open>>|undefined, created: BigIntStats|undefined
+  let published=false
   try {
     if (!same(await input.stat({bigint:true}),before)) fail(409,'CHANGED','原文件刚刚发生变化，未移动。')
-    output = await open(to,'wx',0o600)
-    created = await output.stat({bigint:true})
+    output=await open(stage,'wx',0o600)
+    created=await output.stat({bigint:true})
     const buffer=Buffer.alloc(64*1024)
     let remaining=before.size
     while(remaining>0n){
@@ -67,21 +94,43 @@ export async function transferRecycleFile(from:string,to:string,guardSource:Guar
     if(!same(await input.stat({bigint:true}),before))fail(409,'CHANGED','原文件刚刚发生变化，未移动。')
     await output.utimes(Number(before.atimeNs)/1e9,Number(before.mtimeNs)/1e9)
     await output.sync()
+    const sealed=await output.stat({bigint:true})
+    if(!sealed.isFile() || sealed.nlink!==1n || identity(sealed)!==identity(created) || sealed.size!==before.size)
+      fail(409,'CHANGED','暂存文件已改变，原文件未移动。')
     await output.close();output=undefined
     await input.close()
-    await guardTarget()
-    const dest=await lstat(to,{bigint:true})
-    if(!dest.isFile() || dest.nlink!==1n || identity(dest)!==identity(created) || dest.size!==before.size)
-      fail(409,'CHANGED','目标文件刚刚发生变化，原文件未移动。')
+    await checkParent()
+    if(!same(await guardSource(),before) || !same(await lstat(stage,{bigint:true}),sealed))
+      fail(409,'CHANGED','文件刚刚发生变化，未移动。')
+    if(process.platform==='win32') {
+      await moveRecycleStageWindows(stage,to)
+      published=true
+    } else {
+      // Atomic no-replace on ordinary Linux filesystems. A volume without
+      // hardlinks returns an error with the source retained, never unsafe rename.
+      await link(stage,to)
+      published=true
+      await checkParent()
+      if(!stageMatches(await lstat(stage,{bigint:true}),sealed,2n) ||
+         !stageMatches(await lstat(to,{bigint:true}),sealed,2n))
+        fail(409,'CHANGED','目标文件已改变，原文件未移动。')
+      await unlink(stage)
+    }
+    await checkParent()
+    if(!stageMatches(await lstat(to,{bigint:true}),sealed,1n))
+      fail(409,'CHANGED','目标文件已改变，原文件未移动。')
     if(!same(await guardSource(),before))fail(409,'CHANGED','原文件刚刚发生变化，未移动。')
     await unlink(from)
   }catch(e){
     await input.close().catch(()=>{})
     await output?.close().catch(()=>{})
-    // Only roll back the file our exclusive open created, and only while its
-    // parent still passes the normal guard. Never remove someone else's file.
-    if(created) await guardTarget().then(async()=>{
-      if(identity(await lstat(to,{bigint:true}))===identity(created!))await unlink(to)
+    // Publication may have succeeded before the helper exited, or an external
+    // editor may already have changed the new document. Never delete final on
+    // error. Preserve the recycle row and uncertain files for manual review.
+    if(published || recyclePublicationUncertain(e)) throw markRecyclePublicationUncertain(e)
+    if(created) await checkParent().then(async()=>{
+      const current=await lstat(stage,{bigint:true})
+      if(current.isFile() && current.nlink===1n && identity(current)===identity(created!))await unlink(stage)
     }).catch(()=>{})
     throw e
   }

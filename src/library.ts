@@ -11,16 +11,18 @@ import type { Leases } from './leases.js'
 import { LanPolicy, allows } from './lan-policy.js'
 import { checkPath, checkRoot, durableCreate, fail, fileError, identity, inside, norm, stableRead, validName } from './storage/files.js'
 import type { Hit } from './contracts.js'
-import { createRecycleFiles, transferRecycleFile } from './storage/recycle.js'
+import { createRecycleFiles, recyclePublicationUncertain, transferRecycleFile } from './storage/recycle.js'
 import safeRegex from 'safe-regex2'
 
+type BackupState = 'present' | 'missing' | 'unavailable' | 'busy'
+const recycleToken = z.string().uuid()
 const name=z.string().max(4096)
 const order=z.record(name,z.array(name))
 const prefs=z.strictObject({revision:z.number().int().nonnegative(),order,pinned:order.nullable(),
   pinnedAt:z.number().int(),favorites:z.array(name),tabs:z.array(name)})
 const command=z.strictObject({
   action:z.enum(['create','folder','copy','move','rename','trash','restore','reveal']),
-  root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:z.string().uuid().optional()
+  root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:recycleToken.optional()
 })
 const query=z.strictObject({q:z.string().min(1).max(128),prefix:name,caseSensitive:z.boolean(),whole:z.boolean(),regex:z.boolean()})
 
@@ -82,9 +84,49 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   }
   const images=()=>managedSizes(cfg.storage.imageDir,/^[a-f0-9]{64}\.(png|webp|jpe?g|gif)$/)
   const total=(values:Map<string,number>)=>Array.from(values.values()).reduce((a,b)=>a+b,0)
-  // Recycle listing reads only the journal; directory checks for storage metrics
-  // must not prevent displaying or restoring entries.
-  app.get('/api/library/recycle',async()=>({entries:files.recycled().map(({root,original,token})=>({root,original,token}))}))
+  // This status is a snapshot, not proof of file provenance or authorisation to restore.
+  // Probe only known journal tokens, never enumerate directories or read document contents.
+  const transfers = new Set<string>()
+  async function backupLeaf(token:unknown):Promise<BackupState> {
+    if(typeof token!=='string' || !recycleToken.safeParse(token).success)return 'unavailable'
+    if(transfers.has(token))return 'busy'
+    try {
+      const item=await lstat(bin.filename(token))
+      return item.isFile() && item.nlink===1 ? 'present':'unavailable'
+    } catch(e) { return (e as NodeJS.ErrnoException).code==='ENOENT'?'missing':'unavailable' }
+  }
+  async function binReadable() {
+    try {await bin.check();return true} catch {return false}
+  }
+  app.get('/api/library/recycle',async()=>{
+    const entries=files.recycled().map(({root,original,token})=>({root,original,token,backup:'unavailable' as BackupState}))
+    if(entries.length && await binReadable()){
+      let next=0
+      async function probe() {
+        while(next<entries.length){
+          const row=entries[next++]
+          row.backup=await backupLeaf(row.token)
+        }
+      }
+      await Promise.all(Array.from({length:Math.min(4,entries.length)},probe))
+      // ENOENT can mean the directory went offline during the batch, not that a
+      // particular backup was lost. Fail closed and leave every journal row intact.
+      if(entries.some(r=>r.backup==='missing') && !await binReadable()){
+        for(const row of entries)row.backup='unavailable'
+      }
+    }
+    return {entries}
+  })
+  async function requireRecycleBackup(token:string) {
+    try {await bin.stat(token)} catch(e) {
+      // Preserve existing path-validation denials. A temporarily inaccessible
+      // private directory or leaf must not be reported as a missing document.
+      if(e && typeof e==='object' && 'statusCode' in e)throw e
+      if((e as NodeJS.ErrnoException).code==='ENOENT' && await binReadable())
+        fail(409,'RECYCLE_UNRESOLVED','未找到回收副本。请查看文档原位置；回收记录已保留。')
+      fail(503,'RECYCLE_UNAVAILABLE','暂时无法核对回收副本。请检查磁盘后刷新状态。')
+    }
+  }
   const optionalInventory=async(read:()=>Promise<Map<string,number>>)=>{
     try {return await read()}catch{return null}
   }
@@ -195,6 +237,9 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       }
       const entry=action==='restore'?journal.recycled().find(r=>r.token===data.token && r.root===root.id):undefined
       if(action==='restore' && !entry)fail(404,'BIN','回收记录不存在')
+      // Missing backup takes precedence over a same-name destination. Moving a
+      // possibly already-restored original is not an appropriate recovery step.
+      if(entry)await requireRecycleBackup(data.token!)
       const target=action==='trash'?'':relative(entry?String(entry.original):data.target??'')
       const to=path.join(root.path,target)
       const policy=await new LanPolicy(cfg.lan?.sharesFile??'localmd-shares.yaml').read()
@@ -238,11 +283,17 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         const key=index.pathId(root,to)
         if((index.aliases.get(key)??key)!==entry.doc)fail(409,'IDENTITY','原目录身份已改变，无法恢复到原路径。')
         const token=data.token!
-        await transferRecycleFile(bin.filename(token),to,()=>bin.stat(token),async()=>{
-          await index.requireOnlineRoot(root.id)
-          await checkDir(path.dirname(to))
-        })
-        journal.forget(token)
+        transfers.add(token)
+        try {
+          await transferRecycleFile(bin.filename(token),to,()=>bin.stat(token),async()=>{
+            await index.requireOnlineRoot(root.id)
+            await checkDir(path.dirname(to))
+          })
+          journal.forget(token)
+        } catch(e) {
+          if(recyclePublicationUncertain(e))fail(409,'RECYCLE_REVIEW','还原未能确认完成。请核对文档原位置和回收站；回收记录已保留。')
+          throw e
+        } finally {transfers.delete(token)}
       } else {
         if(!source)fail(400,'SOURCE','缺少原路径')
         await checkDir(path.dirname(from))
@@ -284,9 +335,15 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             const token=randomUUID()
             const item=index.get(doc.docId)
             journal.recycle(token,root.id,source,doc.docId)
+            transfers.add(token)
             try {
               await transferRecycleFile(from,bin.filename(token),()=>checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument),()=>bin.check())
-            }catch(e){journal.forget(token);throw e}
+            }catch(e){
+              // An ambiguous publication must not orphan a possibly good backup.
+              if(recyclePublicationUncertain(e))fail(409,'RECYCLE_REVIEW','移入回收站未能确认完成。请核对文档原位置和回收站；回收记录已保留。')
+              journal.forget(token)
+              throw e
+            }finally{transfers.delete(token)}
           }else{
             if(casingEntry){
               await index.requireOnlineRoot(root.id)
