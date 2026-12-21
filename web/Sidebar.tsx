@@ -125,7 +125,7 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
     if (!move) return
     const id = itemId(row)
     return {
-      ...dragProps(id, groupOf(row)),
+      ...dragProps(id, groupOf(row), 'dir' in row ? row.dir.label : nameOf(row.file)),
       onKeyDown(event: KeyboardEvent) {
         if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
         event.preventDefault()

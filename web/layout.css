@@ -226,7 +226,7 @@
 .workspace-shell .tab-overflow .icon svg {width:15px;height:15px}
 .workspace-shell .tab-overflow button[aria-disabled=true] {color:var(--text-muted);opacity:.55;cursor:default;background:none}
 
-.tree-row[draggable], .tab[draggable] { position:relative; user-select:none }
+.tree-row[data-sort-id], .tab[draggable] { position:relative; user-select:none }
 /* The mouse cursor remains an arrow until pointer-driven tree sorting starts. */
 aside.sidebar .tree-row[data-sort-id], aside.sidebar .tree-row[data-sort-id] > button { cursor:default; user-select:none }
 html[data-tree-pointer-sort] .workspace-shell, html[data-tree-pointer-sort] .workspace-shell * { cursor:grabbing !important }
@@ -236,7 +236,21 @@ html[data-tree-pointer-sort] .workspace-shell iframe { pointer-events:none }
   content:''; pointer-events:none; position:absolute;
   border-radius:2px; background:var(--accent);
 }
-.tree-row[data-drop]::after { left:0; right:0; height:2px }
+.tree-row[data-sort-source] > button { opacity:.55 }
+.tree-drag-preview {
+  position:fixed; top:0; left:0; z-index:80; pointer-events:none; box-sizing:border-box;
+  inline-size:min(240px,calc(100vw - 16px)); padding:7px 10px; border:1px solid var(--border-divider);
+  border-radius:6px; background:var(--bg-primary); box-shadow:var(--shadow-popup); color:var(--text-primary);
+  line-height:18px; font-size:13px;
+}
+.tree-drag-preview strong,.tree-drag-preview small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.tree-drag-preview small { font-size:12px; color:var(--text-secondary) }
+.tree-drag-preview[data-target] small { color:var(--accent) }
+.tree-row[data-drop] > button { background:var(--bg-hover) }
+.tree-row[data-drop]::after { left:5px; right:3px; height:3px; border-radius:3px }
+.tree-row[data-drop]::before { content:''; position:absolute; z-index:2; left:3px; width:7px; height:7px; border-radius:50%; background:var(--accent); pointer-events:none }
+.tree-row[data-drop=before]::before { top:-2px }
+.tree-row[data-drop=after]::before { bottom:-2px }
 .tree-row[data-drop=before]::after { top:0 }
 .tree-row[data-drop=after]::after { bottom:0 }
 .tab[data-drop]::after { top:2px; bottom:2px; width:2px }

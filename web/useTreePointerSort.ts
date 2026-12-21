@@ -3,20 +3,32 @@ import type { Move } from './useReorder'
 
 const dragThreshold = 5
 const scrollEdge = 36
-type Position = { id: string; after: boolean }
-type Drag = { pointer: number; id: string; group: string; x0: number; y0: number; x: number; y: number; active: boolean }
+type Position = { id: string; label: string; after: boolean }
+type Drag = { pointer: number; id: string; group: string; label: string; x0: number; y0: number; x: number; y: number; active: boolean }
 
 /** Native HTML drag takes over the OS cursor. Handle tree mouse sorting here instead;
  * tabs keep their native behavior, and keyboard sorting is independent. */
 export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, move?: Move) {
   const latest = useRef(move)
   latest.current = move
-  const [mark, setMark] = useState('')
+  const [mark, setMark] = useState(''), [source, setSource] = useState('')
   const enabled = !!move
   useEffect(() => {
     const list = viewport.current
     if (!list || !enabled) return
     let drag: Drag | undefined, frame = 0, suppressClick = false
+    let preview: HTMLDivElement | undefined, hint: HTMLElement | undefined
+    function createPreview(label: string) {
+      const el = document.createElement('div')
+      el.className = 'tree-drag-preview'
+      el.setAttribute('aria-hidden','true')
+      const name = document.createElement('strong')
+      name.textContent = label
+      hint = document.createElement('small')
+      el.append(name,hint)
+      document.body.append(el)
+      preview = el
+    }
 
     function target(): Position | undefined {
       if (!drag || !list || !list.isConnected) return
@@ -24,11 +36,20 @@ export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, m
       const id = row?.dataset.sortId
       if (!row || !id || !list.contains(row) || row.dataset.sortGroup !== drag.group || id === drag.id) return
       const rect = row.getBoundingClientRect()
-      return { id, after: drag.y >= rect.top + rect.height / 2 }
+      return { id, label: row.dataset.sortLabel ?? '', after: drag.y >= rect.top + rect.height / 2 }
     }
     function updateMarker() {
       const hit = target()
       setMark(hit ? (hit.after ? 'after:' : 'before:') + hit.id : '')
+      if (!drag || !preview || !hint) return
+      const hintText = hit ? '放在「'+hit.label+'」'+(hit.after?'下方':'上方') : '移到同级条目附近以放置'
+      if (hint.textContent!==hintText) hint.textContent=hintText
+      preview.toggleAttribute('data-target',!!hit)
+      // Fixed-size preview follows the pointer without hit-testing against itself.
+      const x = Math.max(8,Math.min(drag.x+16,document.documentElement.clientWidth-248))
+      const below = drag.y+14
+      const y = below+57<=window.innerHeight-8 ? below : Math.max(8,drag.y-67)
+      preview.style.transform='translate('+x+'px,'+y+'px)'
     }
     function scrollSpeed() {
       if (!drag?.active || !list) return 0
@@ -55,7 +76,8 @@ export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, m
       cancelAnimationFrame(frame); frame = 0
       if (pending.active) {
         document.documentElement.removeAttribute('data-tree-pointer-sort')
-        setMark('')
+        setMark(''); setSource('')
+        preview?.remove(); preview=undefined; hint=undefined
         if (list?.hasPointerCapture(pending.pointer)) list.releasePointerCapture(pending.pointer)
       }
       if (hit) latest.current?.(pending.id, hit.id, hit.after)
@@ -66,7 +88,7 @@ export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, m
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
       const row = (e.target as Element)?.closest<HTMLElement>('[data-sort-id]')
       if (!row?.dataset.sortId || row.dataset.sortGroup === undefined || !list?.contains(row)) return
-      drag = {pointer:e.pointerId,id:row.dataset.sortId,group:row.dataset.sortGroup,x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY,active:false}
+      drag = {pointer:e.pointerId,id:row.dataset.sortId,group:row.dataset.sortGroup,label:row.dataset.sortLabel??'',x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY,active:false}
     }
     function moving(e: PointerEvent) {
       if (!drag || drag.pointer !== e.pointerId) return
@@ -75,6 +97,8 @@ export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, m
       if (!drag.active) {
         if (Math.hypot(drag.x-drag.x0,drag.y-drag.y0) < dragThreshold) return
         drag.active=true; suppressClick=true
+        setSource(drag.id)
+        createPreview(drag.label)
         list?.setPointerCapture(e.pointerId)
         document.documentElement.setAttribute('data-tree-pointer-sort','')
       }
@@ -110,8 +134,8 @@ export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, m
       window.removeEventListener('keydown',escape,true)
     }
   },[viewport,enabled])
-  return (id:string,group:string) => ({
-    'data-sort-id':id,'data-sort-group':group,
+  return (id:string,group:string,label:string) => ({
+    'data-sort-id':id,'data-sort-group':group,'data-sort-label':label,'data-sort-source':source===id?true:undefined,
     'data-drop':mark==='before:'+id?'before':mark==='after:'+id?'after':undefined
   })
 }
