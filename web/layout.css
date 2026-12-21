@@ -227,7 +227,11 @@
 .workspace-shell .tab-overflow button[aria-disabled=true] {color:var(--text-muted);opacity:.55;cursor:default;background:none}
 
 .tree-row[draggable], .tab[draggable] { position:relative; user-select:none }
-.tree-row[draggable] > button:active, .tab[draggable] .tab-name:active { cursor:grabbing }
+/* Only the reorderable tree uses grab cursors; recent items and search results stay clickable. */
+aside.sidebar .tree-row[draggable="true"], aside.sidebar .tree-row[draggable="true"] > button { cursor:grab }
+aside.sidebar .tree-row[draggable="true"]:is(:active,[data-drop]),
+aside.sidebar .tree-row[draggable="true"]:is(:active,[data-drop]) > button,
+.tab[draggable] .tab-name:active { cursor:grabbing }
 .tree-row[data-drop]::after, .tab[data-drop]::after {
   content:''; pointer-events:none; position:absolute;
   border-radius:2px; background:var(--accent);
