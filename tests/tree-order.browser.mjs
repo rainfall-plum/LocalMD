@@ -10,6 +10,7 @@ import { loadConfig } from '../dist/server/config.js'
 
 const project=process.cwd(), temp=await mkdtemp(path.join(tmpdir(),'LocalMD-tree-order-'))
 const root=path.join(temp,'notes'), nested=path.join(root,'nested','deep')
+const longLabel='审阅资料与交接清单'.repeat(4), longFile=longLabel+'.md', longFolder=longLabel+'目录'
 
 let service,browser
 try{
@@ -19,6 +20,10 @@ try{
   for(const dir of [extra,path.join(root,'other'),path.join(root,'nested','second')]){
     await mkdir(dir,{recursive:true})
     await writeFile(path.join(dir,'Example.md'),'Example')
+  }
+  await writeFile(path.join(root,'other',longFile),'# Long target\n')
+  for(const name of ['对照',longFolder]){
+    const dir=path.join(root,'other',name);await mkdir(dir);await writeFile(path.join(dir,'图例.md'),'# Example\n')
   }
   for(let i=0;i<85;i++)await writeFile(path.join(extra,'List'+i+'.md'),'demo')
   await utimes(path.join(root,'Alpha.md'),new Date(),new Date(Date.now()+1500))
@@ -64,11 +69,48 @@ try{
   await ghost.waitFor()
   assert.equal(await ghost.locator('strong').textContent(),'extra')
   assert.equal(await ghost.getAttribute('data-target'),null,'no drop marker for the dragged item itself')
+  assert.equal(await ghost.locator('small').textContent(),'移到同级条目附近以放置')
   await page.keyboard.press('Escape')
   assert.equal(await folder('extra').evaluate(el=>getComputedStyle(el).cursor),'default','Escape cancels the drag and clears its cursor')
   await page.mouse.up({button:'left'})
   assert.deepEqual(await order(),initialTree,'a cancelled drag neither reorders nor clicks')
   await ghost.waitFor({state:'detached'})
+  // A long target must not push the direction off the fixed-width preview.
+  // Check painted text geometry, not only textContent (which includes clipped characters).
+  await folder('notes').click();await folder('notes/other').click()
+  const namedRow=label=>tree.locator('[data-sort-label="'+label+'"]')
+  async function checkHint(source,label,after,clipped){
+    const from=await namedRow(source).boundingBox(),to=await namedRow(label).boundingBox()
+    await page.mouse.move(from.x+48,from.y+from.height/2);await page.mouse.down()
+    try{
+      await page.mouse.move(to.x+48,to.y+to.height*(after ? .78 : .22),{steps:5})
+      await tree.locator('[data-sort-label="'+label+'"][data-drop="'+(after?'after':'before')+'"]').waitFor()
+      const line=ghost.locator('small'),suffix=after?'下方':'上方'
+      assert.equal(await line.textContent(),'放在「'+label+'」'+suffix)
+      const g=await line.evaluate(el=>{
+        const target=el.querySelector('.tree-drag-target'),tail=target.nextElementSibling,range=document.createRange()
+        range.selectNodeContents(tail)
+        const glyph=range.getBoundingClientRect(),name=target.getBoundingClientRect(),bounds=el.getBoundingClientRect()
+        return {full:target.textContent,clipped:target.scrollWidth>target.clientWidth,tail:tail.textContent,
+          width:glyph.width,fits:glyph.left>=name.right-1&&glyph.right<=bounds.right+1&&glyph.bottom<=bounds.bottom+1}
+      })
+      assert.equal(g.full,label);assert.equal(g.clipped,clipped);assert.equal(g.tail,'」'+suffix)
+      assert.ok(g.width>0&&g.fits,'direction must be wholly visible in '+label+' '+suffix)
+      if(clipped&&!after&&label===longFile&&process.env.LOCALMD_TREE_LONG_HINT_SHOT)
+        await page.screenshot({path:process.env.LOCALMD_TREE_LONG_HINT_SHOT,animations:'disabled'})
+    }finally{
+      await page.keyboard.press('Escape');await page.mouse.up();await ghost.waitFor({state:'detached'})
+    }
+  }
+  const beforeHints=await order()
+  for(const after of [false,true]){
+    await checkHint('Example.md',longFile,after,true)
+    await checkHint('对照',longFolder,after,true)
+  }
+  await checkHint(longFile,'Example.md',false,false)
+  assert.deepEqual(await order(),beforeHints,'Escape cancels all previews without changing order')
+  await folder('notes/other').click();await folder('notes').click()
+  console.log('PASS both directions remain visible on long file and folder names, short names retain full text')
   await drag(folder('extra'),folder('notes'))
   assert.deepEqual(await order(),['extra','notes'])
   await folder('notes').click()

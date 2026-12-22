@@ -17,15 +17,19 @@ export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, m
     const list = viewport.current
     if (!list || !enabled) return
     let drag: Drag | undefined, frame = 0, suppressClick = false
-    let preview: HTMLDivElement | undefined, hint: HTMLElement | undefined
+    let preview: HTMLDivElement | undefined
+    let hint: { lead: Text; target: HTMLSpanElement; direction: HTMLSpanElement } | undefined
     function createPreview(label: string) {
       const el = document.createElement('div')
       el.className = 'tree-drag-preview'
       el.setAttribute('aria-hidden','true')
       const name = document.createElement('strong')
       name.textContent = label
-      hint = document.createElement('small')
-      el.append(name,hint)
+      const line = document.createElement('small')
+      hint = { lead: document.createTextNode(''), target: document.createElement('span'), direction: document.createElement('span') }
+      hint.target.className = 'tree-drag-target'
+      line.append(hint.lead, hint.target, hint.direction)
+      el.append(name,line)
       document.body.append(el)
       preview = el
     }
@@ -42,8 +46,13 @@ export function useTreePointerSort(viewport: RefObject<HTMLDivElement | null>, m
       const hit = target()
       setMark(hit ? (hit.after ? 'after:' : 'before:') + hit.id : '')
       if (!drag || !preview || !hint) return
-      const hintText = hit ? '放在「'+hit.label+'」'+(hit.after?'下方':'上方') : '移到同级条目附近以放置'
-      if (hint.textContent!==hintText) hint.textContent=hintText
+      // Only the filename may truncate; the drop direction must always be readable.
+      const lead = hit ? '放在「' : '移到同级条目附近以放置'
+      const label = hit?.label ?? ''
+      const direction = hit ? (hit.after ? '」下方' : '」上方') : ''
+      if (hint.lead.data !== lead) hint.lead.data = lead
+      if (hint.target.textContent !== label) hint.target.textContent = label
+      if (hint.direction.textContent !== direction) hint.direction.textContent = direction
       preview.toggleAttribute('data-target',!!hit)
       // Fixed-size preview follows the pointer without hit-testing against itself.
       const x = Math.max(8,Math.min(drag.x+16,document.documentElement.clientWidth-248))

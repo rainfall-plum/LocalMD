@@ -245,7 +245,9 @@ html[data-tree-pointer-sort] .workspace-shell iframe { pointer-events:none }
 }
 .tree-drag-preview strong,.tree-drag-preview small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .tree-drag-preview small { font-size:12px; color:var(--text-secondary) }
-.tree-drag-preview[data-target] small { color:var(--accent) }
+.tree-drag-preview[data-target] small { display:flex; color:var(--accent) }
+.tree-drag-target { min-width:0; overflow:hidden; text-overflow:ellipsis; unicode-bidi:isolate }
+.tree-drag-target + span { flex:none }
 .tree-row[data-drop] > button { background:var(--bg-hover) }
 .tree-row[data-drop]::after { left:5px; right:3px; height:3px; border-radius:3px }
 .tree-row[data-drop]::before { content:''; position:absolute; z-index:2; left:3px; width:7px; height:7px; border-radius:50%; background:var(--accent); pointer-events:none }
