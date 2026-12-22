@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { compareVersions } from './version-diff'
 import { AlertTriangle, ArchiveRestore, ArrowDown, ArrowLeft, Check, Copy as CopyIcon, FileClock, FileText, ImageOff, Images, LoaderCircle } from 'lucide-react'
-import { api, archivedImage, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
+import { api, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
 import { imageTargets, replaceImage } from './imageRefs'
+import { useGalleryImages } from './useGalleryImages'
 import { type BufferDoc, workspace as ws } from './workspace'
 import { CopyPath, copyValue, nativePath } from './filePaths'
 
@@ -262,7 +263,9 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
 }
 
 export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDismiss?:()=>void }) {
-  const [items, setItems] = useState<Array<{ path: string; src?: string; managed?: string; error?: string }>>([])
+  const paths = useMemo(() => [...new Set(imageTargets(doc.text).map(m => m.path))].reverse(), [doc.text])
+  const { items, retry } = useGalleryImages(doc.id, paths)
+  const retryFocus = useRef<{ path: string; card: HTMLElement } | undefined>(undefined)
   const [proposal, setProposal] = useState<{ base: string; next: string; path: string }>()
   const [previewPath, setPreviewPath] = useState('')
   const [actualSize, setActualSize] = useState(false)
@@ -274,28 +277,25 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
   const preview = previewPath ? items.find(item => item.path === previewPath && item.src) : undefined
   const closePreview = () => { returnTo.current = { path: previewPath, from: 'preview' }; setPreviewPath(''); setActualSize(false) }
   const [error, setError] = useState('')
-  const paths = useMemo(() => [...new Set(imageTargets(doc.text).map(m => m.path))].reverse(), [doc.text])
-  useEffect(() => {
-    let live = true
-    const urls: string[] = []
-    const load = async () => {
-      setItems([])
-      for (const path of paths) {
-        if (!live) return
-        try {
-          const { blob, managed } = await archivedImage(doc.id, path)
-          if (!live) return
-          const src = URL.createObjectURL(blob)
-          urls.push(src)
-          setItems(old => [...old, { path, src, managed }])
-        } catch (e) {
-          if (live) setItems(old => [...old, { path, error: message(e) }])
-        }
-      }
+  useLayoutEffect(() => {
+    const parked = retryFocus.current
+    if (!parked) return
+    const item = items.find(i => i.path === parked.path)
+    if (item?.retrying) return
+    retryFocus.current = undefined
+    if (item && document.activeElement === parked.card) {
+      const control = item.src ? thumbs.current.get(item.path) : parked.card.querySelector<HTMLButtonElement>('.image-retry')
+      control?.focus({ preventScroll: true })
     }
-    void load()
-    return () => { live = false; urls.forEach(src => URL.revokeObjectURL(src)) }
-  }, [doc, paths])
+  }, [items])
+  function retryImage(path: string, button: HTMLButtonElement) {
+    const card = button.closest('article')
+    if (card && document.activeElement === button) {
+      card.focus({ preventScroll: true })
+      retryFocus.current = { path, card }
+    }
+    retry(path)
+  }
   const leaveProposal = () => { if (proposal) returnTo.current = { path: proposal.path, from: 'proposal' }; setProposal(undefined) }
   useLayoutEffect(() => {
     if (preview) { zoomToggle.current?.focus({ preventScroll: true }); return }
@@ -316,12 +316,16 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
       {preview ? <div className={'gallery-preview' + (actualSize ? ' original-size' : '')} tabIndex={0} role="region" aria-label="图片内容"><img src={preview.src} alt={preview.path} /></div> :
         proposal ? <Diff from={proposal.base} to={proposal.next} before="现有引用" after="集中图片库" /> :
         !paths.length ? <div className="empty-panel"><Images />当前文档未找到 Markdown 图片。可在编辑器中粘贴或拖入图片。</div> :
-        <><div className={paths.length === 1 ? 'gallery gallery-single' : 'gallery'}>{items.map(item => <article key={item.path}>
+        <><div className={paths.length === 1 ? 'gallery gallery-single' : 'gallery'}>{items.map(item => <article key={item.path} tabIndex={-1}>
           {item.src ? <button className="image-thumb" aria-label={'预览 ' + item.path}
             ref={el => { if (el) thumbs.current.set(item.path, el); else thumbs.current.delete(item.path) }}
             onClick={() => { setActualSize(false); setPreviewPath(item.path) }}><img src={item.src} alt="" /></button> : <span className="gallery-unavailable" aria-hidden="true"><ImageOff size={18} /></span>}
           <div className="gallery-path"><CopyPath path={item.path} action="复制图片引用">{item.path}</CopyPath></div>
-          {!item.src && <p className="bad">{item.error}</p>}
+          {!item.src && <>
+            <p className="bad" aria-live="polite">{item.retrying ? '正在重新读取图片…' : item.error}</p>
+            <button type="button" className="plain image-retry" aria-label={'重试读取 ' + item.path}
+              disabled={item.retrying} onClick={e => retryImage(item.path, e.currentTarget)}>重试</button>
+          </>}
           {item.src && (!item.managed ? <small className="bad">集中库不可用</small> : item.path === item.managed
             ? <small><Check size={13} /> 已入库</small>
             : <button className="plain" disabled={!doc.editable}

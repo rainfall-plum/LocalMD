@@ -7,6 +7,7 @@ import os from 'node:os'
 import net from 'node:net'
 import { chromium } from 'playwright'
 import sharp from 'sharp'
+import { checkGalleryRetry } from './gallery-read-retry.mjs'
 import { parse } from 'yaml'
 import { createServer } from '../dist/server/server.js'
 
@@ -36,6 +37,9 @@ try{
   const take=f.getByRole('button',{name:'接管编辑',exact:true});if(await take.isVisible()){await take.click();await btn('确认接管').click();await take.waitFor({state:'hidden'})}
   await test('document image with nested parentheses decodes',async()=>{const target=f.locator('.vditor-wysiwyg img[alt="路线"][src^="blob:"]');await target.evaluate(im=>im.decode());assert.equal(await target.evaluate(im=>im.naturalWidth),640)})
   const gallery=async()=>{await btn('更多').click();await p.getByRole('menuitem',{name:'文档图片',exact:true}).click();await dlg().getByRole('heading',{name:'文档图片'}).waitFor()}
+  if(w===1360)await test('isolated per-image retry: healthy sibling, repeated error, focus, stale response, blob cleanup and bytes',()=>checkGalleryRetry({
+    page:p,gallery,notes,imageDir:cfg.storage.imageDir,file:'图集-'+w+'.md',other:'图集-390.md',A:normal,B:nested,bytes
+  }))
   await gallery();await dlg().getByRole('button',{name:'预览 '+normal,exact:true}).waitFor();await dlg().getByRole('status').waitFor({state:'hidden'});await shot('gallery')
   await test('gallery matches rendered image with nested parentheses',async()=>assert.equal(await dlg().getByRole('button',{name:'预览 '+nested,exact:true}).count(),1))
   await test('missing image is identified; code example omitted',async()=>{const card=dlg().locator('article').filter({has:p.getByText(missing,{exact:true})});await card.locator('.bad').waitFor();assert.match(await card.locator('.bad').innerText(),/未找到|不存在|找不到/);assert.equal(await dlg().getByText('示例.png',{exact:true}).count(),0)})

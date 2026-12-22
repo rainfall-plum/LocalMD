@@ -229,7 +229,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
       {folder&&<FolderActions key={folder.key} folder={folder} run={run} info={()=>setPanel({type:'folder',folder})}/>}
     </div>}
     {panel?.type==='info'&&<DocumentInfo doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}
-    {panel?.type==='images'&&<ImageLibrary doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}
+    {panel?.type==='images'&&<ImageLibrary key={panel.doc.id} doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}
     {panel?.type==='folder'&&<FolderInfo folder={panel.folder} onClose={()=>setPanel(undefined)}/>}
   </>
 }
