@@ -129,12 +129,19 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   ]
   const pathsWritable=ws.catalog.roots.some(r=>r.access==='edit')
   async function inspect() {
-    if(checking)return
+    // The audit button stays focusable while busy. Guard the actual request,
+    // including repeated activations before React has painted the pending state.
+    if(auditRequest.current&&!auditRequest.current.signal.aborted)return
     const req=new AbortController()
     auditRequest.current=req; setChecking(true); setActionError('')
     try { const result=await api<Audit>('/library/audit','GET',undefined,false,req.signal); if(!req.signal.aborted)setAudit(result) }
     catch(e){if(!req.signal.aborted)setActionError(message(e))}
-    finally{if(!req.signal.aborted)setChecking(false)}
+    finally{
+      if(auditRequest.current===req){
+        auditRequest.current=null
+        if(!req.signal.aborted)setChecking(false)
+      }
+    }
   }
   async function restore(entry:RecycleEntry) {
     if(restoring || (entry.backup && entry.backup!=='present'))return
@@ -208,7 +215,7 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
             ['文件监听',ws.online?'已连接':'正在重连'],['待核对保存',usage.pending],['离线目录',usage.offline.join('、')||'无']
           ]}/></Group>
           <Group label="检查与诊断"><div className="lh-actions">
-            <button onClick={()=>void inspect()} disabled={checking}>{checking?'检查中…':'检查文档和图片'}</button>
+            <button onClick={()=>void inspect()} aria-disabled={checking||undefined} aria-busy={checking||undefined}>{checking?'检查中…':'检查文档和图片'}</button>
             <button onClick={()=>exportReport(usage,audit)}>导出诊断摘要</button>
             {usage.canOpenLogs&&<button disabled={opening} onClick={()=>void openLogs()}>打开日志</button>}
           </div></Group>

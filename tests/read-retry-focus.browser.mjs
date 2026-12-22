@@ -12,9 +12,10 @@ import {loadConfig} from '../dist/server/config.js'
 const tmp=await mkdtemp(path.join(tmpdir(),'LocalMD-read-retry-'))
 const notes=path.join(tmp,'notes'), file=path.join(notes,'synthetic.md'), fixture=Buffer.from('# Synthetic retry fixture\r\n\r\nKeep these bytes unchanged.\r\n')
 const policy='version: 1\nenabled: false\nfiles: []\nfolders: []\nexcludeFiles: []\n'
-const usage='/api/library/usage', recycle='/api/library/recycle', lan='/api/lan/status'
+const usage='/api/library/usage', audit='/api/library/audit', recycle='/api/library/recycle', lan='/api/lan/status'
 const plans={
-  [usage]:['error','wait-error','wait-error','wait-real','error','wait-error'],
+  [usage]:['error','wait-error','wait-error','wait-real','error','wait-error','real','real'],
+  [audit]:['wait-error','wait-real','wait-real','wait-error','real'],
   [recycle]:['error','wait-real'],
   [lan]:['error','wait-error','wait-error','wait-real','status-error','wait-error','real']
 }
@@ -64,7 +65,7 @@ try{
     }
     // The library's AbortController may already have cancelled this specific read after Escape.
     try{await route.fulfill({status:503,json:{message:'Synthetic temporarily unavailable '+n}})}
-    catch(error){if(p!==usage||n!==6)throw error}
+    catch(error){if(!((p===usage&&n===6)||(p===audit&&n===4)))throw error}
   })
   async function pending(p,n){
     for(let i=0;!gate.has(p+'#'+n)&&i<350;i++)await page.waitForTimeout(20)
@@ -120,6 +121,40 @@ try{
   assert.match((await aborted).failure()?.errorText??'',/ABORT/i);release()
   await isFocused(library,'closing maintenance restores the Library opener')
 
+  // Unlike the usage/recycle retry, audit stays mounted. Preserve the actual
+  // button as keyboard focus, including on a read failure, without stealing
+  // focus from a user who deliberately tabs to another action or dismisses.
+  const inspect=button('检查文档和图片'), busy=button('检查中…'), report=button('导出诊断摘要')
+  await openLibrary(maintenance);await inspect.waitFor();await tabTo(inspect)
+  await key();release=await pending(audit,1)
+  await busy.and(page.locator('[aria-disabled=true][aria-busy=true]')).waitFor()
+  await isFocused(busy,'audit is focusable and exposes its pending state')
+  await key();await page.keyboard.press('Space')
+  await isFocused(busy,'repeated activation stays on the same audit button')
+  await page.waitForTimeout(100);assert.equal(count[audit],1,'only one in-flight audit')
+  release();await error(1).waitFor();await isFocused(inspect,'error leaves keyboard on Retry-capable audit')
+  await key();release=await pending(audit,2);await isFocused(busy,'retry starts in place')
+  await tab();await isFocused(report,'deliberate Tab can leave a pending audit')
+  let checked=page.waitForResponse(r=>r.url()===origin+audit&&r.status()===200)
+  release();assert.deepEqual(await (await checked).json(),{unreadable:[],candidates:[]})
+  await inspect.waitFor();await isFocused(report,'completed audit does not steal manually moved focus')
+  assert.equal(await dialog.getByRole('alert').count(),0)
+  await page.keyboard.press('Shift+Tab');await isFocused(inspect,'Shift+Tab returns to the audit')
+  await key();release=await pending(audit,3);await isFocused(busy,'audit stays on its initiating button')
+  checked=page.waitForResponse(r=>r.url()===origin+audit&&r.status()===200)
+  release();await checked;await inspect.waitFor();await isFocused(inspect,'success retains untouched focus')
+  await key();release=await pending(audit,4);await isFocused(busy,'pending audit before Escape')
+  const abortedAudit=page.waitForEvent('requestfailed',{predicate:r=>r.url()===origin+audit})
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+  assert.match((await abortedAudit).failure()?.errorText??'',/ABORT/i)
+  await isFocused(library,'Escape restores the opener')
+  await openLibrary(maintenance);await inspect.waitFor()
+  release();await tabTo(inspect);await key()
+  await dialog.locator('details.lh-detail summary').filter({hasText:'0 份不可读'}).waitFor()
+  await isFocused(inspect,'stale response after close does not affect the next inspection')
+  assert.equal(await dialog.getByRole('alert').count(),0)
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+
   await openLibrary(trash);await error(1).waitFor();await tabTo(retry);await key()
   release=await pending(recycle,2);await retry.waitFor({state:'hidden'})
   await isFocused(back,'recycle retry still parks keyboard focus on Back')
@@ -163,12 +198,12 @@ try{
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
 
   assert.deepEqual(unexpected,[]);assert.deepEqual(pageErrors,[])
-  assert.deepEqual(count,{[usage]:6,[recycle]:2,[lan]:7})
-  assert.deepEqual(statuses,{[usage]:[503,503,503,200,503],[recycle]:[503,200],[lan]:[503,503,503,200,200,503,200]})
+  assert.deepEqual(count,{[usage]:8,[audit]:5,[recycle]:2,[lan]:7})
+  assert.deepEqual(statuses,{[usage]:[503,503,503,200,503,200,200],[audit]:[503,200,200,200],[recycle]:[503,200],[lan]:[503,503,503,200,200,503,200]})
   assert.deepEqual(await readdir(notes),['synthetic.md'])
   assert.deepEqual(await readFile(file),fixture);assert.equal((await lstat(file)).mtimeMs,initialMtime)
   assert.equal(await readFile(cfg.lan.sharesFile,'utf8'),policy)
-  console.log('PASS maintenance/recycle/LAN read retries: native Chrome '+browser.version()+', 15 GET, 0 writes, no stale focus, no unexpected requests or page errors; original note bytes and policy unchanged')
+  console.log('PASS maintenance/recycle/LAN read retries and audit focus: native Chrome '+browser.version()+', 22 GET, 0 writes, no stale focus, no unexpected requests or page errors; original note bytes and policy unchanged')
 }finally{
   for(const release of gate.values())release()
   try{await ctx?.close()}finally{
