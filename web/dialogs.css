@@ -11,6 +11,25 @@ dialog.md-panel.wide { width:min(880px,calc(100vw - 40px)); }
 dialog.md-panel-form { width:min(460px,calc(100vw - 40px)); }
 dialog.md-panel-search { width:min(568px,calc(100vw - 40px)); }
 dialog.md-panel::backdrop { background:var(--overlay-bg); }
+/* One visual backdrop for the host workspace. Native ::backdrop still owns
+   light-dismiss and inertness. Replacing a dialog never fades the page twice;
+   closing removes the actual modal immediately, not after an exit timeout. */
+@supports selector(:has(*)) {
+  @media (forced-colors:none) {
+    .workspace-shell dialog.md-panel::backdrop { background:transparent; }
+    .workspace-shell::after {
+      content:""; position:fixed; inset:0; z-index:2147483646;
+      pointer-events:none; visibility:hidden; opacity:0; background:var(--overlay-bg);
+      transition:opacity 110ms ease-out, visibility 0s linear 110ms;
+    }
+    .workspace-shell:has(dialog.md-panel[open])::after {
+      visibility:visible; opacity:1; transition-delay:0s;
+    }
+    @media (prefers-reduced-motion:reduce) {
+      .workspace-shell::after { transition:none; }
+    }
+  }
+}
 .md-panel > .panel-header {
   display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:12px;
   flex:none; padding:16px var(--panel-pad); border-bottom:1px solid var(--border-subtle);

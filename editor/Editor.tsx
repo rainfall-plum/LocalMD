@@ -23,6 +23,7 @@ export interface EditorProps extends EditorAppearance {
   value: string
   mode: Mode
   readOnly: boolean
+  allowMarkdownConversion: boolean
   onChange: (value: string) => void
   onSave: () => void
   onUpload: (file: File) => Promise<string>
@@ -70,8 +71,8 @@ function IsolatedEditor(props: EditorProps) {
   useEffect(() => {
     const value = props.value === last.current ? undefined : props.value
     last.current = props.value
-    port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, value })
-  }, [props.mode, props.readOnly, props.value])
+    port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, allowMarkdownConversion: props.allowMarkdownConversion, value })
+  }, [props.mode, props.readOnly, props.allowMarkdownConversion, props.value])
 
   const sentJump=useRef<number>(0)
   useEffect(()=>{
@@ -146,7 +147,7 @@ function IsolatedEditor(props: EditorProps) {
         writingOptions()
         client.postMessage(appearance(current))
         last.current = current.value
-        client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly})
+        client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly, allowMarkdownConversion: current.allowMarkdownConversion})
         if(contextWatch.current)client.postMessage({type:'contextWatch',id:contextWatch.current})
         return
       }

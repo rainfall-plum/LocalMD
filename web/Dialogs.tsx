@@ -305,7 +305,7 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
     if (origin) (origin.from === 'proposal' ? proposalButtons : thumbs).current.get(origin.path)?.focus()
   }, [preview, proposal])
   const staleProposal = !!proposal && proposal.base !== doc.text
-  return <Panel wide={!!preview || !!proposal || paths.length > 2} lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : onDismiss}
+  return <Panel motionKey={preview ? 'preview' : proposal ? 'proposal' : 'gallery'} wide={!!preview || !!proposal || paths.length > 2} lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : onDismiss}
     title={<><Images size={19} /> {preview ? '图片预览' : proposal ? '确认图片引用' : '文档图片'}</>}
     subtitle={preview?.path ?? proposal?.path ?? doc.label}
     copySubtitle={preview?.path ?? proposal?.path ?? nativePath(doc.file.rootId, doc.file.path)}

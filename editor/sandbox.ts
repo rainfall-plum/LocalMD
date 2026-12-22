@@ -13,7 +13,7 @@ import { createPresentation } from './presentation'
 import {hasPossibleHeadingId,previewHeadingIds} from './document-anchors'
 import type { Mode } from './Editor'
 
-type State = { mode: Mode; readOnly: boolean; value?: string }
+type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string }
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string> & {SetHeadingID(enabled:boolean):void}
 const bridge = window as Window & typeof globalThis & {
@@ -74,6 +74,7 @@ let mode: Mode = 'wysiwyg'
 const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data))
 const folds=installFolds(root,()=>mode)
 let blocked = false
+let openingConversion: { original: string; normalized: string } | undefined
 let readOnly = true
 let composing = false
 let compositionEpoch = 0
@@ -369,7 +370,10 @@ function text(serialized?: string){
 }
 function flush(serialized?: string) {
   if (loading || readOnly || blocked || composing || !editor) return
-  const value = text(serialized)
+  const serializedValue = text(serialized)
+  // Merely opening, leaving or saving a normalized preview is not an edit.
+  // Undo back to that preview returns the exact original source too.
+  const value = openingConversion?.normalized === serializedValue ? openingConversion.original : serializedValue
   if (mode!=='sv' && ambiguousTableEdit && value!==source) { compareConversion(source,value);permissions();return }
   if (value !== source) {
     source = value
@@ -449,6 +453,7 @@ function mount(state: State) {
   const localEpoch = ++epoch
   if(state.value!==undefined && state.value!==source)folds.reset()
   source = state.value ?? source
+  openingConversion = undefined
   mode = state.mode
   document.documentElement.dataset.mode=mode
   readOnly = state.readOnly
@@ -495,7 +500,12 @@ function mount(state: State) {
         tableLayout=mode==='sv'?undefined:rememberTables(source,initial,tableNodes(),mode==='ir')
         const serialized=mode==='sv'?source:restoreFormatting(initial)
         foldLayout=foldSpacing(source,serialized)
-        compareConversion(source,mode==='sv'?source:preserveFold(initial))
+        const normalized=mode==='sv'?source:preserveFold(initial)
+        if(state.allowMarkdownConversion===true && !ambiguousTableEdit && normalized!==source){
+          openingConversion={original:source,normalized}
+          blocked=false
+          guard.replaceChildren()
+        }else compareConversion(source,normalized)
         permissions()
         const current = editor.vditor[mode]!.element
         current.scrollTop = ratio * Math.max(0, current.scrollHeight - current.clientHeight)

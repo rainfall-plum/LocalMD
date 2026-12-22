@@ -5,7 +5,7 @@ const preferenceIds=preferenceGroups.flatMap(group=>group.items.map(item=>item.i
 const policyIds=policyGroups.flatMap(group=>group.items.map(item=>item.id))
 
 it('lists every editable browser preference exactly once', () => {
-  expect(preferenceIds).toEqual(['theme','width','documentLinks','toolbar'])
+  expect(preferenceIds).toEqual(['theme','width','documentLinks','toolbar','markdownConversion'])
   expect(new Set(preferenceIds).size).toBe(preferenceIds.length)
   expect(preferenceGroups.map(group=>group.label)).toEqual(['外观','编辑器'])
   expect(preferenceGroups.every(group=>group.items.every(item=>item.label.length>0))).toBe(true)

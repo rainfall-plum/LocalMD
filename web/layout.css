@@ -222,6 +222,8 @@
 .workspace-shell .tab-overflow .icon {width:27px;height:27px}
 .workspace-shell .tab-menu-trigger{align-self:center;flex:none;width:29px;height:29px;margin-inline-start:2px}
 .workspace-context button{text-align:start}
+.workspace-context button[data-favorite=true], .workspace-context button[data-favorite=true] svg { color:var(--accent); }
+.workspace-context button[data-favorite=true] svg { fill:currentColor; }
 .workspace-context .menu-caption{overflow-wrap:anywhere}
 .owner-access-bar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:3px 14px;min-height:32px;color:var(--text-secondary);font-size:13px;border-bottom:1px solid var(--border-subtle)}
 .owner-access-bar .text-button{min-height:28px}

@@ -15,6 +15,7 @@ export const preferenceGroups = [
     label: '编辑器',
     items: [
       { id: 'toolbar', label: '编辑工具栏' },
+      { id: 'markdownConversion', label: '默认允许 Markdown 格式转换' },
     ],
   },
 ] as const

@@ -5,6 +5,7 @@ import { incomingDocument, showDocumentInAddress } from './document-links'
 import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
 import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Session } from './api'
 import { BufferDoc } from './BufferDoc'
+import { asBool, readPref, tryWritePref } from './navPrefs'
 export { BufferDoc } from './BufferDoc'
 
 type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number }
@@ -40,6 +41,13 @@ class Workspace {
     this.linkPreference = value === configDefault ? null : value
     const persisted = setDocumentLinksPreference(this.linkPreference)
     this.syncDocumentAddress()
+    this.update()
+    return persisted
+  }
+  allowMarkdownConversion = readPref('allowMarkdownConversion',false,asBool)
+  setAllowMarkdownConversion(value: boolean) {
+    this.allowMarkdownConversion = value
+    const persisted = tryWritePref('allowMarkdownConversion',value)
     this.update()
     return persisted
   }
@@ -143,9 +151,12 @@ class Workspace {
       })
       await this.refresh()
       window.addEventListener('storage', event => {
-        if (event.key !== DOCUMENT_LINK_PREFERENCE_KEY && event.key !== null) return
-        this.linkPreference = documentLinkOverride()
-        this.syncDocumentAddress()
+        if (event.key === DOCUMENT_LINK_PREFERENCE_KEY || event.key === null) {
+          this.linkPreference = documentLinkOverride()
+          this.syncDocumentAddress()
+        } else if (event.key !== 'localmd.ui.allowMarkdownConversion') return
+        if (event.key === 'localmd.ui.allowMarkdownConversion' || event.key === null)
+          this.allowMarkdownConversion = readPref('allowMarkdownConversion',false,asBool)
         this.update()
       })
       window.setInterval(() => {
@@ -380,7 +391,7 @@ class Workspace {
     try {
       const disk = await readSnapshot(docPath(file.docId))
       if (serial !== this.openingSeq || !this.canOpen(file)) return false
-      const doc = new BufferDoc(file, disk)
+      const doc = new BufferDoc(file, disk, this.allowMarkdownConversion)
       if(existing) {
         const i=this.tabs.indexOf(existing)
         if(i<0)return false

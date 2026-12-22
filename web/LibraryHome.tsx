@@ -102,7 +102,13 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
       reloadButton.current?.focus({preventScroll:true})
   },[place,usage,recycle,loadError])
 
+  function rememberLoadingHeight() {
+    // Avoid a jump to a one-line loading shell while reading the replacement.
+    const panel = body.current?.closest('dialog')
+    if (panel) panel.style.setProperty('--library-loading-height', panel.getBoundingClientRect().height + 'px')
+  }
   function refreshView(from:HTMLButtonElement) {
+    rememberLoadingHeight()
     if(document.activeElement===from && backButton.current){
       backButton.current.focus({preventScroll:true})
       resumeReloadFocus.current=document.activeElement===backButton.current
@@ -112,6 +118,7 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   }
 
   function go(next:Place) {
+    if (next !== 'home') rememberLoadingHeight()
     resumeReloadFocus.current=false
     auditRequest.current?.abort();setChecking(false)
     setActionError('');setRestoreError(undefined);setNotice('');setUsage(undefined);setRecycle(undefined);setLoadError('')
@@ -173,7 +180,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   return <Panel title={titles[place]} focusKey={place} lightDismiss onDismiss={()=>{if(!restoring)done()}}
     leading={place==='home'?undefined:<button ref={backButton} className="icon" type="button" title="返回文库与工作区" aria-label="返回文库与工作区" disabled={!!restoring}
       onBlur={()=>{resumeReloadFocus.current=false}} onClick={()=>go('home')}><ArrowLeft size={17}/></button>}>
-    <div ref={body} className="dialog-content library-home" data-view={place}>
+    <div ref={body} className="dialog-content library-home" data-view={place}
+      data-loading={(place !== 'home' && !loadError && !(place === 'trash' ? recycle : usage)) || undefined}>
       {place==='home'?<>
         <Group label="常用操作"><div className="lh-actions">
           <button disabled={!pathsWritable} onClick={()=>openTools('create')}><FilePlus2/>新建文档</button>

@@ -49,7 +49,7 @@ const browserOpts = { headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE
   ? { executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE } : { channel:process.env.BROWSER_CHANNEL || 'chrome' }) }
 let browser, service, profile
 const fields = {
-  main:['theme','width','documentLinks','toolbar','lanAccess'],
+  main:['theme','width','documentLinks','toolbar','markdownConversion','lanAccess'],
   local:['roots','scan','excludes','size','mode','original','draft','history','access','config'],
 }
 
@@ -208,10 +208,11 @@ try {
           const alternative=gap()
           modal.style.removeProperty('height')
           const footerVisible=footer.getBoundingClientRect().bottom<=modal.getBoundingClientRect().bottom
-          const lanVisible=content.querySelector('[data-setting=lanAccess] button').getBoundingClientRect().bottom<=content.getBoundingClientRect().bottom
-          return {chosen,alternative,footerVisible,lanVisible}
+          const clearance=field=>content.getBoundingClientRect().bottom-content.querySelector('[data-setting='+field+'] button').getBoundingClientRect().bottom
+          const lanClearance=clearance('lanAccess'),conversionClearance=clearance('markdownConversion')
+          return {chosen,alternative,footerVisible,lanVisible:lanClearance>=0,conversionVisible:conversionClearance>=0,lanClearance,conversionClearance}
         })
-        assert.ok(density.footerVisible && density.lanVisible,JSON.stringify(density))
+        assert.ok(density.footerVisible && density.lanVisible && density.conversionVisible,JSON.stringify(density))
         assert.ok(density.alternative>density.chosen,JSON.stringify(density))
         console.log('Settings 680px: 11.5:16 vs 10:16 content scroll '+JSON.stringify(density))
       }

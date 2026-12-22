@@ -3,6 +3,9 @@
 dialog.md-panel:has(> .library-home) {
   width: min(608px, calc(100vw - 32px));
 }
+/* Only the transient loading view inherits the previous shell size. The
+   shared max-height still clamps it if the user resizes while waiting. */
+dialog.md-panel:has(> .library-home[data-loading]) { height:var(--library-loading-height, auto); }
 .md-panel .library-home {
   --lh-row: 38px;
   padding-block: 14px 16px;

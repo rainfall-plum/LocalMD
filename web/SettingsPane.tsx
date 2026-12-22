@@ -83,6 +83,19 @@ export default function SettingsPane({preferences:p, view, onViewChange}: {
         <span className="settings-switch-track" aria-hidden="true"/>
       </button>
     </div>
+    if(item.id==='markdownConversion') {
+      const helpId=id+'-help'
+      return <div className="settings-row" key={item.id} data-setting={item.id}>
+        <div className="settings-conversion-label">
+          <label className="settings-row-label" htmlFor={id}>{item.label}</label>
+          <span className="settings-conversion-help" id={helpId}>只影响新打开的文档，已打开的文档需重新打开。</span>
+        </div>
+        <button type="button" id={id} className="settings-switch" role="switch" aria-checked={ws.allowMarkdownConversion}
+          aria-describedby={helpId} onClick={()=>change(ws.setAllowMarkdownConversion(!ws.allowMarkdownConversion),'Markdown 格式转换设置')}>
+          <span className="settings-switch-track" aria-hidden="true"/>
+        </button>
+      </div>
+    }
     const helpId=uid+'-links-help'
     const choice=item.id==='documentLinks'
       ? <Choice id={id} value={ws.documentLinks?'document':'workspace'} options={addressModes} describedBy={helpId} groupRef={linksRef}
@@ -114,10 +127,12 @@ export default function SettingsPane({preferences:p, view, onViewChange}: {
           {group.items.map(preferenceRow)}
         </section>
       })}
-      <p className="settings-footnote" role="status" data-error={storageError?'':undefined}>
-        {storageError||<>界面偏好只保存在此浏览器，不会写入 <code translate="no">localmd.yaml</code>。</>}
-      </p>
-      <LanSettings state={lan}/>
+      <div className="settings-status-block">
+        <LanSettings state={lan}/>
+        <p className="settings-footnote" role="status" data-error={storageError?'':undefined}>
+          {storageError||<>界面偏好只保存在此浏览器，不会写入 <code translate="no">localmd.yaml</code>。</>}
+        </p>
+      </div>
     </div>
     <div className="settings-footer" inert={view==='local'}>
       <button type="button" className="settings-navigation" onClick={()=>onViewChange('local')}>

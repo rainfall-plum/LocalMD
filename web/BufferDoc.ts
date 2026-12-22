@@ -70,7 +70,7 @@ export class BufferDoc {
   private draftQueue = Promise.resolve(true)
   private draftNeedsRetry = false
 
-  constructor(file: Entry, disk: Snapshot) {
+  constructor(file: Entry, disk: Snapshot, readonly allowMarkdownConversion = false) {
     this.file = file
     this.id = file.docId
     this.disk = disk

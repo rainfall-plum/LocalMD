@@ -55,6 +55,8 @@ dialog.md-panel-settings {
   flex: none; color: var(--text-primary); font-size: 13px; font-weight: 500;
 }
 .md-panel-settings label.settings-row-label { cursor: pointer; }
+.md-panel-settings .settings-conversion-label { display: flex; flex-direction: column; min-width: 0; }
+.md-panel-settings .settings-conversion-help { color: var(--text-muted); font-size: 12px; line-height: 1.55; }
 .md-panel-settings .settings-support {
   display: flex; align-items: center; flex-wrap: wrap; gap: 3px 14px;
   min-height: 32px;
@@ -69,11 +71,12 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-reset-link:hover { color: var(--text-primary); }
 /* Reserved layout: the reset action rows out the same space while hidden. */
 .md-panel-settings .settings-reset-link.is-hidden { visibility: hidden; pointer-events: none; }
+.md-panel-settings .settings-status-block { display: flex; flex-direction: column; }
 .md-panel-settings .settings-footnote {
   margin: 14px 0 0;
   color: var(--text-muted); font-size: 12px; line-height: 1.6;
 }
-.md-panel-settings .settings-footnote[data-error] { color: var(--danger); }
+.md-panel-settings .settings-footnote[data-error] { order: -1; color: var(--danger); }
 
 .md-panel-settings .settings-lan { margin-top: 16px; }
 .md-panel-settings .settings-lan-action { display: inline-flex; align-items: center; gap: 8px; }
@@ -161,7 +164,9 @@ dialog.md-panel-settings {
   .md-panel-settings .settings-row { min-height: 43px; padding-block: 1px; }
   .md-panel-settings .settings-section-label { margin-top: 8px; }
   .md-panel-settings .settings-support { margin-block: -1px 1px; }
-  .md-panel-settings .settings-footnote, .md-panel-settings .settings-lan { margin-top: 8px; }
+  .md-panel-settings .settings-footnote { margin-top: 8px; }
+  /* The LAN heading already provides the desktop group gap. */
+  .md-panel-settings .settings-lan { margin-top: 0; }
 }
 .md-panel-settings .settings-navigation > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .md-panel-settings .settings-navigation:hover { background: var(--bg-hover); }

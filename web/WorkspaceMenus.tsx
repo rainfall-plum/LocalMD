@@ -206,6 +206,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
   const run=(action:()=>void)=>{close();action()}
   const file=target&&target.type!=='folder'?target.file:undefined
   const doc=file&&ws.tabs.find(d=>d.id===file.docId)
+  const favorite=!!file && ws.library.value.favorites.includes(file.docId)
   const folderKey=target?.type==='folder'?target.key:undefined
   const folder=useMemo(()=>folderKey?getFolder(folderKey):undefined,[folderKey,ws.catalog])
   return <>
@@ -220,7 +221,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
       }}>
       {target.type==='file'&&file&&<>
         {!doc&&<button role="menuitem" onClick={()=>run(()=>void ws.open(file))}><FolderOpen/>打开文档</button>}
-        <button role="menuitem" onClick={()=>run(()=>void ws.library.toggle(file.docId,'favorites'))}><Star/>{ws.library.value.favorites.includes(file.docId)?'取消收藏':'添加收藏'}</button>
+        <button role="menuitem" data-favorite={favorite} onClick={()=>run(()=>void ws.library.toggle(file.docId,'favorites'))}><Star aria-hidden="true"/>{favorite?'取消收藏':'添加收藏'}</button>
         <DocumentActions file={file} currentLabel={false} run={run} onPanel={((stamp)=> (type,d)=>{if(version.current===stamp)setPanel({type,doc:d})})(version.current)}/>
         <button role="menuitem" onClick={()=>run(()=>locate(file))}><LocateFixed/>在目录中定位</button>
       </>}

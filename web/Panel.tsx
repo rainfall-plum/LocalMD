@@ -8,9 +8,9 @@ const dismiss = () => ws.dialog()
 
 type PanelProps = {
   title: ReactNode; children: ReactNode; subtitle?: string; copySubtitle?: string; subtitleAction?: string; context?: string; wide?: boolean; variant?: 'settings' | 'confirm' | 'form' | 'search'
-  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string; initialFocus?: RefObject<HTMLElement | null>
+  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string; motionKey?: string; initialFocus?: RefObject<HTMLElement | null>
 }
-export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey, initialFocus }: PanelProps) {
+export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey, motionKey = focusKey, initialFocus }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const pointerOutside = useRef(false)
@@ -32,6 +32,15 @@ export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, 
     if (focusKey === undefined) return
     heading.current?.focus({ preventScroll: true })
   }, [focusKey])
+  // Animate only the newly presented view. The native modal and its focus, hit
+  // testing, scroll surfaces and editor lifetime do not depend on animation.
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const effects = Array.from(el.children, part =>
+      part.animate([{ opacity: .84 }, { opacity: 1 }], { duration: 110, easing: 'ease-out' }))
+    return () => { for (const effect of effects) effect.cancel() }
+  }, [motionKey])
   function outside(el: HTMLElement, x: number, y: number) {
     const b = el.getBoundingClientRect()
     return x < b.left || x > b.right || y < b.top || y > b.bottom
