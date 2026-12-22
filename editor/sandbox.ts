@@ -1,3 +1,4 @@
+import {standaloneImageAttr} from './standalone-images'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import {serializeIrTasks} from './ir-task-spacing'
@@ -143,9 +144,10 @@ function resource(kind: 'image' | 'diagram', input: string) {
 // Keep original image references in an inert attribute while the sandbox displays blob URLs.
 function restore(markup: string) {
   if (!markup.includes('data-lmd-src') && !markup.includes('data-localmd-code-view') && !markup.includes('data-localmd-language') &&
-      !markup.includes('data-localmd-math-source') && !markup.includes('data-lmd-fold')) return markup
+      !markup.includes('data-localmd-math-source') && !markup.includes('data-lmd-fold') && !markup.includes(standaloneImageAttr)) return markup
   const t = document.createElement('template')
   t.innerHTML = markup
+  for(const el of t.content.querySelectorAll('['+standaloneImageAttr+']'))el.removeAttribute(standaloneImageAttr)
   for(const el of t.content.querySelectorAll('[data-lmd-fold],[data-lmd-fold-token],[data-lmd-fold-body]')){
     if(el.hasAttribute('data-lmd-fold-body') && el.id.startsWith('lmd-disclosure-'))el.removeAttribute('id')
     for(const a of ['data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body'])el.removeAttribute(a)
@@ -186,7 +188,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: ['style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id'],
+    FORBID_ATTR: [standaloneImageAttr,'style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')

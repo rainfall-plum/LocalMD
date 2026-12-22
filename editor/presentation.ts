@@ -1,3 +1,4 @@
+import {updateStandaloneImages} from './standalone-images'
 import {documentHeadings,headingTitle,installDocumentAnchors,revealHeading} from './document-anchors'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
@@ -164,7 +165,8 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     mark()
   }
   function schedule(){if(!timer) timer=window.setTimeout(rebuild,140)}
-  const observer=new MutationObserver(schedule);observer.observe(root,{childList:true,subtree:true,characterData:true})
+  updateStandaloneImages(root)
+  const observer=new MutationObserver(records=>{updateStandaloneImages(root,records);schedule()});observer.observe(root,{childList:true,subtree:true,characterData:true})
   const foldObserver=new MutationObserver(()=>{visibleIndexes=undefined;mark()})
   foldObserver.observe(root,{subtree:true,attributes:true,attributeFilter:['data-lmd-fold']})
   window.addEventListener('scroll',()=>{if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark();hideCode()})},true)

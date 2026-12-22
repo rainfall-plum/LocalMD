@@ -369,8 +369,8 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 .lmd-slash-hint{padding:4px 13px 5px;border-top:1px solid var(--border-subtle);color:var(--text-muted);font-size:11px}
 @media(forced-colors:active){.lmd-slash-search:focus-within,.lmd-slash [aria-selected=true]{outline:1px solid Highlight;outline-offset:-1px}}
 
-#editor .vditor-reset p:has(>img:only-child){text-align:inherit}
-#editor[data-image-align=center] .vditor-reset p:has(>img:only-child){text-align:center}
-#editor[data-image-align=right] .vditor-reset p:has(>img:only-child){text-align:right}
+#editor .vditor-reset p[data-lmd-standalone-image]{text-align:inherit}
+#editor[data-image-align=center] .vditor-reset p[data-lmd-standalone-image]{text-align:center}
+#editor[data-image-align=right] .vditor-reset p[data-lmd-standalone-image]{text-align:right}
 #editor.highlight-line .vditor-reset :is(p,li,h1,h2,h3,h4,h5,h6):has(> .lmd-current){background:var(--bg-hover)}
 #lmd-line-tint{pointer-events:none;position:fixed;border-radius:4px;background:color-mix(in srgb,var(--accent) 8%,transparent);z-index:1}
