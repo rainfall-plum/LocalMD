@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import net from 'node:net'
 import { chromium } from 'playwright'
+import { verifyHistoryReadRetry } from './history-read-retry.mjs'
 import { loadConfig } from '../dist/server/config.js'
 import { createServer } from '../dist/server/server.js'
 
@@ -54,7 +55,7 @@ try {
   const jump = button('跳到首处变更', dialog)
   const esc = () => page.keyboard.press('Escape')
   const active = locator => locator.evaluate(node => node === document.activeElement)
-  const snap = async name => { if (evidence) await page.screenshot({ path: path.join(evidence, name + '.png') }) }
+  const snap = async name => { if (evidence) await page.screenshot({ path: path.join(evidence, name + '.png'), animations: 'disabled' }) }
 
   await history.click()
   await dialog.getByText(/暂无历史版本/).waitFor()
@@ -136,6 +137,10 @@ try {
   assert.equal(await restore.isEnabled(), true, 'preserve the existing history restore semantics')
   await snap('history-same-desktop')
   await esc()
+  await page.setViewportSize({ width:1280, height:800 })
+  await zoom.selectOption({ label:'150%' })
+  await page.waitForFunction(() => Math.abs(devicePixelRatio - 1.5) < .015 && Math.abs(visualViewport.scale - 1) < .01)
+  await verifyHistoryReadRetry({ page, file, history, dialog, snap })
 
   await area.fill(original.replace('第 78 项：核对到货记录。', '第 78 项：编辑区版改到北门。'))
   await page.getByText(/草稿已保存/).first().waitFor({ state: 'attached' })

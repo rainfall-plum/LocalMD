@@ -126,11 +126,28 @@ function Conflict({ doc }: { doc: BufferDoc }) {
   </Panel>
 }
 
+// A read belongs to one URL and one attempt. Switching away and back must not
+// expose an old comparison, even for one render, or enable Restore before success.
+function useHistoryRead<T>(url?: string) {
+  const [attempt, setAttempt] = useState(0)
+  const request = useMemo(() => ({ url, attempt }), [url, attempt])
+  const [settled, setSettled] = useState<{ request: typeof request; data?: T; error?: string }>()
+  useEffect(() => {
+    if (!request.url) return
+    let live = true
+    api<T>(request.url).then(data => { if (live) setSettled({ request, data }) })
+      .catch(e => { if (live) setSettled({ request, error: message(e) }) })
+    return () => { live = false }
+  }, [request])
+  const result = settled?.request === request ? settled : undefined
+  return { result, retry: () => { if (result?.error) setAttempt(n => n + 1) } }
+}
+
 function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
-  const [versions, setVersions] = useState<Version[]>()
   const [selection, setSelection] = useState<string>()
-  const [error, setError] = useState('')
-  const [loaded, setLoaded] = useState<{ version: string; text: string }>()
+  const [error, setError] = useState('') // Write errors must never offer a read retry.
+  const listRead = useHistoryRead<Version[]>(drafts ? undefined : doc.url + '/history')
+  const versions = listRead.result?.data
   const [confirm, setConfirm] = useState<{ action: 'delete' | 'restore'; signature: string }>()
   const [busy, setBusy] = useState(false)
   const cancelConfirm = useRef<HTMLButtonElement>(null)
@@ -141,27 +158,42 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
   const selected = entries?.find(entry => entry.version === selection) ?? entries?.[0]
   const draft = drafts ? doc.drafts.find(d => d.branch === selected?.version) : undefined
   const version = drafts ? undefined : selected?.version
-  const text = drafts ? draft?.text : loaded?.version === version ? loaded?.text : undefined
+  const detailRead = useHistoryRead<{ text: string }>(version ? doc.url + '/history/' + encodeURIComponent(version) : undefined)
+  const text = drafts ? draft?.text : detailRead.result?.data?.text
+  const readError = listRead.result?.error || detailRead.result?.error
+  const selectedRow = useRef<HTMLButtonElement>(null)
+  const retryButton = useRef<HTMLButtonElement>(null)
+  const parked = useRef<{ version?: string; element: HTMLElement } | undefined>(undefined)
+  function retryRead() {
+    if (!readError) return
+    const isList = !!listRead.result?.error
+    if (document.activeElement === retryButton.current) {
+      // Keep repeated Enter away from Cancel/Restore while the retry button is absent.
+      const heading = retryButton.current?.closest('dialog')?.getAttribute('aria-labelledby')
+      const anchor = isList ? (heading ? document.getElementById(heading) : null) : selectedRow.current
+      if (anchor) {
+        anchor.focus({ preventScroll: true })
+        parked.current = { version: isList ? undefined : version, element: anchor }
+      }
+    }
+    if (isList) listRead.retry()
+    else detailRead.retry()
+  }
+  useLayoutEffect(() => {
+    const prior = parked.current
+    if (!prior) return
+    const isList = prior.version === undefined
+    if (!isList && prior.version !== version) { parked.current = undefined; return }
+    const result = isList ? listRead.result : detailRead.result
+    if (!result) return
+    parked.current = undefined
+    if (result.error && document.activeElement === prior.element) retryButton.current?.focus({ preventScroll: true })
+  }, [version, listRead.result, detailRead.result])
   // Bind any irreversible confirmation to its actual target, including a
   // draft's revision, rather than to a row that may move or be replaced.
   const signature = draft ? JSON.stringify([draft.branch, draft.updatedAt, draft.editSeq]) : version
   const pending = confirm?.signature === signature ? confirm?.action : undefined
-  useEffect(() => {
-    if (drafts) return
-    let live = true
-    api<Version[]>(doc.url + '/history').then(items => { if (live) setVersions(items) })
-      .catch(e => { if (live) setError(message(e)) })
-    return () => { live = false }
-  }, [doc, drafts])
-  useEffect(() => {
-    if (!version) return
-    let live = true
-    setError('')
-    api<{ text: string }>(doc.url + '/history/' + encodeURIComponent(version)).then(data => {
-      if (live) setLoaded({ version, text: data.text })
-    }).catch(e => { if (live) setError(message(e)) })
-    return () => { live = false }
-  }, [version, doc])
+
   useLayoutEffect(() => {
     if (pending) { cancelConfirm.current?.focus({ preventScroll: true }); return }
     const target = restoreFocus.current
@@ -193,17 +225,26 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
     context={drafts ? '草稿可恢复到编辑区，不会直接写入原文件。' : entries?.length ? '选择一个历史版本，先比对，再决定是否恢复。' : undefined}>
     <div className={'dialog-content history' + (emptyHistory ? ' empty-history' : '')}>
       {error && <p className="panel-callout panel-error" role="alert">{error}</p>}
-      {!entries && !error && <div className="panel-loading"><Busy>正在读取版本…</Busy></div>}
+      {readError && <div className="panel-callout panel-error">
+        <p role="alert">{readError}</p>
+        <button type="button" className="plain" ref={retryButton} onClick={retryRead}>重试</button>
+      </div>}
+      {!entries && !readError && <div className="panel-loading"><Busy>正在读取版本…</Busy></div>}
       {entries?.length === 0 && <div className="empty-panel" role="status"><ArchiveRestore aria-hidden="true" />{drafts ? '没有其他草稿' : '暂无历史版本。每次保存修改前会备份原文件。'}</div>}
       {!!entries?.length && <div className="history-grid">
         <section className="history-versions">
           <h3>{drafts ? '草稿' : '历史版本'} <span>{entries.length}</span></h3>
           <div className="version-list" role="group" aria-label={drafts ? '草稿列表' : '版本列表'}>{entries.map(entry =>
-            <button key={entry.version} disabled={busy} aria-pressed={entry.version === selected?.version} onClick={() => { setSelection(entry.version); setConfirm(undefined) }}>
+            <button key={entry.version} ref={entry.version === selected?.version ? selectedRow : undefined} disabled={busy}
+              aria-pressed={entry.version === selected?.version} onClick={() => {
+                if (entry.version === version && detailRead.result?.error) detailRead.retry()
+                else setSelection(entry.version)
+                setConfirm(undefined)
+              }}>
               <strong>{dateTime(entry.time)}</strong><span>{sizeOf(entry.size)}</span>
             </button>)}</div>
         </section>
-        {text !== undefined ? <Diff from={doc.text} to={text} before="当前内容" after={drafts ? '草稿' : '历史版本'} /> : !error && <div className="panel-loading"><Busy>正在读取差异…</Busy></div>}
+        {text !== undefined ? <Diff from={doc.text} to={text} before="当前内容" after={drafts ? '草稿' : '历史版本'} /> : !readError && <div className="panel-loading"><Busy>正在读取差异…</Busy></div>}
       </div>}
     </div>
     {pending ? <PanelActions detail={busy ? <Busy>正在丢弃草稿…</Busy> : <p className={pending === 'delete' ? 'panel-error-text' : ''} role="status">{pending === 'delete' ? '所选草稿将永久丢弃，原文件不会改变。' : '所选版本将写入原文件，当前版本会先备份。'}</p>}>
