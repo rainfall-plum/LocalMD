@@ -16,6 +16,17 @@ export interface Draft {
   updatedAt: number;
 }
 
+export interface RecycleEntry {
+  token: string;
+  root: string;
+  original: string;
+  doc: string;
+  time: number;
+  pathKey: string | null;
+  restoreKey: string | null;
+  trashPending: 0 | 1;
+}
+
 export interface Submission {
   requestId: string;
   baseRev: string;
@@ -54,6 +65,9 @@ export class Journal {
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS recycle(token TEXT PRIMARY KEY, root TEXT, original TEXT, doc TEXT, time INTEGER);
+      CREATE TABLE IF NOT EXISTS recycle_bindings(token TEXT PRIMARY KEY, pathKey TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS recycle_restore_attempts(token TEXT PRIMARY KEY, pathKey TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS recycle_trash_attempts(token TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS library_settings(id INTEGER PRIMARY KEY, revision INTEGER, value TEXT);
       CREATE TABLE IF NOT EXISTS drafts (
         doc TEXT, branch TEXT, text TEXT, baseText TEXT, baseRev TEXT,
@@ -87,10 +101,11 @@ export class Journal {
   aliases() {
     return new Map(this.db.prepare('SELECT * FROM document_aliases').all().map(r=>[String(r.pathKey),String(r.doc)]));
   }
-  moveIdentities(pairs: {from:string;to:string;doc:string}[], renamed?: RenamedTree) {
+  moveIdentities(pairs: {from:string;to:string;doc:string;legacyToken?:string}[], renamed?: RenamedTree) {
     return this.transaction(()=>{
       const assign=this.db.prepare('INSERT OR REPLACE INTO document_aliases VALUES(?,?)');
       for(const pair of pairs) {
+        if (pair.legacyToken) this.bindLegacyRecycle(pair.legacyToken, pair.from);
         assign.run(pair.to,pair.doc);
         assign.run(pair.from,randomUUID().replaceAll('-',''));
       }
@@ -106,11 +121,68 @@ export class Journal {
       return revision+1;
     });
   }
-  recycled() { return this.db.prepare('SELECT * FROM recycle ORDER BY time DESC').all(); }
-  recycle(token:string,root:string,original:string,doc:string) {
-    this.db.prepare('INSERT INTO recycle VALUES(?,?,?,?,?)').run(token,root,original,doc,Date.now());
+  recycled() {
+    return this.db.prepare(`SELECT r.*,b.pathKey,a.pathKey AS restoreKey,t.token IS NOT NULL AS trashPending
+      FROM recycle r LEFT JOIN recycle_bindings b USING(token) LEFT JOIN recycle_restore_attempts a USING(token)
+      LEFT JOIN recycle_trash_attempts t USING(token) ORDER BY r.time DESC`)
+      .all() as unknown as RecycleEntry[];
   }
-  forget(token:string) { this.db.prepare('DELETE FROM recycle WHERE token=?').run(token); }
+  private insertRecycleBinding(token: string, pathKey: string) {
+    this.db.prepare('INSERT INTO recycle_bindings VALUES(?,?)').run(token,pathKey);
+  }
+  private bindLegacyRecycle(token: string, pathKey: string) {
+    // Explicitly moving a legacy occupant may bind the proven original slot,
+    // never its history. The alias check retains the original root witness.
+    const row = this.db.prepare('SELECT doc FROM recycle WHERE token=?').get(token);
+    const alias = this.db.prepare('SELECT doc FROM document_aliases WHERE pathKey=?').get(pathKey);
+    if (!row || row.doc !== (alias?.doc ?? pathKey)) {
+      fail(409, 'IDENTITY', '原路径身份与回收记录不一致，请先核对。');
+    }
+    this.insertRecycleBinding(token,pathKey);
+  }
+  private assignAlias(pathKey: string, doc: string) {
+    this.db.prepare('INSERT OR REPLACE INTO document_aliases VALUES(?,?)').run(pathKey,doc);
+  }
+  beginRestore(token: string, pathKey: string) {
+    this.db.prepare('INSERT OR IGNORE INTO recycle_restore_attempts VALUES(?,?)').run(token,pathKey);
+  }
+  clearRestore(token: string) {
+    this.db.prepare('DELETE FROM recycle_restore_attempts WHERE token=?').run(token);
+  }
+  finishRecycle(token: string) {
+    this.db.prepare('DELETE FROM recycle_trash_attempts WHERE token=?').run(token);
+  }
+  private forgetRecycle(token: string) {
+    this.clearRestore(token);
+    this.finishRecycle(token);
+    this.db.prepare('DELETE FROM recycle_bindings WHERE token=?').run(token);
+    this.db.prepare('DELETE FROM recycle WHERE token=?').run(token);
+  }
+  recycle(token: string, root: string, original: string, doc: string, pathKey: string, legacyToken?: string) {
+    return this.transaction(()=>{
+      const previous = this.db.prepare('SELECT doc FROM document_aliases WHERE pathKey=?').get(pathKey)?.doc as string | undefined;
+      if (legacyToken) this.bindLegacyRecycle(legacyToken,pathKey);
+      this.db.prepare('INSERT INTO recycle VALUES(?,?,?,?,?)').run(token,root,original,doc,Date.now());
+      this.insertRecycleBinding(token,pathKey);
+      this.db.prepare('INSERT INTO recycle_trash_attempts VALUES(?)').run(token);
+      this.assignAlias(pathKey,randomUUID().replaceAll('-',''));
+      return previous;
+    });
+  }
+  cancelRecycle(token: string, pathKey: string, previous: string | undefined, legacyToken?: string) {
+    this.transaction(()=>{
+      if (previous === undefined) this.db.prepare('DELETE FROM document_aliases WHERE pathKey=?').run(pathKey);
+      else this.assignAlias(pathKey,previous);
+      if (legacyToken) this.db.prepare('DELETE FROM recycle_bindings WHERE token=?').run(legacyToken);
+      this.forgetRecycle(token);
+    });
+  }
+  restoreRecycle(entry: RecycleEntry, pathKey: string) {
+    this.transaction(()=>{
+      this.assignAlias(pathKey,entry.doc);
+      this.forgetRecycle(entry.token);
+    });
+  }
   preferences() {
     const row = this.db.prepare('SELECT revision,value FROM library_settings WHERE id=1').get();
     return row ? { ...JSON.parse(String(row.value)), revision: Number(row.revision) } : null;

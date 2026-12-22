@@ -67,7 +67,7 @@ export class Storage {
       this.journal = new Journal(this.config, false);
       this.storageWarning('storage.read-only', '状态库不可写，LocalMD 将以只读模式运行');
     }
-    this.index.aliases=this.journal.aliases();
+    this.index.syncIdentities(this.journal.aliases(),this.journal.recycled());
     await this.index.start();
     for (const p of this.journal.pending()) await this.recover(p);
     this.recoveryTimer = setInterval(() => {
@@ -129,7 +129,9 @@ export class Storage {
   }
 
   private async current(item: Item) {
-    return stableRead(item.root.path, item.filename, this.maxBytes, item.rootIdentity, this.index.checkResolvedDocument);
+    const disk=await stableRead(item.root.path, item.filename, this.maxBytes, item.rootIdentity, this.index.checkResolvedDocument);
+    this.index.requireIdentity(item);
+    return disk;
   }
 
   private isPending(id: string) {
@@ -186,6 +188,7 @@ export class Storage {
         if (!(s.mode & 0o222n)) fail(403, 'READ_ONLY', '文件只读');
         await access(item.filename, constants.W_OK);
       }
+      this.index.requireIdentity(item);
       return item.filename;
     } catch (error) { fileError(error); }
   }
@@ -212,6 +215,7 @@ export class Storage {
   private async livePublishedStamp(item: Item) {
     const live = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
     await access(item.filename, constants.R_OK);
+    this.index.requireIdentity(item);
     return this.publishedStamp(item, live);
   }
   private publishedStamp(item: Item, stat: BigIntStats) {
@@ -278,6 +282,7 @@ export class Storage {
       try {
         const s = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
         await access(item.filename, constants.R_OK);
+        this.index.requireIdentity(item);
         if (this.openDocs.get(id) === previous && previous.stamp === statStamp(s) &&
             validator === tag(previous, this.policy(id, item))) {
           previous.seen = Date.now();
@@ -327,6 +332,7 @@ export class Storage {
       const image = await stableRead(managed ? library : item.root.path, filename, max, managed ? undefined : item.rootIdentity);
       if (image.large) fail(413, 'IMAGE_SIZE', '图片超过大小限制');
       if (managed && hash(image.bytes) !== key) fail(422, 'IMAGE_HASH', '图片缓存校验失败');
+      this.index.requireIdentity(item);
       return image.bytes;
     } catch (error) { fileError(error); }
   }

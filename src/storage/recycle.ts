@@ -51,8 +51,8 @@ function stageMatches(a: BigIntStats, b: BigIntStats, links: bigint) {
 
 export { recyclePublicationUncertain } from './recycle-publish.js'
 
-/** Publish only a complete file. The source remains until publication is verified. */
-export async function transferRecycleFile(from:string,to:string,guardSource:GuardFile,guardTarget:()=>Promise<unknown>) {
+/** Publish only a complete file. A restore can retain its verified source until its identity is committed. */
+export async function transferRecycleFile(from:string,to:string,guardSource:GuardFile,guardTarget:()=>Promise<unknown>,retainSource=false) {
   const before = await guardSource()
   await guardTarget()
   const parent = path.dirname(to), initialParent = await lstat(parent,{bigint:true})
@@ -120,6 +120,14 @@ export async function transferRecycleFile(from:string,to:string,guardSource:Guar
     if(!stageMatches(await lstat(to,{bigint:true}),sealed,1n))
       fail(409,'CHANGED','目标文件已改变，原文件未移动。')
     if(!same(await guardSource(),before))fail(409,'CHANGED','原文件刚刚发生变化，未移动。')
+    if (retainSource) return async()=>{
+      // A failed cleanup must leave the backup, not remove a replacement or
+      // the last verified copy after an external write to the destination.
+      await checkParent()
+      if(!stageMatches(await lstat(to,{bigint:true}),sealed,1n) || !same(await guardSource(),before))
+        fail(409,'CHANGED','文件已经变化，已保留回收副本。')
+      await unlink(from)
+    }
     await unlink(from)
   }catch(e){
     await input.close().catch(()=>{})

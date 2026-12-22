@@ -3,6 +3,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { compileDocumentExclusions } from '../document-exclusions.js';
 import type { Config } from '../config.js';
+import type { RecycleEntry } from './journal.js';
 import { checkRoot, fail, hash, identity, inside, norm, validName } from './files.js';
 
 type Root = Config['roots'][number];
@@ -23,10 +24,15 @@ export interface Item {
   root: Root;
   rootIdentity: string;
   fileIdentity: string;
+  pathKey: string;
 }
 
 export class Catalog {
   aliases = new Map<string,string>();
+  private recycledIds = new Set<string>();
+  private legacySlots = new Map<string,RecycleEntry>();
+  private pausedPaths = new Set<string>();
+  private unresolvedRecyclePaths = new Set<string>();
   private entries = new Map<string, Item>();
   private publicGeneration = 0;
   get publishedGeneration() { return this.publicGeneration; }
@@ -73,24 +79,79 @@ export class Catalog {
       parts.every(part => validName(part) && !this.exclude.has(norm(part)));
   }
 
-  private docId(root: Root, key: string, filename: string) {
-    const pathKey=hash(JSON.stringify([root.id, key, norm(filename)])).slice(0, 32);
-    return this.aliases.get(pathKey) ?? pathKey;
+  private keyFor(root: Root, key: string, filename: string) {
+    return hash(JSON.stringify([root.id,key,norm(filename)])).slice(0,32);
+  }
+  private recycleSlot(rootId: string, relative: string) { return rootId+'\0'+norm(relative); }
+
+  syncIdentities(aliases: Map<string,string>, records: RecycleEntry[]) {
+    this.aliases = aliases;
+    this.recycledIds = new Set(records.map(r=>r.doc));
+    this.unresolvedRecyclePaths = new Set();
+    for (const row of records) {
+      if (row.restoreKey) this.unresolvedRecyclePaths.add(row.restoreKey);
+      if (row.trashPending && row.pathKey) this.unresolvedRecyclePaths.add(row.pathKey);
+    }
+    this.legacySlots.clear();
+    const counts = new Map<string,number>(), docs = new Map<string,number>();
+    for (const row of records) {
+      const slot=this.recycleSlot(row.root,row.original);
+      counts.set(slot,(counts.get(slot)??0)+1);
+      docs.set(row.doc,(docs.get(row.doc)??0)+1);
+    }
+    for (const row of records) {
+      const slot=this.recycleSlot(row.root,row.original);
+      if (!row.pathKey && counts.get(slot)===1 && docs.get(row.doc)===1) this.legacySlots.set(slot,row);
+    }
+    for (const [id,item] of this.entries) if (!this.identityMatches(item)) this.remove(id);
+  }
+
+  pauseIdentity(key: string) { this.pausedPaths.add(key); }
+  resumeIdentity(key: string, file: string) { this.pausedPaths.delete(key); this.queue(false,file); }
+  baseId(pathKey: string) { return this.aliases.get(pathKey) ?? pathKey; }
+  legacyOccupancy(rootId: string, relative: string, pathKey: string) {
+    const record=this.legacySlots.get(this.recycleSlot(rootId,relative));
+    return record?.doc===this.baseId(pathKey) ? record : undefined;
+  }
+  private mappedId(rootId: string, relative: string, pathKey: string) {
+    const ordinary=this.baseId(pathKey);
+    if (!this.recycledIds.has(ordinary)) return ordinary;
+    // Old releases left the recycled ID on its path. A unique, witnessed slot
+    // gets a stable live ID without reassigning any existing history or drafts.
+    const legacy=this.legacyOccupancy(rootId,relative,pathKey);
+    if (legacy) return hash(JSON.stringify(['recycle-occupant',legacy.token,pathKey])).slice(0,32);
+    // An old alias moved elsewhere or otherwise ambiguous must not resolve to
+    // a recycled document's history, content or shares.
+    return undefined;
+  }
+  private identityMatches(item: Item) {
+    return !this.pausedPaths.has(item.pathKey) && !this.unresolvedRecyclePaths.has(item.pathKey) &&
+      this.mappedId(item.root.id,item.meta.path,item.pathKey)===item.meta.docId;
+  }
+  requireIdentity(item: Item) {
+    if (this.online.get(item.root.id)!==item.rootIdentity || !this.identityMatches(item)) {
+      fail(404, 'NOT_FOUND', '文档不存在或目录离线');
+    }
   }
 
   private async inspect(root: Root, key: string, filename: string): Promise<Item | undefined> {
     const s = await lstat(filename, { bigint: true });
     if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1n) return;
     const access = (s.mode & 0o222n) ? root.access : 'read';
-    const docId = this.docId(root, key, filename);
+    const pathKey = this.keyFor(root,key,filename);
+    if (this.pausedPaths.has(pathKey) || this.unresolvedRecyclePaths.has(pathKey)) return;
+    const relative = path.relative(root.path,filename).split(path.sep).join('/');
+    const docId = this.mappedId(root.id,relative,pathKey);
+    if (!docId) return;
     return {
-      meta: { docId, rootId: root.id, path: path.relative(root.path, filename).split(path.sep).join('/'),
+      meta: { docId, rootId: root.id, path: relative,
         access, mtimeNs: String(s.mtimeNs), size: Number(s.size) },
-      filename, root, rootIdentity: key, fileIdentity: identity(s),
+      filename, root, rootIdentity: key, fileIdentity: identity(s), pathKey,
     };
   }
 
   private update(item: Item, force = false) {
+    if (!this.identityMatches(item)) return;
     const { docId } = item.meta;
     const previous = this.entries.get(docId);
     this.entries.set(docId, item);
@@ -157,7 +218,11 @@ export class Catalog {
                 this.update(item);
               }
             } catch (err) {
-              if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unseen.delete(this.docId(root, key, filename));
+              if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+                const relative=path.relative(root.path,filename).split(path.sep).join('/');
+                const id=this.mappedId(root.id,relative,this.keyFor(root,key,filename));
+                if (id) unseen.delete(id);
+              }
             }
           }));
         }
@@ -190,8 +255,9 @@ export class Catalog {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
     }
-    const id=this.docId(root,key,filename);
-    if(norm(this.entries.get(id)?.filename ?? '')===norm(filename)) this.remove(id);
+    const relative=path.relative(root.path,filename).split(path.sep).join('/');
+    const id=this.mappedId(root.id,relative,this.keyFor(root,key,filename));
+    if(id && norm(this.entries.get(id)?.filename ?? '')===norm(filename)) this.remove(id);
   }
 
   private async flush() {
@@ -288,14 +354,15 @@ export class Catalog {
 
   get(id: string) {
     const item = this.entries.get(id);
-    if (!item || this.online.get(item.root.id) !== item.rootIdentity) fail(404, 'NOT_FOUND', '文档不存在或目录离线');
+    if (!item) fail(404, 'NOT_FOUND', '文档不存在或目录离线');
+    this.requireIdentity(item);
     return item;
   }
 
   visibleEntries() {
     const docs: Entry[] = [];
     for (const item of this.entries.values()) {
-      if (this.online.get(item.root.id) === item.rootIdentity) docs.push({ ...item.meta });
+      if (this.online.get(item.root.id) === item.rootIdentity && this.identityMatches(item)) docs.push({ ...item.meta });
     }
     return docs;
   }
@@ -318,7 +385,7 @@ export class Catalog {
     const key=this.online.get(root.id);
     if(!key || !inside(root.path,filename) || !this.allowed(root,filename) || !this.markdown(path.basename(filename)))
       fail(403,'EXCLUDED','目标路径不在可编辑文库范围内');
-    return hash(JSON.stringify([root.id,key,norm(filename)])).slice(0,32);
+    return this.keyFor(root,key,filename);
   }
   async touched(item: Item) {
     try { await this.refresh(item.filename); } catch { this.queue(true); }

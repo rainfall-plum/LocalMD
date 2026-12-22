@@ -30,12 +30,12 @@ function relative(value:string) {
   if(!value || !value.split('/').every(validName))fail(400,'NAME','请输入有效的相对路径，使用 / 分隔目录。')
   return value
 }
-async function available(file:string) {
+async function available(file:string, message='目标已存在，请换一个名称。') {
   try { await lstat(file) } catch(e) {
     if((e as NodeJS.ErrnoException).code==='ENOENT')return
     throw e
   }
-  fail(409,'EXISTS','目标已存在，请换一个名称。')
+  fail(409,'EXISTS',message)
 }
 async function moveUnique(from:string,to:string) {
   // Exclusive creation on the same volume. Never overwrite a concurrently created file.
@@ -235,7 +235,11 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         })
         return {}
       }
-      const entry=action==='restore'?journal.recycled().find(r=>r.token===data.token && r.root===root.id):undefined
+      const recycled=journal.recycled()
+      const entry=action==='restore'?recycled.find(r=>r.token===data.token && r.root===root.id):undefined
+      const syncIdentities=()=>index.syncIdentities(journal.aliases(),journal.recycled())
+      const reserved=(relativePath:string,key:string)=>recycled.some(r=>r.root===root.id &&
+        (r.pathKey ? r.pathKey===key : norm(r.original)===norm(relativePath)&&r.doc===index.baseId(key)))
       if(action==='restore' && !entry)fail(404,'BIN','回收记录不存在')
       // Missing backup takes precedence over a same-name destination. Moving a
       // possibly already-restored original is not an appropriate recovery step.
@@ -252,7 +256,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         if(process.platform==='win32' && (action==='rename' || (action==='move' && doc)) &&
             source && from!==to && path.dirname(from)===path.dirname(to) && norm(from)===norm(to))
           casingEntry=await caseAlias(from,to)
-        if(!casingEntry)await available(to)
+        if(!casingEntry)await available(to,entry?.trashPending?
+          '移入回收站尚未确认，原位置还有文件。请先在资源管理器核对并保留原文件和回收副本，再尝试还原。':undefined)
         privatePath(target)
       }
       if(action==='folder'){
@@ -260,7 +265,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         await mkdir(to)
       } else if(action==='create'||action==='copy'){
         const key=index.pathId(root,to)
-        if(journal.recycled().some(r=>r.doc===(index.aliases.get(key)??key)))
+        if(reserved(target,key))
           fail(409,'RECYCLED','此路径仍有待还原的文档，请换一个名称。')
         let bytes=Buffer.from('')
         if(action==='copy'){
@@ -281,19 +286,53 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         await durableCreate(to,bytes)
       } else if(entry){
         const key=index.pathId(root,to)
-        if((index.aliases.get(key)??key)!==entry.doc)fail(409,'IDENTITY','原目录身份已改变，无法恢复到原路径。')
-        const token=data.token!
+        // Old entries retain their original alias check. For new entries the
+        // exact path key itself records the physical root that authorized trash.
+        const legacyVerified=()=>index.legacyOccupancy(root.id,target,key)?.token===entry.token
+        const oldIdElsewhere=[...index.aliases].some(([other,id])=>other!==key&&id===entry.doc)
+        if ((entry.pathKey ? entry.pathKey!==key : !legacyVerified()) || oldIdElsewhere ||
+            recycled.some(r=>r.token!==entry.token&&r.doc===entry.doc) || journal.blocked.has(entry.doc)) {
+          fail(409,'IDENTITY','原位置的文档身份与回收记录不一致。已保留回收副本，请先在资源管理器核对原目录及旧版改名位置，不要覆盖文件。')
+        }
+        const token=entry.token
+        if ((entry.restoreKey && entry.restoreKey!==key) || recycled.some(r=>r.token!==token&&
+             (r.restoreKey===key || (r.trashPending && r.pathKey===key))))
+          fail(409,'RECYCLE_REVIEW','此路径另有未确认的回收操作。请先在资源管理器核对原位置及回收记录。')
         transfers.add(token)
+        index.pauseIdentity(key)
+        let mappingReady=true
         try {
-          await transferRecycleFile(bin.filename(token),to,()=>bin.stat(token),async()=>{
-            await index.requireOnlineRoot(root.id)
-            await checkDir(path.dirname(to))
-          })
-          journal.forget(token)
-        } catch(e) {
-          if(recyclePublicationUncertain(e))fail(409,'RECYCLE_REVIEW','还原未能确认完成。请核对文档原位置和回收站；回收记录已保留。')
-          throw e
-        } finally {transfers.delete(token)}
+          journal.beginRestore(token,key)
+          let cleanBackup: (()=>Promise<void>)|undefined
+          try {
+            cleanBackup=await transferRecycleFile(bin.filename(token),to,()=>bin.stat(token),async()=>{
+              await index.requireOnlineRoot(root.id)
+              await checkDir(path.dirname(to))
+            },true)
+          } catch(e) {
+            if(recyclePublicationUncertain(e)){
+              mappingReady=false
+              fail(409,'RECYCLE_REVIEW','还原未能确认完成。请核对文档原位置和回收站；回收记录已保留。')
+            }
+            if(!entry.restoreKey){
+              mappingReady=false
+              journal.clearRestore(token)
+              mappingReady=true
+            }
+            throw e
+          }
+          mappingReady=false
+          try {
+            journal.restoreRecycle(entry,key)
+            syncIdentities()
+            mappingReady=true
+          } catch {
+            fail(409,'RECYCLE_REVIEW','还原未能确认完成。请核对文档原位置和回收站；回收记录已保留。')
+          }
+          // Only discard the verified private source after the identity
+          // transaction. Interruption or failed cleanup leaves both copies.
+          await cleanBackup?.().catch(()=>{})
+        } finally {if(mappingReady)index.resumeIdentity(key,to);transfers.delete(token)}
       } else {
         if(!source)fail(400,'SOURCE','缺少原路径')
         await checkDir(path.dirname(from))
@@ -326,27 +365,52 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               const dest=target+item.path.slice(source.length)
               privatePath(dest)
               const key=index.pathId(root,path.join(root.path,dest))
-              const destId=index.aliases.get(key)??key
-              if(destId!==item.docId && (journal.history(destId).length || journal.drafts(destId).length || journal.recycled().some(r=>r.doc===destId)))
-                fail(409,'HISTORY','目标存在历史记录，请换一个名称。')
+              const destId=index.baseId(key)
               const fromKey=index.pathId(root,path.join(root.path,item.path))
-              if(fromKey!==key)pairs.push({from:fromKey,to:key,doc:item.docId})
+              if(fromKey!==key){
+                if(reserved(dest,key))fail(409,'RECYCLED','此路径仍有待还原的文档，请换一个名称。')
+                if(destId!==item.docId && (journal.history(destId).length || journal.drafts(destId).length || recycled.some(r=>r.doc===destId)))
+                  fail(409,'HISTORY','目标存在历史记录，请换一个名称。')
+                pairs.push({from:fromKey,to:key,doc:item.docId,legacyToken:index.legacyOccupancy(root.id,item.path,fromKey)?.token})
+              }
             }
           }
           if(action==='trash' && doc){
             await bin.check(true)
             const token=randomUUID()
             const item=index.get(doc.docId)
-            journal.recycle(token,root.id,source,doc.docId)
+            const key=index.pathId(root,from)
+            const legacy=index.legacyOccupancy(root.id,source,key)?.token
+            index.pauseIdentity(key)
             transfers.add(token)
+            let mappingReady=true
             try {
-              await transferRecycleFile(from,bin.filename(token),()=>checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument),()=>bin.check())
-            }catch(e){
-              // An ambiguous publication must not orphan a possibly good backup.
-              if(recyclePublicationUncertain(e))fail(409,'RECYCLE_REVIEW','移入回收站未能确认完成。请核对文档原位置和回收站；回收记录已保留。')
-              journal.forget(token)
-              throw e
-            }finally{transfers.delete(token)}
+              const previous=journal.recycle(token,root.id,source,doc.docId,key,legacy)
+              mappingReady=false
+              syncIdentities()
+              try {
+                await transferRecycleFile(from,bin.filename(token),()=>checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument),()=>bin.check())
+              }catch(e){
+                // Keep the durable pause on uncertainty: the original still on disk
+                // must not be shown as a new document between this failure and a restart.
+                if(recyclePublicationUncertain(e))fail(409,'RECYCLE_REVIEW','移入回收站未能确认完成。请在资源管理器核对原位置和回收记录，保留文件，不要覆盖。')
+                try {
+                  journal.cancelRecycle(token,key,previous,legacy)
+                  syncIdentities()
+                  mappingReady=true
+                } catch {
+                  fail(409,'RECYCLE_REVIEW','移入回收站未能确认完成。请在资源管理器核对原位置和回收记录，保留文件，不要覆盖。')
+                }
+                throw e
+              }
+              try {
+                journal.finishRecycle(token)
+                syncIdentities()
+                mappingReady=true
+              } catch {
+                fail(409,'RECYCLE_REVIEW','移入回收站未能确认完成。请在资源管理器核对原位置和回收记录，保留文件，不要覆盖。')
+              }
+            }finally{if(mappingReady)index.resumeIdentity(key,from);transfers.delete(token)}
           }else{
             if(casingEntry){
               await index.requireOnlineRoot(root.id)
@@ -358,7 +422,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             if(pairs.length || renamed){
               let revision: number | undefined
               try {revision=journal.moveIdentities(pairs,renamed)}catch(e){await move(to,from);throw e}
-              if(pairs.length)index.aliases=journal.aliases()
+              if(pairs.length)syncIdentities()
               if(revision!==undefined)files.publishPreferences(revision)
             }
           }
