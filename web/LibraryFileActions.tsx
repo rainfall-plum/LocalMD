@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CopyPlus, FilePenLine, FilePlus2, FolderInput, FolderOpen, FolderPlus, Search, Trash2 } from 'lucide-react'
 import type { FileAction } from '../src/contracts'
 import { api, message, type Entry } from './api'
@@ -28,17 +28,39 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
   const [busy,setBusy] = useState(false)
   const lock = useRef(false)
   const input = useRef<HTMLInputElement>(null)
+  const templateTrigger = useRef<HTMLButtonElement>(null)
+  const templateRetry = useRef<HTMLButtonElement>(null)
+  const returnToRetry = useRef(false)
   const formId = useId()
   const hintId = useId()
   useEffect(()=>{
     if(action!=='create')return
     const controller = new AbortController()
-    setTemplateError('')
     api<string[]>('/library/templates','GET',undefined,false,controller.signal)
-      .then(values=>{if(!controller.signal.aborted)setTemplates(values)})
+      .then(values=>{
+        if(!controller.signal.aborted){returnToRetry.current=false;setTemplates(values)}
+      })
       .catch(e=>{if(!controller.signal.aborted)setTemplateError(message(e))})
     return ()=>controller.abort()
   },[action,templateAttempt])
+  useLayoutEffect(()=>{
+    if(!templateError || !returnToRetry.current)return
+    returnToRetry.current=false
+    if(document.activeElement===templateTrigger.current)
+      templateRetry.current?.focus({preventScroll:true})
+  },[templateError])
+
+  function retryTemplates(from:HTMLButtonElement){
+    // The error row disappears while loading. Keep its keyboard position on
+    // the stable picker and only restore Retry if the user has not moved away.
+    const picker=templateTrigger.current
+    if(document.activeElement===from && picker){
+      picker.focus({preventScroll:true})
+      returnToRetry.current=document.activeElement===picker
+    }
+    setTemplateError('')
+    setTemplateAttempt(n=>n+1)
+  }
   useEffect(()=>{
     const el = input.current
     if(!el)return
@@ -84,11 +106,11 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
           {creating && <div className="file-choice-row"><span>文档根目录</span>
             <ChoiceSelect label="文档根目录" options={writableRoots.map(r=>({value:r.id,label:r.id}))} value={root} disabled={busy||!writableRoots.length}
               onChange={v=>{setRoot(v);setError('')}}/></div>}
-          {action==='create' && <div className="file-choice-row"><span>文档模板</span>
-            <ChoiceSelect label="文档模板" options={[{value:'',label:'空白文档'},...templates.map(t=>({value:t,label:t.replace(/\.md$/i,'')}))]} value={template}
+          {action==='create' && <div className="file-choice-row" onBlur={()=>{returnToRetry.current=false}}><span>文档模板</span>
+            <ChoiceSelect label="文档模板" triggerRef={templateTrigger} options={[{value:'',label:'空白文档'},...templates.map(t=>({value:t,label:t.replace(/\.md$/i,'')}))]} value={template}
               disabled={busy} onChange={v=>{setTemplate(v);setError('')}}/></div>}
           {templateError && <div className="file-template-error" role="alert"><span>模板未能载入：{templateError}</span>
-            <button type="button" onClick={()=>setTemplateAttempt(n=>n+1)} disabled={busy}>重试</button></div>}
+            <button type="button" ref={templateRetry} onClick={e=>retryTemplates(e.currentTarget)} disabled={busy}>重试</button></div>}
         </form>}
       {error && <p role="alert" className="panel-error-text file-error">{error}</p>}
     </div>

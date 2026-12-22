@@ -1,11 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import './choiceSelect.css'
 
 type Choice = { value: string; label: string }
 type Props = {
   label: string; value: string; options: readonly Choice[]; onChange: (value: string) => void
-  disabled?: boolean; id?: string; className?: string; matchTriggerWidth?: boolean
+  disabled?: boolean; id?: string; className?: string; matchTriggerWidth?: boolean; triggerRef?: RefObject<HTMLButtonElement | null>
 }
 const rowHeight = 36
 const listHeight = 250
@@ -14,8 +14,9 @@ const gap = 8
 const listInset = 6
 
 /** Native top layer keeps the list in its modal's accessibility tree without clipping it to a scroller. */
-export function ChoiceSelect({label, value, options, onChange, disabled, id, className, matchTriggerWidth = false}: Props) {
-  const name = useId(), trigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
+export function ChoiceSelect({label, value, options, onChange, disabled, id, className, matchTriggerWidth = false, triggerRef}: Props) {
+  const name = useId(), localTrigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
+  const trigger = triggerRef ?? localTrigger
   const [open, setOpen] = useState(false), [active, setActive] = useState(0), [offset, setOffset] = useState(0)
   const selected = options.findIndex(o => o.value === value)
   const buffer = useRef({text: '', at: 0})
