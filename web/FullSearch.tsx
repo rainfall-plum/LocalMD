@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Search, X } from 'lucide-react'
 import type { Hit } from '../src/contracts'
 import { api, fullPath, message, nameOf } from './api'
@@ -29,6 +29,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
   const [choice,setChoice]=useState(0)
   const input=useRef<HTMLInputElement>(null), list=useRef<HTMLDivElement>(null), request=useRef<AbortController|null>(null)
   const queryKey=JSON.stringify([q,prefix,options])
+  const originId=useId()
   const dirs=useMemo(()=>[{value:'',label:'所有目录'}, ...ws.catalog.roots.map(r=>({value:r.id,label:r.id})),
     ...(ws.catalog.folders??[]).map(f=>({value:f.rootId+'/'+f.path,label:f.rootId+'/'+f.path}))],[ws.catalog.roots,ws.catalog.folders])
   const groups=useMemo(()=>{
@@ -79,9 +80,13 @@ export function FullSearch({view,done,onNavigate}:Props) {
     else return
     e.preventDefault();if(next<0)input.current?.focus();else focusHit(next)
   }
+  const changed=!!result && result.queryKey!==queryKey
+  const previous=result && lines>0 && (changed || phase==='busy' || phase==='error' || phase==='stopped') ? result : undefined
+  const resultSummary=result ? (lines?(result.limited?'显示前 ':'找到 ')+lines+' 行匹配 · '+groups.length+' 份文档':'没有找到匹配内容')+
+    (result.skipped?' · 跳过 '+result.skipped+' 份不可读或过大的文档':'') : ''
   const summary=phase==='busy'?'正在搜索…':phase==='error'?error:phase==='stopped'?'搜索已停止':
-    result?(result.queryKey!==queryKey?'上次搜索「'+result.term+'」：':'')+(lines?(result.limited?'显示前 ':'找到 ')+lines+' 行匹配 · '+groups.length+' 份文档':'没有找到匹配内容')+
-      (result.skipped?' · 跳过 '+result.skipped+' 份不可读或过大的文档':''):options.regex?'正则模式每行检索前 2,048 个字符。':'搜索已保存的正文、标题和代码。'
+    previous?'搜索条件已更改。':result?(changed?'上次搜索「'+result.term+'」：':'')+resultSummary:
+      options.regex?'正则模式每行检索前 2,048 个字符。':'搜索已保存的正文、标题和代码。'
   const showRecent=phase==='ready'&&recent.length>0
   return <Panel title="全文搜索" onDismiss={done} lightDismiss variant="search" initialFocus={input}>
     <div className="full-search">
@@ -102,10 +107,13 @@ export function FullSearch({view,done,onNavigate}:Props) {
             data-filter={key} onClick={()=>setOptions(s=>({...s,[key]:!s[key]}))}>{icon}</button>)}
         </div>
       </div>
-      <p className={'search-summary'+(phase==='error'?' panel-error-text':'')} role={phase==='error'?'alert':'status'}>{summary}</p>
+      <div className="search-summary">
+        <p className={phase==='error'?'panel-error-text':undefined} role={phase==='error'?'alert':'status'}>{summary}</p>
+        {previous && <p id={originId} className="search-result-origin">上次搜索「{previous.term}」：{resultSummary}</p>}
+      </div>
       {showRecent&&<div className="search-history"><div><span>最近搜索</span><button type="button" onClick={()=>{writePref('searches',[]);setRecent([])}}>清空记录</button></div>
         <ul>{recent.map(term=><li key={term}><button type="button" title={term} onClick={()=>{setQ(term);input.current?.focus()}}>{term}</button></li>)}</ul></div>}
-      {!!lines&&<div ref={list} className="full-search-results" aria-label="正文搜索结果" aria-busy={phase==='busy'}>
+      {!!lines&&<div ref={list} className="full-search-results" role="region" aria-label="正文搜索结果" aria-describedby={previous?originId:undefined} aria-busy={phase==='busy'}>
         {groups.map(({file,hits})=><section className="search-document" key={file.docId} aria-label={fullPath(file)}>
           <header><strong title={nameOf(file)}>{nameOf(file)}</strong><small title={fullPath(file)}>{fullPath(file).split('/').slice(0,-1).join(' / ')}</small></header>
           {hits.map(({hit,index})=><button type="button" key={hit.line} data-hit={index} tabIndex={index===choice?0:-1}
