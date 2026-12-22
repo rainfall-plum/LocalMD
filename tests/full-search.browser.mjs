@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import net from 'node:net'
 import {tmpdir} from 'node:os'
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,rm,unlink,writeFile} from 'node:fs/promises'
 import {chromium} from 'playwright'
 import {createServer} from '../dist/server/server.js'
 import {loadConfig} from '../dist/server/config.js'
@@ -16,6 +16,8 @@ try{
   await mkdir(path.join(notes,folder),{recursive:true})
   await writeFile(path.join(notes,folder,name),'# 收尾检查\n\n本周交接：按计划完成。\n交接前将原始记录归档。\n')
   await writeFile(path.join(notes,'项目进度.md'),'# 项目进度\n\n'+Array.from({length:45},(_,i)=>'交接记录 '+(i+1)+'：已核对编号和签名。').join('\n'))
+  await mkdir(path.join(notes,'cursor-fixture'))
+  for(const n of ['A','B','C','D'])await writeFile(path.join(notes,'cursor-fixture',n+'.md'),'LIVE-CURSOR-CHECK '+n)
   // Enough indexed folders to exercise the windowed selector, without reading production directories.
   await Promise.all(Array.from({length:84},async(_,i)=>{const d=path.join(notes,'分组'+String(i).padStart(2,'0'));await mkdir(d);await writeFile(path.join(d,'样本.md'),'无匹配')}))
   const cfg=loadConfig('localmd.example.yaml')
@@ -104,6 +106,30 @@ try{
       const source=page.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible')
       await source.waitFor();await page.waitForFunction(()=>document.title.includes('收尾检查'))
       await source.evaluate(t=>new Promise((resolve,reject)=>{let tries=0;const check=()=>{if(t.value.slice(t.selectionStart,t.selectionEnd)==='本周交接')resolve(true);else if(tries++>90)reject(Error('未选中命中的正文'));else requestAnimationFrame(check)};check()}))
+      if(width===1440 && colorScheme==='light'){
+        // A real catalog change can remove hits before, after or under the
+        // focused row without a new search. Browser focus and the one tab stop
+        // must follow the same document, never the old array position.
+        await open()
+        await input.fill('LIVE-CURSOR-CHECK');await input.press('Enter')
+        await dialog.getByRole('status').filter({hasText:'4 行匹配'}).waitFor()
+        const groups=dialog.locator('.search-document'), names=await groups.locator('strong').allTextContents()
+        const hit=(i)=>groups.filter({has:page.getByText(names[i],{exact:true})}).locator('[data-hit]')
+        const focused=el=>el.evaluate(n=>n===document.activeElement)
+        async function remove(i){await unlink(path.join(notes,'cursor-fixture',names[i]));await hit(i).waitFor({state:'detached'})}
+        await input.press('ArrowDown');await page.keyboard.press('ArrowDown');await page.keyboard.press('ArrowDown')
+        assert.ok(await focused(hit(2)));await remove(0)
+        assert.ok(await focused(hit(2)));assert.equal(await hit(2).getAttribute('tabindex'),'0')
+        await remove(3);assert.ok(await focused(hit(2)))
+        await page.keyboard.press('ArrowUp');assert.ok(await focused(hit(1)))
+        await page.keyboard.press('ArrowDown');assert.ok(await focused(hit(2)))
+        await remove(2);assert.ok(await focused(input));assert.equal(await hits.count(),1)
+        assert.equal(await hits.first().getAttribute('tabindex'),'0')
+        await page.keyboard.press('ArrowDown');assert.ok(await focused(hit(1)))
+        const manual=dialog.getByRole('button',{name:'全词匹配',exact:true})
+        await manual.click();await remove(1);assert.ok(await focused(manual));assert.equal(await hits.count(),0)
+        await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+      }
       assert.deepEqual(errors,[])
       verdicts.push([width,height,colorScheme,Math.round(empty.width),Math.round(empty.height),Math.round(many.height)])
     }finally{await ctx.close()}

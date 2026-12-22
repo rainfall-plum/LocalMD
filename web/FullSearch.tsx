@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Search, X } from 'lucide-react'
 import type { Hit } from '../src/contracts'
 import { api, fullPath, message, nameOf } from './api'
@@ -26,7 +26,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
   const [phase,setPhase]=useState<'ready'|'busy'|'done'|'error'|'stopped'>('ready')
   const [error,setError]=useState('')
   const [recent,setRecent]=useState(()=>readPref<string[]>('searches',[],v=>Array.isArray(v)&&v.every(x=>typeof x==='string')))
-  const [choice,setChoice]=useState(0)
+  const [choice,setChoice]=useState<string>()
   const input=useRef<HTMLInputElement>(null), list=useRef<HTMLDivElement>(null), request=useRef<AbortController|null>(null)
   const queryKey=JSON.stringify([q,prefix,options])
   const originId=useId()
@@ -34,13 +34,13 @@ export function FullSearch({view,done,onNavigate}:Props) {
     ...(ws.catalog.folders??[]).map(f=>({value:f.rootId+'/'+f.path,label:f.rootId+'/'+f.path}))],[ws.catalog.roots,ws.catalog.folders])
   const groups=useMemo(()=>{
     const docs=new Map(ws.catalog.docs.map(f=>[f.docId,f]))
-    const byId=new Map<string,{file:(typeof ws.catalog.docs)[number];hits:{hit:Hit;index:number}[]}>()
+    const byId=new Map<string,{file:(typeof ws.catalog.docs)[number];hits:{hit:Hit;index:number;key:string}[]}>()
     let index=0
     for(const hit of result?.hits??[]){
       const file=docs.get(hit.docId);if(!file)continue
       let group=byId.get(hit.docId)
       if(!group){group={file,hits:[]};byId.set(hit.docId,group)}
-      group.hits.push({hit,index:index++})
+      group.hits.push({hit,index:index++,key:hit.docId+'/'+hit.line})
     }
     // Assign roving indices in visual order, even when the service interleaves files.
     index=0
@@ -48,6 +48,20 @@ export function FullSearch({view,done,onNavigate}:Props) {
     return [...byId.values()]
   },[result,ws.catalog.docs])
   const lines=groups.reduce((n,g)=>n+g.hits.length,0)
+  // A catalog update may remove an entire file's results between keystrokes.
+  // Keep one tab stop by identity; its visual index is only for arrow navigation.
+  const tabStop=groups.some(g=>g.hits.some(row=>row.key===choice))?choice:groups[0]?.hits[0]?.key
+  const removedFocus=useRef<HTMLButtonElement|null>(null)
+  const trackTabStop=useCallback((el:HTMLButtonElement|null)=>{
+    if(el)return ()=>{if(el===document.activeElement)removedFocus.current=el}
+  },[])
+  useLayoutEffect(()=>{
+    const old=removedFocus.current
+    removedFocus.current=null
+    const modal=input.current?.closest('dialog:modal')
+    if(old && !old.isConnected && modal && (document.activeElement===document.body || document.activeElement===modal))
+      input.current?.focus({preventScroll:true})
+  })
   useEffect(()=>()=>request.current?.abort(),[])
   async function run() {
     if(!q.trim()||phase==='busy')return
@@ -55,7 +69,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
     try{
       const response=await api<Response>('/library/search','POST',{q,prefix,...options},false,job.signal)
       if(job.signal.aborted)return
-      setResult({...response,term:q,queryKey});setPhase('done');setChoice(0)
+      setResult({...response,term:q,queryKey});setPhase('done');setChoice(undefined)
       if(list.current)list.current.scrollTop=0
       const next=[q,...recent.filter(term=>term!==q)].slice(0,6)
       setRecent(next);writePref('searches',next)
@@ -63,10 +77,10 @@ export function FullSearch({view,done,onNavigate}:Props) {
     finally{if(request.current===job)request.current=null}
   }
   function stop(){request.current?.abort();setPhase('stopped')}
-  function clear(){request.current?.abort();setQ('');setResult(undefined);setPhase('ready');setError('');setChoice(0);input.current?.focus()}
+  function clear(){request.current?.abort();setQ('');setResult(undefined);setPhase('ready');setError('');setChoice(undefined);input.current?.focus()}
   function focusHit(i:number){
     const row=list.current?.querySelector<HTMLButtonElement>('[data-hit="'+i+'"]')
-    if(row){setChoice(i);row.focus({preventScroll:true});row.scrollIntoView({block:'nearest'})}
+    if(row){row.focus({preventScroll:true});row.scrollIntoView({block:'nearest'})}
   }
   function arrows(e:KeyboardEvent,i?:number){
     if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229||!lines||phase==='busy'||e.altKey||e.ctrlKey||e.metaKey)return
@@ -116,9 +130,10 @@ export function FullSearch({view,done,onNavigate}:Props) {
       {!!lines&&<div ref={list} className="full-search-results" role="region" aria-label="正文搜索结果" aria-describedby={previous?originId:undefined} aria-busy={phase==='busy'}>
         {groups.map(({file,hits})=><section className="search-document" key={file.docId} aria-label={fullPath(file)}>
           <header><strong title={nameOf(file)}>{nameOf(file)}</strong><small title={fullPath(file)}>{fullPath(file).split('/').slice(0,-1).join(' / ')}</small></header>
-          {hits.map(({hit,index})=><button type="button" key={hit.line} data-hit={index} tabIndex={index===choice?0:-1}
+          {hits.map(({hit,index,key})=><button type="button" key={key} data-hit={index} tabIndex={key===tabStop?0:-1}
+            ref={key===tabStop?trackTabStop:undefined}
             className="library-hit search-hit" aria-label={nameOf(file)+'，第 '+hit.line+' 行，'+hit.excerpt}
-            disabled={phase==='busy'} onFocus={()=>setChoice(index)} onKeyDown={e=>arrows(e,index)}
+            disabled={phase==='busy'} onFocus={()=>setChoice(key)} onKeyDown={e=>arrows(e,index)}
             onClick={()=>{done();onNavigate();void ws.jump(file,hit.line,hit.match)}}>
             <span><Excerpt hit={hit}/></span><small title={'第 '+hit.line+' 行'}>L{hit.line}</small>
           </button>)}
