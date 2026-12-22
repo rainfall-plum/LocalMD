@@ -232,7 +232,7 @@ function App(){
   const [desktopOpen,setDesktopOpen]=useState(()=>readPref('sidebarOpen',true,asBool))
   const [mobileOpen,setMobileOpen]=useState(false)
   const [width,setWidth]=useState(()=>readPref('sidebarWidth',initialWidth,v=>typeof v==='number'&&v>=minWidth&&v<=maxWidth))
-  const drag=useRef<{x:number;width:number;last:number}|null>(null)
+  const drag=useRef<{owner:HTMLDivElement;pointer:number;x:number;width:number;last:number}|null>(null)
   const [dragging,setDragging]=useState(false)
   const [request,setRequest]=useState<{term:string;locate?:Entry}>()
   const [full,setFull]=useState(()=>readPref('fullWidth',false,asBool))
@@ -294,7 +294,20 @@ function App(){
     if(persist)writePref('sidebarWidth',w)
     return w
   }
-  const finishDrag=()=>{if(drag.current){changeWidth(drag.current.last,true);drag.current=null;setDragging(false)}}
+  const finishDrag=useCallback((owner:HTMLDivElement,pointer?:number)=>{
+    const session=drag.current
+    if(session?.owner!==owner || (pointer!==undefined && pointer!==session.pointer))return
+    drag.current=null
+    setDragging(false)
+    setWidth(session.last)
+    writePref('sidebarWidth',session.last)
+  },[])
+  // A removed capture target need not receive pointerup or lostpointercapture.
+  // End only its own session, even if its replacement already started a drag.
+  const splitterRef=useCallback((owner:HTMLDivElement|null)=>{
+    if(owner)return ()=>finishDrag(owner)
+  },[finishDrag])
+  const endPointer=(e:React.PointerEvent<HTMLDivElement>)=>finishDrag(e.currentTarget,e.pointerId)
   const searchRef=useRef(search);searchRef.current=search
   const doc=ws.active
   function toggleReading(){
@@ -345,10 +358,10 @@ function App(){
     {show&&<>
       {narrow&&<button aria-label="关闭导航遮罩" tabIndex={-1} className="shade" onClick={()=>showSidebar(false)}/>}
       <Sidebar catalog={ws.catalog} activeId={doc?.id} preferences={ws.library.value} input={input} request={request} close={closeSidebar} onOpen={documentOpened}/>
-      {!narrow&&<div className="side-splitter" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={0}
-        onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();drag.current={x:e.clientX,width,last:width};e.currentTarget.setPointerCapture(e.pointerId);setDragging(true)}}
-        onPointerMove={e=>{if(drag.current)drag.current.last=changeWidth(drag.current.width+e.clientX-drag.current.x,false)}}
-        onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag} onDoubleClick={()=>changeWidth(initialWidth,true)}
+      {!narrow&&<div ref={splitterRef} className="side-splitter" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={0}
+        onPointerDown={e=>{if(e.button!==0||drag.current)return;e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);drag.current={owner:e.currentTarget,pointer:e.pointerId,x:e.clientX,width,last:width};setDragging(true)}}
+        onPointerMove={e=>{const d=drag.current;if(d?.owner===e.currentTarget&&d.pointer===e.pointerId)d.last=changeWidth(d.width+e.clientX-d.x,false)}}
+        onPointerUp={endPointer} onPointerCancel={endPointer} onLostPointerCapture={e=>{if(!e.currentTarget.hasPointerCapture(e.pointerId))endPointer(e)}} onDoubleClick={()=>changeWidth(initialWidth,true)}
         onKeyDown={e=>{if(['Home','End','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();changeWidth(e.key==='Home'?minWidth:e.key==='End'?maxWidth:width+(e.key==='ArrowRight'?8:-8)*(e.shiftKey?4:1),true)}}}/>}
     </>}
     <main inert={narrow&&show || undefined}>
