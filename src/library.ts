@@ -298,12 +298,15 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         if(!source)fail(400,'SOURCE','缺少原路径')
         await checkDir(path.dirname(from))
         const members=doc?[doc]:docs.filter(d=>d.path.startsWith(source+'/'))
+        const renamed = doc ? undefined : new Map<string,string>()
         if(!doc){
           if(action!=='rename'||path.dirname(from)!==path.dirname(to))fail(400,'DIR','文件夹仅支持同级重命名')
           await checkDir(from)
           if(cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(403,'EXCLUDED','目标目录已排除')
           const known=new Set(members.map(d=>path.join(root.path,d.path)))
           const inspect=async(dir:string):Promise<void>=>{
+            const relativeDir=path.relative(root.path,dir).split(path.sep).join('/')
+            renamed!.set(root.id+'/'+relativeDir,root.id+'/'+target+relativeDir.slice(source.length))
             for(const child of await readdir(dir,{withFileTypes:true})){
               const file=path.join(dir,child.name)
               if(child.isDirectory() && !child.isSymbolicLink() && !cfg.scan.excludeDirs.some(x=>norm(x)===norm(child.name)))await inspect(file)
@@ -352,9 +355,11 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             }
             const move=doc && !casingEntry?moveUnique:rename
             await move(from,to)
-            if(pairs.length){
-              try {journal.moveIdentities(pairs)}catch(e){await move(to,from);throw e}
-              index.aliases=journal.aliases()
+            if(pairs.length || renamed){
+              let revision: number | undefined
+              try {revision=journal.moveIdentities(pairs,renamed)}catch(e){await move(to,from);throw e}
+              if(pairs.length)index.aliases=journal.aliases()
+              if(revision!==undefined)files.publishPreferences(revision)
             }
           }
           await index.reconcile()

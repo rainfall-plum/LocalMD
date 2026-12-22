@@ -101,9 +101,10 @@ export class Storage {
   preferences() { return this.journal.preferences(); }
   savePreferences(revision:number,value:object) {
     const saved=this.journal.updatePreferences(revision,value);
-    this.emit('library.settings',{revision: saved.revision});
+    this.publishPreferences(saved.revision);
     return saved;
   }
+  publishPreferences(revision:number) { this.emit('library.settings',{revision}); }
   draftSummary(){return this.journal.draftSummary()}
   usage() { return this.journal.usage(); }
   async verifySearchSource(id:string,stamp:string) {

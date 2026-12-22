@@ -1,4 +1,5 @@
-import type { DraftResult } from '../contracts.js'
+import type { DraftResult, LibraryPrefs } from '../contracts.js'
+import { renameTreeOrder, type RenamedTree } from './renamed-tree.js'
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink } from 'node:fs/promises';
@@ -86,13 +87,23 @@ export class Journal {
   aliases() {
     return new Map(this.db.prepare('SELECT * FROM document_aliases').all().map(r=>[String(r.pathKey),String(r.doc)]));
   }
-  moveIdentities(pairs: {from:string;to:string;doc:string}[]) {
-    this.transaction(()=>{
+  moveIdentities(pairs: {from:string;to:string;doc:string}[], renamed?: RenamedTree) {
+    return this.transaction(()=>{
       const assign=this.db.prepare('INSERT OR REPLACE INTO document_aliases VALUES(?,?)');
       for(const pair of pairs) {
         assign.run(pair.to,pair.doc);
         assign.run(pair.from,randomUUID().replaceAll('-',''));
       }
+      if (!renamed) return;
+      const current: LibraryPrefs | null = this.preferences();
+      if (!current) return;
+      const order = renameTreeOrder(current.order,renamed);
+      const pinned = current.pinned === null ? null : renameTreeOrder(current.pinned,renamed);
+      if (order === current.order && pinned === current.pinned) return;
+      const {revision,...value} = current;
+      this.db.prepare('UPDATE library_settings SET revision=?,value=? WHERE id=1')
+        .run(revision+1, JSON.stringify({...value,order,pinned}));
+      return revision+1;
     });
   }
   recycled() { return this.db.prepare('SELECT * FROM recycle ORDER BY time DESC').all(); }
