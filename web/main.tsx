@@ -8,6 +8,7 @@ import {
   Ellipsis, LoaderCircle, LockKeyhole, PanelLeftOpen, PenLine, RefreshCcw, Save, Search, SquarePen, X,
 } from 'lucide-react'
 import Editor from '../editor/Editor'
+import { isSaveShortcut } from '../shared/saveShortcut'
 import { clock, diagram, image, nameOf, type Entry } from './api'
 import { workspace as ws, type BufferDoc } from './workspace'
 import { useReorder } from './useReorder'
@@ -310,7 +311,7 @@ function App(){
       const k=e.key.toLowerCase()
       if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&k==='w'&&ws.active){e.preventDefault();ws.close(ws.active);return}
       if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return
-      if(k==='s'){e.preventDefault();void ws.active?.save()}
+      if(isSaveShortcut(e) && e.keyCode!==229){e.preventDefault();void ws.active?.save()}
       if(k==='k'){e.preventDefault();searchRef.current()}
     }
     window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut)

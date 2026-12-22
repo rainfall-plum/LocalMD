@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { isSaveShortcut } from '../shared/saveShortcut'
 import './frame.css'
 
 export type Mode = 'wysiwyg' | 'ir' | 'sv'
@@ -230,10 +231,12 @@ function IsolatedEditor(props: EditorProps) {
       if (!props.readOnly) props.onChange(e.currentTarget.value)
       props.onComposing?.(false)
     }}
-    onKeyDown={e => {if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    onKeyDown={e => {
+      if (!isSaveShortcut(e.nativeEvent)) return
       e.preventDefault()
-      if (!props.readOnly) props.onSave()
-    }}} /></div>
+      e.stopPropagation()
+      if (!props.readOnly && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) props.onSave()
+    }} /></div>
   return <iframe ref={frameRef} className="lmd-editor" title="Markdown 编辑器" sandbox="allow-scripts"
     aria-busy={!ready} referrerPolicy="no-referrer" src="/editor.html"
     onLoad={e => connect(e.currentTarget.contentWindow)} />

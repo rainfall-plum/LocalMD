@@ -1,3 +1,4 @@
+import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import {serializeIrTasks} from './ir-task-spacing'
 import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
@@ -560,10 +561,10 @@ window.addEventListener('unhandledrejection', event => {
   if (loading) channel.postMessage({type:'failed'})
 })
 window.addEventListener('keydown', e => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+  if (isSaveShortcut(e)) {
     e.preventDefault()
     e.stopImmediatePropagation()
-    if (!composing && !e.isComposing && !loading && !readOnly && !blocked) {
+    if (!composing && !e.isComposing && e.keyCode !== 229 && !loading && !readOnly && !blocked) {
       commitCodeLanguageDraft();flush()
       if(!blocked)channel.postMessage({type:'save'})
     }
