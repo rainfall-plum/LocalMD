@@ -200,7 +200,7 @@ export class Storage {
       const access: 'read' | 'edit' = info.warning || !(disk.stat.mode & 0o222n) ? 'read' : item.meta.access;
       const observed = this.remember(id, disk.baseRev, disk.stat);
       if (access === 'edit') this.draftable.add(id);
-      const doc = { ...info, access, baseRev: disk.baseRev };
+      const doc = { ...info, access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
       return { doc, observed, policy: this.policy(id, item) };
     } catch (error) { fileError(error); }
   }

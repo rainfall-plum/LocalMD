@@ -47,6 +47,7 @@ class Workspace {
   private toastTimer?: number
   private refreshSeq = 0
   private openingSeq = 0
+  leasesSuspended = false
   private recyclingIds = new Set<string>()
 
   subscribe = (callback: () => void) => {
@@ -132,7 +133,7 @@ class Workspace {
           }
           const doc = this.tabs.find(d => d.id === data.docId)
           if (data.type === 'lease.revoked') {
-            if (doc?.lease && (data.epoch === undefined || data.epoch > doc.lease.epoch)) doc.revoke()
+            doc?.onLeaseRevoked(data.epoch)
           } else {
             if (data.type === 'doc.changed') {void doc?.check();return}
             if (continuous && data.type==='catalog.upsert' && this.applyDelta(data))return
@@ -166,13 +167,15 @@ class Workspace {
       })
       let resume: BufferDoc[] = []
       window.addEventListener('pagehide', event => {
+        this.leasesSuspended = true
         this.rememberSession()
-        resume = event.persisted ? this.tabs.filter(d => d.lease) : []
+        resume = event.persisted ? this.tabs.filter(d => d.lease || d.acquiring) : []
         for (const doc of this.tabs) { void doc.flush(); doc.release() }
       })
       window.addEventListener('pageshow', event => {
         if (!event.persisted) return
-        for (const doc of resume) if (this.tabs.includes(doc)) void doc.acquire(false)
+        this.leasesSuspended = false
+        for (const doc of resume) if (this.tabs.includes(doc)) doc.resumeLease()
         resume = []
         this.resync()
       })

@@ -155,11 +155,13 @@ function status(doc: BufferDoc) {
 
 type Presentation={ exitMode?:()=>void; full:boolean; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
 function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
-  const {warning}=doc.disk
-  const large=doc.file.size>ws.session.ui.maxFileMiB*1048576
-  const canTakeover=doc.disk.access==='edit'&&!doc.lease&&!doc.acquiring&&!doc.leaseUncertain&&!doc.missing
-  const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':doc.disk.access!=='edit'?(doc.disk.warning||'当前文档只读'):canTakeover?'当前标签只读，其他标签可能正在编辑。':''
-  const takeover=()=>{if(ws.active===doc && doc.disk.access==='edit'&&!doc.lease&&!doc.acquiring&&!doc.missing&&!doc.leaseUncertain)ws.dialog('takeover')}
+  const {access,warning,truncated}=doc.currentDisk
+  const large=truncated||doc.file.size>ws.session.ui.maxFileMiB*1048576
+  const canTakeover=doc.canTakeover&&!large
+  const holdingLocal=truncated&&doc.conflict&&doc.dirty
+  const readonlyNote=holdingLocal?'磁盘文件超过大小限制。当前显示尚未写入原文件的本地内容。':warning||'当前文档只读'
+  const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':access!=='edit'?readonlyNote:canTakeover?'当前标签只读，其他标签可能正在编辑。':''
+  const takeover=()=>{if(ws.active===doc && doc.canTakeover&&!large)ws.dialog('takeover')}
   const copy=()=>{if(ws.active===doc)void copyValue(doc.text, { success: '已复制正文' })}
   const showHost=large||!!(warning&&!doc.text)||view.reading||view.toolbar==='hidden'
   return <>
@@ -359,7 +361,7 @@ function App(){
               disabled={!doc.editable||doc.saving||!!doc.uploading||doc.composing||!doc.dirty} onClick={()=>void doc.save()}>
               {doc.saving?<LoaderCircle size={14} className="spin"/>:!doc.editable?<LockKeyhole size={13}/>:doc.dirty?<Save size={14}/>:<Check size={14}/>}<span>{status(doc)}</span>
             </button>
-            {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" title="退出阅读（Esc）" aria-keyshortcuts="Escape" onClick={leaveReading}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
+            {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" title="退出阅读（Esc）" aria-keyshortcuts="Escape" onClick={leaveReading}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:!doc.currentDisk.truncated&&doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
               {modes.map(([mode,title,Icon])=><button key={mode} title={title} aria-label={title} aria-pressed={doc.mode===mode} disabled={doc.composing||!!doc.uploading}
                 onClick={()=>{if(doc.mode===mode)return;void doc.flush();doc.mode=mode;ws.update()}}><Icon size={15}/><span>{title}</span></button>)}
             </div>}

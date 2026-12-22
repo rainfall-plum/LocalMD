@@ -4,6 +4,7 @@ import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload
   type Draft, type Entry, type Lease, type Mode, type Snapshot } from './api'
 
 type Saving = { baseRev: string; mtimeNs: string; unchanged?: boolean; pending?: boolean }
+type LeaseRequest = { generation: number; minimumEpoch: number }
 const tabId = crypto.randomUUID()
 
 // Browser fetch rejects on a dropped connection. A server refusal is different:
@@ -58,7 +59,10 @@ export class BufferDoc {
   }
   private renewing = false
   private needsCheck = false
-  private checking = false
+  private checking?: Promise<void>
+  private pendingLease?: LeaseRequest
+  private leaseGeneration = 0
+  private pendingOrdinaryLease = false
   private queuedSave = false
   private draftTimer?: number
   private maxDraftTimer?: number
@@ -76,24 +80,54 @@ export class BufferDoc {
   }
   get url() { return docPath(this.id) }
   get dirty() { return this.disk.text !== this.text }
-  get writable() { return this.disk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
+  // A conflict keeps the old editing baseline, not the current disk's permissions.
+  get currentDisk() { return this.conflict ?? this.disk }
+  get writable() { return this.currentDisk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
   get editable() { return this.writable && !this.conflict && !this.restoring && !this.recycling }
+  get canTakeover() { return this.currentDisk.access === 'edit' && !this.missing && !this.recycling && !this.lease && !this.acquiring && !this.leaseUncertain }
   get label() { return fullPath(this.file) }
 
-  async acquire(takeover = false) {
-    if (this.acquiring || this.recycling || this.disk.access !== 'edit') return
+  private tryOrdinaryLease() {
+    if (!this.pendingOrdinaryLease || this.acquiring || workspace.leasesSuspended) return
+    this.pendingOrdinaryLease = false
+    if (this.canTakeover && workspace.tabs.includes(this)) void this.acquire(false, true)
+  }
+
+  resumeLease() {
+    this.pendingOrdinaryLease = true
+    this.tryOrdinaryLease()
+  }
+
+  async acquire(takeover = false, recovering = false) {
+    if (workspace.leasesSuspended || this.acquiring || this.recycling || this.missing || this.currentDisk.access !== 'edit') return
+    const request: LeaseRequest = { generation: this.leaseGeneration, minimumEpoch: 0 }
+    this.pendingLease = request
     this.acquiring = true
+    this.pendingOrdinaryLease = false
     workspace.update()
+    const eligible = () => request.generation === this.leaseGeneration && this.currentDisk.access === 'edit' &&
+      !workspace.leasesSuspended && !this.missing && !this.recycling && workspace.tabs.includes(this)
+    const accepts = (lease: Lease) => eligible() && lease.epoch >= request.minimumEpoch
     try {
-      this.lease = await api<Lease>(this.url + '/lease', 'POST', { action: takeover ? 'takeover' : 'acquire', tabId })
-      this.error = ''
-      await this.check()
+      const lease = await api<Lease>(this.url + '/lease', 'POST', { action: takeover ? 'takeover' : 'acquire', tabId })
+      // Do not expose the token to an editor before reconciling what happened
+      // while the request was in flight. Release only this exact returned grant.
+      if (accepts(lease)) await this.check(true)
+      if (!accepts(lease) || (recovering && this.readError)) await this.returnLease(lease)
+      else { this.lease = lease; this.error = '' }
     } catch (error) {
-      if (!(error instanceof ApiError && error.status === 423)) this.error = message(error)
+      if (eligible() && !(error instanceof ApiError && error.status === 423)) this.error = message(error)
     } finally {
+      this.pendingLease = undefined
       this.acquiring = false
+      this.tryOrdinaryLease()
       workspace.update()
     }
+  }
+
+  onLeaseRevoked(epoch?: number) {
+    if (this.pendingLease) this.pendingLease.minimumEpoch = Math.max(this.pendingLease.minimumEpoch, epoch ?? Infinity)
+    if (this.lease && (epoch === undefined || epoch > this.lease.epoch)) this.revoke()
   }
   async renew() {
     if (!this.lease || this.renewing || this.recycling) return
@@ -126,11 +160,16 @@ export class BufferDoc {
     void this.flush()
     workspace.notify(reason, true)
   }
+  private returnLease(lease: Lease) {
+    return api(this.url + '/lease', 'POST', { action: 'release', tabId, token: lease.token }, true).catch(() => {})
+  }
   release() {
+    ++this.leaseGeneration
+    this.pendingOrdinaryLease = false
     this.cancelTimers()
     this.leaseUncertain = false
     if (this.lease) {
-      void api(this.url + '/lease', 'POST', { action: 'release', tabId, token: this.lease.token }, true).catch(() => {})
+      void this.returnLease(this.lease)
       this.lease = undefined
     }
   }
@@ -181,28 +220,48 @@ export class BufferDoc {
     workspace.update()
   }
 
-  async check() {
-    if(this.lazy)return
-    if (this.saving || this.checking || this.composing) { this.needsCheck = true; return }
+  async check(afterLease = false): Promise<void> {
+    if (this.lazy) return
+    if (afterLease && this.checking) {
+      // Wait for an observation begun after the grant arrived if there was
+      // already an older read in flight. An already queued read is sufficient.
+      await this.checking
+      return this.checking ?? this.check()
+    }
+    if (this.saving || this.checking || this.composing) {
+      this.needsCheck = true
+      return this.checking
+    }
     this.needsCheck = false
-    this.checking = true
-    const baseline = this.disk
+    this.checking = this.checkDisk(this.disk, this.currentDisk).finally(() => {
+      this.checking = undefined
+      this.tryOrdinaryLease()
+      workspace.update()
+      if (this.needsCheck && !this.saving && !this.composing) void this.check()
+    })
+    return this.checking
+  }
+
+  private async checkDisk(baseline: Snapshot, current: Snapshot) {
     try {
-      const incoming = await readSnapshot(this.url, this.conflict ?? baseline)
+      const incoming = await readSnapshot(this.url, current)
       this.readError = ''
       if (this.saving || this.composing || this.disk !== baseline) { this.needsCheck = true; return }
       this.missing = false
       this.drafts = (incoming.drafts || []).filter(d => d.branch !== this.branch)
-      if (incoming.access !== 'edit' && this.lease) this.release()
+      const lostAccess = incoming.access !== 'edit' && (current.access === 'edit' || !!this.lease)
+      if (lostAccess) this.release()
+      if (current.truncated && current.access === 'read' && incoming.access === 'edit') this.pendingOrdinaryLease = true
+      let checkpoint = lostAccess
       if (this.conflict && workspace.active === this && workspace.modal === 'conflict') {
         // The dialog owns a live, user-editable merge buffer. Disk reversion to
         // the base, or convergence with the local editor, is still a new
         // revision to review; unmounting the dialog would discard that buffer.
         this.conflict = incoming
-      } else if (incoming === baseline || incoming.text === baseline.text) {
+      } else if (incoming === baseline || (!incoming.truncated && incoming.text === baseline.text)) {
         this.acceptDisk(incoming)
         this.conflict = undefined
-      } else if (!this.dirty || incoming.text === this.text) {
+      } else if (!this.dirty || (!incoming.truncated && incoming.text === this.text)) {
         this.acceptDisk(incoming)
         this.text = incoming.text
         this.conflict = undefined
@@ -212,15 +271,16 @@ export class BufferDoc {
         this.conflict = incoming
         this.paused = true
         clearTimeout(this.saveTimer)
-        void this.flush()
+        checkpoint = true
       }
+      if (checkpoint && this.dirty) void this.flush()
     } catch (error) {
-      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) { this.missing = true; this.readError = '' }
-      else this.readError = message(error)
-    } finally {
-      this.checking = false
-      workspace.update()
-      if (this.needsCheck && !this.saving && !this.composing) void this.check()
+      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
+        if (!this.missing) ++this.leaseGeneration
+        this.pendingOrdinaryLease = false
+        this.missing = true
+        this.readError = ''
+      } else this.readError = message(error)
     }
   }
 
