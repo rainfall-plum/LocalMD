@@ -211,6 +211,10 @@
 .workspace-shell .file-caption>.truncate {flex:0 1 auto}
 .workspace-shell .file-caption-tail {flex:none;max-inline-size:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .workspace-shell .result-text .file-caption {align-self:flex-start}
+.workspace-shell .flat-file-caption { display:flex;flex:1 1 auto;min-width:0;flex-direction:column;align-items:flex-start;line-height:14px;text-align:left }
+.workspace-shell .flat-file-caption .file-caption,.workspace-shell .flat-file-caption .file-caption-short { max-width:100% }
+.workspace-shell .flat-file-context { max-width:100%;font-size:11px;line-height:12px;color:var(--text-muted) }
+.workspace-shell .file-row:has(.flat-file-context) > time { flex:none }
 .workspace-shell .tab-context {max-width:38%;flex:none;color:var(--text-muted);font-size:10px}
 
 .workspace-shell .tab-track {display:flex;flex:0 0 max-content;min-width:100%;gap:2px;align-items:stretch}

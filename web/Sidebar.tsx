@@ -5,7 +5,7 @@ import { Check, ChevronsDownUp, ChevronDown, ChevronRight, Clock3, FileText, Fol
 import { clock, dateTime, fullPath, nameOf, timestamp, type Catalog, type Entry } from './api'
 import { workspace as ws } from './workspace'
 import { BrandMark } from './BrandMark'
-import { FileCaption, distinctParentLabels } from './navigationLabels'
+import { FileCaption, compactParentLabels, distinctParentLabels } from './navigationLabels'
 import { readPref, writePref, asBool } from './navPrefs'
 
 import { Panel, PanelActions } from './Panel'
@@ -68,16 +68,18 @@ function relative(ns: string) {
   return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
 }
 
-function FileRow({ file, recent, onOpen, option, context }: { file: Entry; recent?: boolean; onOpen: () => void; option?: { index: number; highlighted: boolean; total:number }; context?: string }) {
+function FileRow({ file, recent, onOpen, option, context, flatContext }: { file: Entry; recent?: boolean; onOpen: () => void; option?: { index: number; highlighted: boolean; total:number }; context?: string; flatContext?: string }) {
   const selected = ws.active?.id === file.docId
   const name = nameOf(file), filepath = fullPath(file), date = recent ? relative(file.mtimeNs) : undefined
   return <button type="button" className={'file-row' + (selected && !recent && !option ? ' selected' : '') + (option?.highlighted ? ' highlighted' : '')} aria-current={selected || undefined}
     data-menu-doc={option ? undefined : file.docId} id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
     aria-posinset={option ? option.index+1 : undefined} aria-setsize={option?.total}
     onMouseDown={option ? e=>e.preventDefault() : undefined}
-    onClick={() => { void ws.open(file, false, onOpen) }} aria-label={option ? name+' '+filepath : date ? name+' '+date : name}
+    onClick={() => { void ws.open(file, false, onOpen) }} aria-label={option ? name+' '+filepath : flatContext ? name+' '+filepath+(date?' '+date:'') : date ? name+' '+date : name}
     title={filepath + ' · ' + dateTime(timestamp(file.mtimeNs))}>
-    <FileText size={15} />{option ? <span className="result-text"><FileCaption name={name} /><small className="truncate" aria-hidden="true">{context ?? filepath}</small></span> : <FileCaption name={name} />}
+    <FileText size={15} />{option ? <span className="result-text"><FileCaption name={name} /><small className="truncate" aria-hidden="true">{context ?? filepath}</small></span> : flatContext
+      ? <span className="flat-file-caption"><FileCaption name={name} /><small className="truncate flat-file-context" aria-hidden="true">{flatContext}</small></span>
+      : <FileCaption name={name} />}
     {file.access === 'read' && <LockKeyhole size={12} />}
     {selected && option && <Check className="result-current" size={14} aria-hidden="true" />}
     {date && <time>{date}</time>}
@@ -85,7 +87,7 @@ function FileRow({ file, recent, onOpen, option, context }: { file: Entry; recen
 }
 
 const rowHeight = 33
-function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, contexts, locate, move }: { move?: Move; locate?: {id:string}; rows: Row[]; toggle: (key: string) => void; onOpen: () => void; cursor?: number; hidden?:boolean; searchTerm?:string; recent?:boolean; contexts?: ReadonlyMap<string, string> }) {
+function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, contexts, recentContexts, locate, move }: { move?: Move; locate?: {id:string}; rows: Row[]; toggle: (key: string) => void; onOpen: () => void; cursor?: number; hidden?:boolean; searchTerm?:string; recent?:boolean; contexts?: ReadonlyMap<string, string>; recentContexts?: ReadonlyMap<string, string> }) {
   const viewport = useRef<HTMLDivElement>(null)
   const [offset, setOffset] = useState(0)
   const [height, setHeight] = useState(600)
@@ -153,7 +155,7 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
             <span className="truncate">{row.dir.label}</span>
             {!row.dir.online && <small className="bad">离线</small>}
           </button>
-        : <FileRow file={row.file} recent={recent} onOpen={onOpen} context={contexts?.get(row.file.docId)} option={cursor === undefined ? undefined : { index: start+n, highlighted: cursor === start+n, total:rows.length }} />}
+        : <FileRow file={row.file} recent={recent} onOpen={onOpen} context={contexts?.get(row.file.docId)} flatContext={recentContexts?.get(row.file.docId)} option={cursor === undefined ? undefined : { index: start+n, highlighted: cursor === start+n, total:rows.length }} />}
     </div>)}
     <div style={{ height: Math.max(0, rows.length - end) * heightPerRow }} />
   </div>
@@ -196,6 +198,9 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
   const [confirmRestore, setConfirmRestore] = useState<string>()
   const changedGroups = useMemo(()=>pinned?Object.keys(order).filter(group=>JSON.stringify(order[group])!==JSON.stringify(pinned[group])).length:0,[order,pinned])
   const favoriteFiles = useMemo(()=>catalog.docs.filter(d=>favorites.includes(d.docId)),[catalog,favorites])
+  const favoriteContexts = useMemo(()=>compactParentLabels(favoriteFiles),[favoriteFiles])
+  const recentFiles = useMemo(()=>recentOpen ? allRecent ? catalog.docs : catalog.docs.slice(0, 5) : [],[catalog.docs,recentOpen,allRecent])
+  const recentContexts = useMemo(()=>compactParentLabels(recentFiles),[recentFiles])
   const restoreLabel = pinned ? '恢复上次固定的目录排序' : '恢复全部目录默认排序'
   useEffect(()=>setConfirmRestore(undefined),[pinnedAt])
   const treeRows = useMemo(() => rowsOf(trees, opened, order), [trees, opened, order])
@@ -341,7 +346,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
     </div>
     {!!favoriteFiles.length&&!searching&&<section className="sidebar-favorites" aria-label="收藏">
       <div className="section-heading">收藏</div>
-      {favoriteFiles.map(file=><FileRow key={file.docId} file={file} onOpen={onOpen}/>)}
+      {favoriteFiles.map(file=><FileRow key={file.docId} file={file} flatContext={favoriteContexts.get(file.docId)} onOpen={onOpen}/>)}
     </section>}
     <section className="recent"  hidden={searching}>
       <div className="section-heading">
@@ -352,8 +357,8 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
       </div>
       {recentOpen && <div className="recent-items" id="recent-items">
         {allRecent
-          ? <FileTree rows={catalog.docs.map(file => ({ file, depth: 0, key: file.docId }))} toggle={toggle} onOpen={onOpen} recent />
-          : catalog.docs.slice(0, 5).map(file => <FileRow key={file.docId} file={file} recent onOpen={onOpen} />)}
+          ? <FileTree rows={recentFiles.map(file => ({ file, depth: 0, key: file.docId }))} toggle={toggle} onOpen={onOpen} recent recentContexts={recentContexts} />
+          : recentFiles.map(file => <FileRow key={file.docId} file={file} recent flatContext={recentContexts.get(file.docId)} onOpen={onOpen} />)}
         {!catalog.docs.length && <p className="muted empty-small">暂无文档</p>}
       </div>}
     </section>

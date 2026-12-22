@@ -10,16 +10,21 @@ import { createServer } from '../dist/server/server.js'
 const root = await mkdtemp(path.join(tmpdir(), 'lmd-nav-polish-'))
 const notes = path.join(root, 'notes'), archive = path.join(root, 'archive')
 const evidence = process.env.LOCALMD_NAV_POLISH_EVIDENCE
-const title = '同名.md', heading = '当前稿', oldHeading = '归档稿'
+const title = '同名.md', distant = '远侧对照.md', heading = '当前稿', oldHeading = '归档稿'
 let service, browser
 try {
   await Promise.all([mkdir(notes), mkdir(archive)])
   await Promise.all([
     writeFile(path.join(notes, title), `# ${heading}\n\n内容。\n`),
     writeFile(path.join(archive, title), `# ${oldHeading}\n\n内容。\n`),
+    writeFile(path.join(notes, distant), '# 近期目录\n'),
+    writeFile(path.join(archive, distant), '# 最旧目录\n'),
     ...Array.from({ length: 70 }, (_, i) => writeFile(path.join(notes, `附件-${i}.md`), `# 附件 ${i}\n`)),
   ])
-  await utimes(path.join(notes, title), new Date(), new Date(Date.now() + 2000))
+  const stamp = new Date()
+  for (const [dir,name,offset] of [[notes,title,3000],[archive,title,2000],[notes,distant,1000],[archive,distant,-86400000]]) {
+    await utimes(path.join(dir,name), stamp, new Date(stamp.getTime()+offset))
+  }
   const cfg = parse(await readFile('localmd.example.yaml', 'utf8'))
   cfg.server.port = await new Promise((resolve, reject) => {
     const listener = net.createServer().once('error', reject)
@@ -53,6 +58,20 @@ try {
 
       const recent = page.locator('.recent .file-row')
       const layout = row => row.evaluate(el => ({ labelX: el.querySelector('.truncate').getBoundingClientRect().x, time: el.querySelector('time')?.textContent, timeRight: el.querySelector('time')?.getBoundingClientRect().right }))
+      const recentPath = (root,name) => recent.and(page.locator('[title^="'+root+'/'+name+' ·"]'))
+      const context = row => row.locator('.flat-file-context')
+      const known = recentPath('项目',title)
+      const other = recentPath('归档',title)
+      assert.equal(await context(known).innerText(),'项目')
+      assert.equal(await context(other).innerText(),'归档')
+      assert.equal(await known.evaluate(el=>el.getBoundingClientRect().height),32)
+      const recentOnly = recentPath('项目',distant)
+      assert.equal(await context(recentOnly).count(),0,'compact scope excludes the older item')
+      const untitled = recent.filter({hasText:/附件-/}).first()
+      assert.equal(await context(untitled).count(),0)
+      assert.equal(await untitled.evaluate(el=>el.getBoundingClientRect().height),32)
+      assert.ok((await known.getAttribute('aria-label')).includes('项目/'+title))
+      assert.ok((await known.getAttribute('title')).startsWith('项目/'+title+' · '))
       const before = await layout(recent.first())
       assert.ok(before.time && Number.isFinite(before.timeRight))
       await button('全部').click()
@@ -64,6 +83,34 @@ try {
       const matches = await recent.count()
       assert.ok(matches < 72, 'Expanded list should still be virtualized')
       assert.equal(await page.locator('.recent .file-row time').count(), matches)
+      assert.equal(await recentPath('归档',distant).count(),0,'oldest result is not mounted initially')
+      assert.equal(await context(recentOnly).innerText(),'项目','expanded scope includes the unmounted duplicate')
+      assert.equal(await context(known).innerText(),'项目')
+      if (!touch) {
+        const area = page.getByRole('region',{name:'收藏'})
+        const favorite = (root, name) => area.locator('[title^="'+root+'/'+name+' ·"]')
+        const toggleFavorite = async (row, action) => {
+          await row.click({button:'right'})
+          await page.getByRole('menuitem',{name:action,exact:true}).click()
+        }
+        await toggleFavorite(known,'添加收藏')
+        const favoriteOne=favorite('项目',title)
+        await favoriteOne.waitFor()
+        assert.equal(await context(favoriteOne).count(),0)
+        await toggleFavorite(other,'添加收藏')
+        const favoriteTwo=favorite('归档',title)
+        await favoriteTwo.waitFor()
+        assert.equal(await context(favoriteOne).innerText(),'项目')
+        assert.equal(await context(favoriteTwo).innerText(),'归档')
+        assert.equal(await favoriteOne.evaluate(el=>el.getBoundingClientRect().height),28)
+        await snap('favorite-clash')
+        await toggleFavorite(favoriteTwo,'取消收藏')
+        await favoriteTwo.waitFor({state:'detached'})
+        assert.equal(await context(favoriteOne).count(),0)
+        assert.equal(await favoriteOne.evaluate(el=>el.getBoundingClientRect().height),28)
+        await toggleFavorite(favoriteOne,'取消收藏')
+        await area.waitFor({state:'detached'})
+      }
       await snap('recent')
 
       await search.fill(title)
