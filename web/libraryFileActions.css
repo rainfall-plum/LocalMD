@@ -19,3 +19,7 @@
 }
 
 .md-panel .file-trash-path {margin:0 0 6px;overflow-wrap:anywhere;font-size:14px;color:var(--text-primary)}
+
+.md-panel :is(button.file-operation-submit[aria-disabled="true"],button.file-operation-submit[aria-disabled="true"]:hover,button.file-operation-submit[aria-disabled="true"]:active) {
+  color:var(--text-muted);border-color:var(--border-subtle);background:var(--bg-sidebar);cursor:wait;filter:none;
+}

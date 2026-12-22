@@ -75,6 +75,8 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
   const allowed = !!root && (trash ? !!source : !!target && !target.endsWith('/') && (creating || completed!==source))
   const id = useId()
   async function submit(){
+    // Keep the initiating field/button focused while the transaction is in flight.
+    // The synchronous lock prevents repeated keyboard submits and clicks.
     if(lock.current || !allowed)return
     lock.current=true;setBusy(true);setError('')
     try {
@@ -97,7 +99,7 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
         <form id={formId} className="file-action-form" onSubmit={e=>{e.preventDefault();void submit()}}>
           <div className="file-field">
             <label htmlFor={id}>目标相对路径</label>
-            <input id={id} ref={input} aria-describedby={hintId} disabled={busy} autoComplete="off" spellCheck={false}
+            <input id={id} ref={input} aria-describedby={hintId} readOnly={busy} autoComplete="off" spellCheck={false}
               placeholder={action==='folder'?'例如：工作记录':'例如：工作记录/周报'} value={value}
               onKeyDown={e=>{if(e.key==='Enter' && (e.nativeEvent.isComposing||e.nativeEvent.keyCode===229))e.preventDefault()}}
               onChange={e=>{setValue(e.target.value);setError('')}}/>
@@ -115,8 +117,8 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
       {error && <p role="alert" className="panel-error-text file-error">{error}</p>}
     </div>
     <PanelActions><button type="button" className="plain" disabled={busy} onClick={done}>取消</button>
-      {trash ? <button type="button" className="plain danger" disabled={busy||!allowed} onClick={()=>void submit()}>{busy?'正在移入…':labels[action]}</button> :
-      <button type="submit" form={formId} className="primary" disabled={busy||!allowed}>{busy?'正在处理…':labels[action]}</button>}
+      {trash ? <button type="button" className="plain danger file-operation-submit" disabled={!allowed} aria-disabled={busy||undefined} aria-busy={busy||undefined} onClick={()=>void submit()}>{busy?'正在移入…':labels[action]}</button> :
+      <button type="submit" form={formId} className="primary file-operation-submit" disabled={!allowed} aria-disabled={busy||undefined} aria-busy={busy||undefined}>{busy?'正在处理…':labels[action]}</button>}
     </PanelActions>
   </Panel>
 }
