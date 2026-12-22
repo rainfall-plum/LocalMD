@@ -70,8 +70,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   const returnTo=useRef<Exclude<Place,'home'>|null>(null)
   const returnButton=useRef<Partial<Record<Place,HTMLButtonElement|null>>>({})
   const backButton=useRef<HTMLButtonElement>(null)
-  const recycleReloadButton=useRef<HTMLButtonElement>(null)
-  const resumeRecycleReloadFocus=useRef(false)
+  const reloadButton=useRef<HTMLButtonElement>(null)
+  const resumeReloadFocus=useRef(false)
   useLayoutEffect(()=>{
     if(body.current)body.current.scrollTop=0
     if(place==='home' && returnTo.current) {
@@ -93,26 +93,26 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     if(restoreError)failedRow.current?.scrollIntoView({block:'nearest',inline:'nearest'})
   },[restoreError])
 
-  // The reload trigger is removed while the list loads. Park its focus on the
+  // The retry or reload trigger is removed while the view loads. Park its focus on the
   // stable Back control; leave focus alone if the user moves it while waiting.
   useLayoutEffect(()=>{
-    if(place!=='trash'||(!recycle&&!loadError)||!resumeRecycleReloadFocus.current)return
-    resumeRecycleReloadFocus.current=false
+    if(place==='home'||(!usage&&!recycle&&!loadError)||!resumeReloadFocus.current)return
+    resumeReloadFocus.current=false
     if(document.activeElement===backButton.current)
-      recycleReloadButton.current?.focus({preventScroll:true})
-  },[place,recycle,loadError])
+      reloadButton.current?.focus({preventScroll:true})
+  },[place,usage,recycle,loadError])
 
-  function refreshRecycle(from:HTMLButtonElement) {
+  function refreshView(from:HTMLButtonElement) {
     if(document.activeElement===from && backButton.current){
       backButton.current.focus({preventScroll:true})
-      resumeRecycleReloadFocus.current=document.activeElement===backButton.current
+      resumeReloadFocus.current=document.activeElement===backButton.current
     }
-    setRestoreError(undefined)
+    if(place==='trash')setRestoreError(undefined)
     reload(n=>n+1)
   }
 
   function go(next:Place) {
-    resumeRecycleReloadFocus.current=false
+    resumeReloadFocus.current=false
     auditRequest.current?.abort();setChecking(false)
     setActionError('');setRestoreError(undefined);setNotice('');setUsage(undefined);setRecycle(undefined);setLoadError('')
     if(next==='home'&&place!=='home')returnTo.current=place
@@ -165,7 +165,7 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   }
   return <Panel title={titles[place]} focusKey={place} lightDismiss onDismiss={()=>{if(!restoring)done()}}
     leading={place==='home'?undefined:<button ref={backButton} className="icon" type="button" title="返回文库与工作区" aria-label="返回文库与工作区" disabled={!!restoring}
-      onBlur={()=>{resumeRecycleReloadFocus.current=false}} onClick={()=>go('home')}><ArrowLeft size={17}/></button>}>
+      onBlur={()=>{resumeReloadFocus.current=false}} onClick={()=>go('home')}><ArrowLeft size={17}/></button>}>
     <div ref={body} className="dialog-content library-home" data-view={place}>
       {place==='home'?<>
         <Group label="常用操作"><div className="lh-actions">
@@ -191,8 +191,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
         {prefsError&&<p role="alert" className="panel-error-text">{prefsError}</p>}
         <nav className="lh-subpages" aria-label="文库维护">{(['maintenance','trash'] as const).map(p=><button className="lh-nav" key={p} ref={el=>{returnButton.current[p]=el}} onClick={()=>go(p)}>{titles[p]}<ChevronRight/></button>)}</nav>
       </>:loadError?<div className="lh-status"><p role="alert" className="panel-error-text">{loadError}</p>
-        <button className="plain" ref={place==='trash'?recycleReloadButton:undefined}
-          onClick={e=>place==='trash'?refreshRecycle(e.currentTarget):reload(n=>n+1)}>重试</button></div>
+        <button className="plain" ref={reloadButton}
+          onClick={e=>refreshView(e.currentTarget)}>重试</button></div>
         :place==='maintenance'&&usage?<>
           <Group label="存储用量"><FactList items={[
             ['Markdown 文档',usage.documents+' 份 · '+sizeOf(usage.bytes)],['版本快照',usage.versions.count+' 个 · '+sizeOf(usage.versions.bytes)],
@@ -233,8 +233,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
                   onClick={()=>void restore(r)}>{pending?'正在还原…':'还原'}</button>
               </div>
             })}</Group>}
-          {recycle.some(r=>r.backup && r.backup!=='present')&&<button ref={recycleReloadButton} type="button" className="plain" disabled={!!restoring}
-            onClick={e=>refreshRecycle(e.currentTarget)}>刷新状态</button>}
+          {recycle.some(r=>r.backup && r.backup!=='present')&&<button ref={reloadButton} type="button" className="plain" disabled={!!restoring}
+            onClick={e=>refreshView(e.currentTarget)}>刷新状态</button>}
           {notice&&<p role="status" className="lh-feedback">{notice}</p>}
         </>:<p role="status" className="lh-status">正在读取…</p>}
       {place!=='home'&&actionError&&<p role="alert" className="panel-error-text">{actionError}</p>}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Network } from 'lucide-react'
 import { api, message } from './api'
 
@@ -83,10 +83,28 @@ export function useLanStatus(){return useOwnerSetting<LanStatus>('/lan/status','
 export function LanSettings({state}:{state:ReturnType<typeof useLanStatus>}) {
   const id=useId()
   const { data,busy,target,error,refresh,change }=state
+  const heading=useRef<HTMLHeadingElement>(null)
+  const retryButton=useRef<HTMLButtonElement>(null)
+  const resumeRetryFocus=useRef(false)
+  useLayoutEffect(()=>{
+    if(busy||!resumeRetryFocus.current)return
+    resumeRetryFocus.current=false
+    if(document.activeElement===heading.current)retryButton.current?.focus({preventScroll:true})
+  },[busy,error,data])
+  function retry(from:HTMLButtonElement) {
+    if(busy)return
+    // Park on the section heading, not the toggle: repeating Enter must
+    // not turn a read request into a write.
+    if(document.activeElement===from && heading.current){
+      heading.current.focus({preventScroll:true})
+      resumeRetryFocus.current=document.activeElement===heading.current
+    }
+    void refresh()
+  }
   const requested=data?.requestedEnabled??data?.enabled??false
   const locationText=data?(data.enabled?data.address:data.localAddress):''
   return <section className="settings-section settings-lan" aria-labelledby={id+'-group'}>
-    <h3 className="settings-section-label" id={id+'-group'}>局域网共享</h3>
+    <h3 ref={heading} tabIndex={-1} className="settings-section-label" id={id+'-group'} onBlur={()=>{resumeRetryFocus.current=false}}>局域网共享</h3>
     <div className="settings-row" data-setting="lanAccess">
       <label className="settings-row-label" htmlFor={id}>允许局域网访问</label>
       <div className="settings-lan-action">
@@ -104,7 +122,7 @@ export function LanSettings({state}:{state:ReturnType<typeof useLanStatus>}) {
     </div>
     <p className="settings-lan-hint" id={id+'-desc'}>开启后，同一局域网内的设备可以只读查看已共享的文档。请仅在可信网络开启。</p>
     {(error||data?.error)&&<div className="settings-lan-error" role="alert">
-      <span>{data&&requested&&!data.enabled?'已设为允许，但当前未开放。':''}{error||data?.error}</span><button type="button" onClick={()=>void refresh()} disabled={busy}>重新读取</button>
+      <span>{data&&requested&&!data.enabled?'已设为允许，但当前未开放。':''}{error||data?.error}</span><button type="button" ref={retryButton} onClick={e=>retry(e.currentTarget)} disabled={busy}>重新读取</button>
     </div>}
   </section>
 }
