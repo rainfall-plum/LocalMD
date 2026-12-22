@@ -40,7 +40,22 @@ export class BufferDoc {
   get error() { return this.actionError || this.readError }
   set error(value: string) { this.actionError = value }
   draftError = ''
-  savedAt = 0
+  private receipt?: { rev: string; text: string; time: number }
+  get savedAt() {
+    const r = this.receipt
+    return r && r.rev === this.disk.baseRev && r.text === this.disk.text ? r.time : 0
+  }
+
+  // A successful write acknowledges one exact disk version. Reads that only
+  // refresh metadata/drafts must keep it; accepting another version must not.
+  private acceptDisk(snapshot: Snapshot) {
+    if (this.disk === snapshot) return // A 304 returns the prior object.
+    this.disk = snapshot
+    if (this.receipt) {
+      if (this.receipt.rev !== snapshot.baseRev || this.receipt.text !== snapshot.text) this.receipt = undefined
+      else this.receipt.text = snapshot.text // Share the accepted buffer's string.
+    }
+  }
   private renewing = false
   private needsCheck = false
   private checking = false
@@ -184,11 +199,11 @@ export class BufferDoc {
         // the base, or convergence with the local editor, is still a new
         // revision to review; unmounting the dialog would discard that buffer.
         this.conflict = incoming
-      } else if (incoming.baseRev === baseline.baseRev || incoming.text === baseline.text) {
-        this.disk = incoming
+      } else if (incoming === baseline || incoming.text === baseline.text) {
+        this.acceptDisk(incoming)
         this.conflict = undefined
       } else if (!this.dirty || incoming.text === this.text) {
-        this.disk = incoming
+        this.acceptDisk(incoming)
         this.text = incoming.text
         this.conflict = undefined
         this.cancelTimers()
@@ -291,7 +306,7 @@ export class BufferDoc {
     }
     if (!(await this.flush())) return
     if (this.conflict?.baseRev !== disk.baseRev || !this.writable) return
-    this.disk = disk
+    this.acceptDisk(disk)
     this.conflict = undefined
     this.paused = true
     if (text === undefined || text === disk.text) {
@@ -344,8 +359,8 @@ export class BufferDoc {
       if (!saved.baseRev || saved.pending) throw new Error('写入结果待确认，请重新核对磁盘文件。')
       const savedText = restore?.text ?? text
       if (restore) this.text = savedText
-      this.disk = { ...disk, text: savedText, baseRev: saved.baseRev }
-      this.savedAt = Date.now()
+      this.acceptDisk({ ...disk, text: savedText, baseRev: saved.baseRev })
+      if (!saved.unchanged) this.receipt = { rev: saved.baseRev, text: savedText, time: Date.now() }
       this.paused = false
       this.draftError = ''
       if (this.seq === seq) this.draftSeq = seq
