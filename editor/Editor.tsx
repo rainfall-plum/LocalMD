@@ -32,6 +32,7 @@ export interface EditorProps extends EditorAppearance {
   onError: (message: string) => void
   accessNote?: string
   onAccessCopy?: () => void
+  takeoverOpen?: boolean
   onAccessTakeover?: () => void
   onComposing?: (active: boolean) => void
 }
@@ -73,6 +74,19 @@ function IsolatedEditor(props: EditorProps) {
     last.current = props.value
     port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, allowMarkdownConversion: props.allowMarkdownConversion, value })
   }, [props.mode, props.readOnly, props.allowMarkdownConversion, props.value])
+
+  // A host dialog can restore the sandbox frame, but not its inner button.
+  // Only hand focus back while this document still owns the returned frame.
+  const takeoverWasOpen = useRef(false)
+  useEffect(() => {
+    const closed = takeoverWasOpen.current && !props.takeoverOpen
+    takeoverWasOpen.current = !!props.takeoverOpen
+    if (closed && props.readOnly && props.onAccessTakeover && frameRef.current &&
+        document.activeElement === frameRef.current && document.hasFocus() &&
+        !document.querySelector('dialog[open]')) {
+      port.current?.postMessage({ type: 'restoreTakeoverFocus' })
+    }
+  }, [props.takeoverOpen])
 
   const sentJump=useRef<number>(0)
   useEffect(()=>{

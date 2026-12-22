@@ -278,5 +278,11 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   }
   window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule()})
   window.addEventListener('pagehide',()=>{observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
-  return {apply,schedule,resetHeadings,ready(){positionTools();schedule()}}
+  function restoreTakeoverFocus() {
+    // The message can arrive after Tab, a pointer action or another modal.
+    if (document.hasFocus() && document.activeElement === document.body &&
+        takeover.isConnected && !takeover.hidden && takeover.getClientRects().length)
+      takeover.focus({ preventScroll: true })
+  }
+  return {apply,schedule,resetHeadings,restoreTakeoverFocus,ready(){positionTools();schedule()}}
 }

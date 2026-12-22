@@ -549,6 +549,7 @@ window.addEventListener('message', e => {
       }
       navigate(data)
     }
+    else if(data.type==='restoreTakeoverFocus')presentation.restoreTakeoverFocus()
     else if(data.type==='contextWatch')watchContextPointer(data.id)
     else if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }

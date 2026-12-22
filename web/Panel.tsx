@@ -22,10 +22,13 @@ export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, 
     const first = initialFocus?.current ?? heading.current
     first?.focus({ preventScroll: true })
     return () => {
+      const ownedFocus = el.contains(document.activeElement)
       el.close()
+      if (!ownedFocus || !document.hasFocus() || document.querySelector('dialog[open]')) return
+      if (document.activeElement !== document.body && document.activeElement !== opener && !el.contains(document.activeElement)) return
       const fallback = document.querySelector<HTMLElement>('[data-dialog-return]') ?? document.querySelector<HTMLElement>('main button:not(:disabled)')
       const restore = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : fallback
-      if (restore && !document.querySelector('dialog[open]')) restore.focus({ preventScroll: true })
+      restore?.focus({ preventScroll: true })
     }
   }, [])
   useLayoutEffect(() => {
