@@ -77,6 +77,9 @@ let composing = false
 let compositionEpoch = 0
 let loading = false
 let epoch = 0
+let anchorJumpEpoch = -1
+let waitingForSplitPreview = false
+let pendingPreviewAnchor: Parameters<ReturnType<typeof writing>>[0] | undefined
 let serial = 0
 let foldLayout:ReturnType<typeof foldSpacing>=[]
 let tableLayout:TableStyles|undefined
@@ -446,6 +449,8 @@ function mount(state: State) {
   mode = state.mode
   document.documentElement.dataset.mode=mode
   readOnly = state.readOnly
+  waitingForSplitPreview = mode === 'sv'
+  pendingPreviewAnchor = undefined
   presentation.resetHeadings()
   editor?.destroy()
   editor = new Vditor('editor', {
@@ -458,6 +463,24 @@ function mount(state: State) {
       '|','inline-code','code','link','upload','table','line'],
     toolbarConfig: {pin:true}, resize:{enable:false}, upload:{handler: files => upload(Array.from(files)), accept:'image/png,image/jpeg,image/gif,image/webp'},
     preview:{maxWidth:850, mode:'both', delay:130, actions:[], hljs:{enable:true},
+      // Restoring the textarea can fire scroll before the first preview has any
+      // height. Once the preview exists, reuse Vditor’s normal scroll mapping.
+      parse: preview => {
+        if (localEpoch !== epoch || !waitingForSplitPreview) return
+        waitingForSplitPreview = false
+        if (pendingPreviewAnchor) {
+          const jump = pendingPreviewAnchor
+          pendingPreviewAnchor = undefined
+          navigate(jump)
+          return
+        }
+        requestAnimationFrame(() => {
+          const sv = editor?.vditor.sv?.element
+          if (localEpoch === epoch && anchorJumpEpoch !== localEpoch && mode === 'sv' && !reading &&
+              sv?.isConnected && sv.scrollTop > 0 && preview.isConnected && !preview.scrollTop)
+            sv.dispatchEvent(new Event('scroll'))
+        })
+      },
       markdown:{sanitize:true}, render:{media:{enable:false}}},
     after: () => {
       if (!editor || localEpoch !== epoch) return
@@ -500,7 +523,19 @@ window.addEventListener('message', e => {
       root.classList.toggle('highlight-line',data.highlight)
       root.dataset.imageAlign=data.align
     }
-    else if(data.type==='position'||data.type==='jump')navigate(data)
+    else if(data.type==='position'||data.type==='jump'){
+      if(data.type==='jump'){
+        anchorJumpEpoch = data.anchor ? epoch : -1
+        // An explicit target takes priority over saved position. A newly mounted
+        // split view cannot resolve a heading until Vditor has parsed its preview.
+        pendingPreviewAnchor = undefined
+        if(data.anchor && waitingForSplitPreview && source.trim()){
+          pendingPreviewAnchor = data
+          return
+        }
+      }
+      navigate(data)
+    }
     else if(data.type==='contextWatch')watchContextPointer(data.id)
     else if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }
