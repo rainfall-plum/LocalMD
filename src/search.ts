@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { Worker } from 'node:worker_threads'
+import { Worker, parentPort, workerData } from 'node:worker_threads'
 import type { Storage } from './storage.js'
 import type { Hit } from './contracts.js'
 
@@ -43,24 +43,43 @@ export class SearchCache {
   }
 }
 
+// Budgets and editor offsets are UTF-16 code units. Trim only a *split pair*
+// at each edge, never normalise source text or scan/allocate the whole line.
+function splitsPair(text:string, at:number):boolean {
+  const prev=text.charCodeAt(at-1), next=text.charCodeAt(at)
+  return prev>=0xd800 && prev<=0xdbff && next>=0xdc00 && next<=0xdfff
+}
+function boundedSlice(text:string, start:number, end:number):string {
+  return text.slice(start+(splitsPair(text,start)?1:0),end-(splitsPair(text,end)?1:0))
+}
+
+export function searchHit(docId:string, line:number, value:string, found:RegExpExecArray):Hit {
+  return {docId,line,excerpt:boundedSlice(value,Math.max(0,found.index-38),found.index+100),
+    match:boundedSlice(found[0],0,100)}
+}
+
+// Load this module in the worker so regex and literal search use exactly the
+// same excerpt rules. Do not install a handler in unrelated worker threads.
+if(parentPort && workerData?.kind==='localmd-search-regex') {
+  const port=parentPort, match:RegExp=workerData.match
+  port.on('message',({text,docId}:{text:string;docId:string})=>{
+    const hits:Hit[]=[]
+    let line=0
+    for(const value of text.split('\n')){
+      line++
+      const found=match.exec(boundedSlice(value,0,2048))
+      if(!found?.[0])continue
+      hits.push(searchHit(docId,line,value,found))
+      if(hits.length>=200)break
+    }
+    port.postMessage(hits)
+  })
+}
+
 // User expressions never run on the HTTP event loop. A slow expression can
 // only hold its isolated worker until the per-document deadline.
 export function regexWorker(match:RegExp){
-  const worker=new Worker(`
-    const {parentPort,workerData}=require('node:worker_threads')
-    parentPort.on('message',({text,docId})=>{
-      const hits=[]
-      let line=0
-      for(const value of text.split('\\n')){
-        line++
-        const found=workerData.exec(value.slice(0,2048))
-        if(!found?.[0])continue
-        hits.push({docId,line,excerpt:value.slice(Math.max(0,found.index-38),found.index+100),match:found[0].slice(0,100)})
-        if(hits.length>=200)break
-      }
-      parentPort.postMessage(hits)
-    })
-  `,{eval:true,workerData:match})
+  const worker=new Worker(new URL(import.meta.url),{workerData:{kind:'localmd-search-regex',match}})
   return {
     async scan(docId:string,text:string) {
       return new Promise<Hit[]>((resolve,reject)=>{

@@ -1,4 +1,4 @@
-import { SearchCache, regexWorker } from './search.js'
+import { SearchCache, regexWorker, searchHit } from './search.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import path from 'node:path'
@@ -194,7 +194,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
           const found=match.exec(value)
           if(!found?.[0])continue
           if(hits.length>=200)break
-          hits.push({docId,line,excerpt:value.slice(Math.max(0,found.index-38),found.index+100),match:found[0].slice(0,100)})
+          hits.push(searchHit(docId,line,value,found))
         }
       }
     }
