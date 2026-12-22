@@ -20,7 +20,7 @@ function Busy({ children }: { children: ReactNode }) {
   return <span className="panel-busy" role="status"><LoaderCircle size={15} className="spin" aria-hidden="true" />{children}</span>
 }
 
-function Diff({ from, to, before, after }: { from: string; to: string; before: string; after: string }) {
+function Diff({ from, to, before, after, history = false }: { from: string; to: string; before: string; after: string; history?: boolean }) {
   const {parts,approximate} = useMemo(() => compareVersions(from, to), [from, to])
   const contentId = useId()
   const content = useRef<HTMLPreElement>(null)
@@ -38,17 +38,26 @@ function Diff({ from, to, before, after }: { from: string; to: string; before: s
     pane.scrollTop += line.top - top - inset
   }
 
-  return <div className="diff" role="region" aria-label={before + "与" + after + "的差异"}>
+  return <div className={history ? 'diff history-diff' : 'diff'} role="region" aria-label={before + "与" + after + "的差异"}>
     {from === to
       ? <p className="diff-same" role="status">两个版本的内容相同。</p>
       : <div className="legend">
-        <span className="removed">− {before}</span><span className="added">+ {after}</span>
+        {history
+          ? <><span className="removed">{before}</span><span className="added">{after}</span></>
+          : <><span className="removed">− {before}</span><span className="added">+ {after}</span></>}
         {firstIndex >= 0 && <button type="button" className="diff-jump" aria-controls={contentId} onClick={jump}>
           <ArrowDown size={14} aria-hidden="true" />跳到首处变更
         </button>}
       </div>}
     {approximate && <p className="panel-context">差异范围较大，已按区段标示；区段内可能包含未改动的行。</p>}
-    <pre id={contentId} ref={content} tabIndex={0} aria-label="差异内容">{parts.map((part, i) => <span ref={i === firstIndex ? firstChange : undefined} className={part.added ? 'added' : part.removed ? 'removed' : ''} key={i}>{part.value}</span>)}</pre>
+    <pre id={contentId} ref={content} tabIndex={0} aria-label="差异内容">{parts.map((part, i) => {
+      const kind = part.added ? 'added' : part.removed ? 'removed' : ''
+      const ref = i === firstIndex ? firstChange : undefined
+      if (!history || !kind) return <span key={i} ref={ref} className={kind}>{part.value}</span>
+      // Keep the original line endings. Signs are painted in the gutter, outside the selectable text.
+      return part.value.match(/[^\n]*\n|[^\n]+$/g)?.map((line, j) =>
+        <span key={j} ref={j === 0 ? ref : undefined} className={kind}>{line}</span>)
+    })}</pre>
   </div>
 }
 
@@ -245,7 +254,9 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
               <strong>{dateTime(entry.time)}</strong><span>{sizeOf(entry.size)}</span>
             </button>)}</div>
         </section>
-        {text !== undefined ? <Diff from={doc.text} to={text} before="当前内容" after={drafts ? '草稿' : '历史版本'} /> : !readError && <div className="panel-loading"><Busy>正在读取差异…</Busy></div>}
+        {text !== undefined ? (drafts
+          ? <Diff from={doc.text} to={text} before="当前内容" after="草稿" />
+          : <Diff history from={text} to={doc.text} before="历史版本" after="当前内容" />) : !readError && <div className="panel-loading"><Busy>正在读取差异…</Busy></div>}
       </div>}
     </div>
     {pending ? <PanelActions detail={busy ? <Busy>正在丢弃草稿…</Busy> : <p className={pending === 'delete' ? 'panel-error-text' : ''} role="status">{pending === 'delete' ? '所选草稿将永久丢弃，原文件不会改变。' : '所选版本将写入原文件，当前版本会先备份。'}</p>}>

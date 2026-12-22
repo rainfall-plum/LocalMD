@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CopyPlus, FilePenLine, FilePlus2, FolderInput, FolderOpen, FolderPlus, Search, Trash2 } from 'lucide-react'
 import type { FileAction } from '../src/contracts'
@@ -83,7 +84,19 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
       let res: {file?: Entry} | undefined
       if (trash) await ws.recycleDocument(root,source)
       else res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined})
-      done()
+      if (action === 'move' && res?.file && source.split('/').slice(0,-1).join('/') !== res.file.path.split('/').slice(0,-1).join('/')) {
+        // Let Panel return focus to the invoking row before the catalog removes it.
+        // Only follow that exact row in the file tree, never a recent item or another control.
+        flushSync(done)
+        const row = document.activeElement
+        const tree = row?.closest('.sidebar > .tree-body')
+        if (tree && row instanceof HTMLButtonElement && row.dataset.menuDoc === res.file.docId &&
+            document.hasFocus() && !document.querySelector('dialog[open]')) {
+          const parent = [root, ...source.split('/').slice(0,-1)].join('/')
+          const folder = tree.querySelector<HTMLButtonElement>(`[data-menu-folder="${CSS.escape(parent)}"]`)
+          if (folder?.getClientRects().length) folder.focus({preventScroll:true})
+        }
+      } else done()
       await ws.refresh()
       if(res?.file && (action==='create'||action==='copy'))void ws.open(res.file)
       ws.notify(labels[action]+'成功')
