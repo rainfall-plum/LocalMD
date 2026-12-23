@@ -149,6 +149,17 @@ class Workspace {
           }
         },
       })
+      window.addEventListener('pagehide', event => {
+        this.leasesSuspended = true
+        this.rememberSession()
+        for (const doc of this.tabs) { void doc.flush(); doc.release(event.persisted) }
+      })
+      window.addEventListener('pageshow', event => {
+        if (!event.persisted) return
+        this.leasesSuspended = false
+        for (const doc of this.tabs) doc.resumePage()
+        this.resync()
+      })
       await this.refresh()
       window.addEventListener('storage', event => {
         if (event.key === DOCUMENT_LINK_PREFERENCE_KEY || event.key === null) {
@@ -160,7 +171,7 @@ class Workspace {
         this.update()
       })
       window.setInterval(() => {
-        for (const doc of this.tabs) void doc.renew()
+        for (const doc of this.tabs) doc.syncLease()
       }, this.session.lease.heartbeatSeconds * 1000)
       window.setInterval(() => {
         if (!document.hidden) void this.active?.check()
@@ -176,20 +187,7 @@ class Workspace {
           event.returnValue = true
         }
       })
-      let resume: BufferDoc[] = []
-      window.addEventListener('pagehide', event => {
-        this.leasesSuspended = true
-        this.rememberSession()
-        resume = event.persisted ? this.tabs.filter(d => d.lease || d.acquiring) : []
-        for (const doc of this.tabs) { void doc.flush(); doc.release() }
-      })
-      window.addEventListener('pageshow', event => {
-        if (!event.persisted) return
-        this.leasesSuspended = false
-        for (const doc of resume) if (this.tabs.includes(doc)) doc.resumeLease()
-        resume = []
-        this.resync()
-      })
+
     } catch (error) {
       this.fatal = !this.session && error instanceof ApiError && error.status === 401
         ? '请在本机运行启动脚本 start.bat 授权此浏览器。可直接使用新开的页面；如要回到本页，请点下方按钮。'
@@ -219,7 +217,7 @@ class Workspace {
   resync() {
     this.scheduleCatalog()
     for (const doc of this.tabs) {
-      void doc.renew()
+      doc.syncLease(true)
       void doc.check()
     }
   }
@@ -402,7 +400,10 @@ class Workspace {
       this.select(doc)
       // Navigation finishes when the file is displayed, not when its independent edit lease settles.
       if (this.active === doc) onSelected?.()
-      if (disk.access === 'edit') await doc.acquire()
+      if (disk.access === 'edit') {
+        if (this.leasesSuspended) doc.resumeLease()
+        else await doc.acquire()
+      }
       return true
     } catch (error) {
       if (!silent && serial===this.openingSeq) this.notify(message(error), true)

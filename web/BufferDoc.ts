@@ -4,11 +4,11 @@ import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload
   type Draft, type Entry, type Lease, type Mode, type Snapshot } from './api'
 
 type Saving = { baseRev: string; mtimeNs: string; unchanged?: boolean; pending?: boolean }
-type LeaseRequest = { generation: number; minimumEpoch: number }
-const tabId = crypto.randomUUID()
+type LeaseRequest = { generation: number; minimumEpoch: number; tabId: string; grant?: Lease }
+type LeaseWait = 'none' | 'occupied' | 'retry' | 'blocked'
 
 // Browser fetch rejects on a dropped connection. A server refusal is different:
-// never turn a confirmed lost lease into a retry/acquire/takeover.
+// never turn an uncertain renewal into a forced takeover or a replayed save.
 const temporarilyUnavailable = (error: unknown) => error instanceof TypeError ||
   (error instanceof ApiError && (error.status >= 500 || error.status === 408 || error.status === 429))
 
@@ -63,6 +63,11 @@ export class BufferDoc {
   private pendingLease?: LeaseRequest
   private leaseGeneration = 0
   private pendingOrdinaryLease = false
+  // A new buffer/lifecycle must never reuse the owner ID of an in-flight release.
+  private tabId: string = crypto.randomUUID()
+  private leaseWait: LeaseWait = 'none'
+  private leaseCheckAt = 0
+  leaseMessage = ''
   private queuedSave = false
   private draftTimer?: number
   private maxDraftTimer?: number
@@ -84,23 +89,50 @@ export class BufferDoc {
   get currentDisk() { return this.conflict ?? this.disk }
   get writable() { return this.currentDisk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
   get editable() { return this.writable && !this.conflict && !this.restoring && !this.recycling }
-  get canTakeover() { return this.currentDisk.access === 'edit' && !this.missing && !this.recycling && !this.lease && !this.acquiring && !this.leaseUncertain }
+  private get canRequestLease() { return this.currentDisk.access === 'edit' && !this.missing && !this.recycling && !this.lease && !this.acquiring && !this.leaseUncertain }
+  get canTakeover() { return this.canRequestLease && this.leaseWait === 'occupied' }
+  get canRetryLease() { return this.canRequestLease && this.leaseWait === 'retry' }
   get label() { return fullPath(this.file) }
 
   private tryOrdinaryLease() {
     if (!this.pendingOrdinaryLease || this.acquiring || workspace.leasesSuspended) return
     this.pendingOrdinaryLease = false
-    if (this.canTakeover && workspace.tabs.includes(this)) void this.acquire(false, true)
+    if (this.canRequestLease && workspace.tabs.includes(this)) void this.acquire(false)
   }
+
+  resumePage() { this.tryOrdinaryLease() }
 
   resumeLease() {
     this.pendingOrdinaryLease = true
     this.tryOrdinaryLease()
   }
 
-  async acquire(takeover = false, recovering = false) {
+  private waiting(state: LeaseWait, detail = '') {
+    this.leaseWait = state
+    this.leaseMessage = detail
+    this.leaseCheckAt = Date.now()
+  }
+
+  // Only the visible active waiter checks again. Coalesce focus/visibility/SSE;
+  // occupied files get at most one idle check per TTL, without asking to take over.
+  syncLease(foreground = false) {
+    if (this.lease) { void this.renew(); return }
+    if (!this.canRequestLease || this.saving || this.composing || workspace.leasesSuspended || workspace.active !== this || document.hidden ||
+        (this.leaseWait === 'occupied' && workspace.modal === 'takeover') ||
+        (this.leaseWait !== 'occupied' && this.leaseWait !== 'retry')) return
+    const delay = foreground ? 1000 : 1000 * (this.leaseWait === 'occupied' ? workspace.session.lease.ttlSeconds : workspace.session.lease.heartbeatSeconds)
+    if (Date.now() - this.leaseCheckAt >= delay) this.resumeLease()
+  }
+
+  async acquire(takeover = false) {
     if (workspace.leasesSuspended || this.acquiring || this.recycling || this.missing || this.currentDisk.access !== 'edit') return
-    const request: LeaseRequest = { generation: this.leaseGeneration, minimumEpoch: 0 }
+    if (this.lease || (takeover && !this.canTakeover)) return
+    if (this.saving || this.composing) {
+      if (!takeover) this.waiting('retry', '当前操作结束后将重新核对编辑权。')
+      workspace.update()
+      return
+    }
+    const request: LeaseRequest = { generation: this.leaseGeneration, minimumEpoch: 0, tabId: this.tabId }
     this.pendingLease = request
     this.acquiring = true
     this.pendingOrdinaryLease = false
@@ -109,14 +141,25 @@ export class BufferDoc {
       !workspace.leasesSuspended && !this.missing && !this.recycling && workspace.tabs.includes(this)
     const accepts = (lease: Lease) => eligible() && lease.epoch >= request.minimumEpoch
     try {
-      const lease = await api<Lease>(this.url + '/lease', 'POST', { action: takeover ? 'takeover' : 'acquire', tabId })
+      const lease = await api<Lease>(this.url + '/lease', 'POST', { action: takeover ? 'takeover' : 'acquire', tabId: request.tabId })
       // Do not expose the token to an editor before reconciling what happened
       // while the request was in flight. Release only this exact returned grant.
+      request.grant = lease
       if (accepts(lease)) await this.check(true)
-      if (!accepts(lease) || (recovering && this.readError)) await this.returnLease(lease)
-      else { this.lease = lease; this.error = '' }
+      if (!accepts(lease) || this.readError) {
+        if (eligible()) {
+          if (lease.epoch < request.minimumEpoch) this.waiting('occupied')
+          else this.waiting('retry', '暂时无法核对文档，已暂停编辑。')
+        }
+        if (request.grant) await this.returnLease(lease, request.tabId)
+      } else { this.lease = lease; this.waiting('none'); this.error = '' }
     } catch (error) {
-      if (eligible() && !(error instanceof ApiError && error.status === 423)) this.error = message(error)
+      if (eligible()) {
+        if (error instanceof ApiError && error.status === 423 && error.code === 'LEASE_BUSY') this.waiting('occupied')
+        else if (temporarilyUnavailable(error) || error instanceof ApiError && error.code === 'FILE_MOVING')
+          this.waiting('retry', error instanceof ApiError && error.code === 'FILE_MOVING' ? message(error) : '暂时无法确认编辑权，已暂停编辑。')
+        else this.waiting('blocked', message(error))
+      }
     } finally {
       this.pendingLease = undefined
       this.acquiring = false
@@ -127,14 +170,18 @@ export class BufferDoc {
 
   onLeaseRevoked(epoch?: number) {
     if (this.pendingLease) this.pendingLease.minimumEpoch = Math.max(this.pendingLease.minimumEpoch, epoch ?? Infinity)
-    if (this.lease && (epoch === undefined || epoch > this.lease.epoch)) this.revoke()
+    if (this.lease && (epoch === undefined || epoch > this.lease.epoch)) {
+      this.loseLease()
+      this.waiting('occupied')
+      workspace.notify('其他标签页已接管，当前文档已转为只读。', true)
+    }
   }
   async renew() {
     if (!this.lease || this.renewing || this.recycling) return
     this.renewing = true
     const ticket = this.lease
     try {
-      const renewed = await api<Lease>(this.url + '/lease', 'POST', { action: 'renew', token: ticket.token, tabId })
+      const renewed = await api<Lease>(this.url + '/lease', 'POST', { action: 'renew', token: ticket.token, tabId: this.tabId })
       if (this.lease !== ticket) return
       this.lease = renewed
       if (this.leaseUncertain) { this.leaseUncertain = false; workspace.update() }
@@ -145,33 +192,50 @@ export class BufferDoc {
       }
     } catch (error) {
       if (this.lease !== ticket) return
-      if (!temporarilyUnavailable(error)) { this.revoke(message(error)); return }
+      if (!temporarilyUnavailable(error)) {
+        this.loseLease()
+        if (error instanceof ApiError && error.code === 'LEASE_LOST') {
+          // An expired token does not prove another editor exists. Ask normally;
+          // keep dirty text paused and never replay the interrupted file action.
+          this.waiting('retry', '正在重新核对编辑权。')
+          if (workspace.active === this && !document.hidden && !this.saving && !this.composing) this.resumeLease()
+        } else if (error instanceof ApiError && error.code === 'FILE_MOVING') this.waiting('retry', message(error))
+        else this.waiting('blocked', message(error))
+        workspace.update()
+        return
+      }
       // Freeze writes until the server validates precisely the same lease again.
       clearTimeout(this.saveTimer)
       this.leaseUncertain = true
       workspace.update()
     } finally { this.renewing = false }
   }
-  revoke(reason = '其他标签页已接管，当前文档已转为只读。') {
+  private loseLease() {
     this.lease = undefined
     this.leaseUncertain = false
     this.paused = true
     clearTimeout(this.saveTimer)
     void this.flush()
-    workspace.notify(reason, true)
   }
-  private returnLease(lease: Lease) {
+  private returnLease(lease: Lease, tabId: string) {
     return api(this.url + '/lease', 'POST', { action: 'release', tabId, token: lease.token }, true).catch(() => {})
   }
-  release() {
+  release(persisted = false) {
     ++this.leaseGeneration
-    this.pendingOrdinaryLease = false
+    this.pendingOrdinaryLease = persisted && (!!this.lease || this.acquiring || this.pendingOrdinaryLease)
     this.cancelTimers()
     this.leaseUncertain = false
+    if (!persisted) this.waiting('none')
+    const pending = this.pendingLease
+    if (pending?.grant) {
+      void this.returnLease(pending.grant, pending.tabId)
+      pending.grant = undefined
+    }
     if (this.lease) {
-      void this.returnLease(this.lease)
+      void this.returnLease(this.lease, this.tabId)
       this.lease = undefined
     }
+    this.tabId = crypto.randomUUID()
   }
 
   /** Keep this buffer mounted until the server has actually moved the original. */
@@ -195,7 +259,7 @@ export class BufferDoc {
     try {
       // Normal tab teardown sends release without waiting. A file operation MUST
       // wait for its acknowledgement; never take over or release a foreign lease.
-      await api(this.url + '/lease', 'POST', { action: 'release', tabId, token })
+      await api(this.url + '/lease', 'POST', { action: 'release', tabId: this.tabId, token })
       this.lease = undefined
       await move()
     } catch (error) {
@@ -247,11 +311,12 @@ export class BufferDoc {
       const incoming = await readSnapshot(this.url, current)
       this.readError = ''
       if (this.saving || this.composing || this.disk !== baseline) { this.needsCheck = true; return }
+      const wasMissing = this.missing
       this.missing = false
       this.drafts = (incoming.drafts || []).filter(d => d.branch !== this.branch)
       const lostAccess = incoming.access !== 'edit' && (current.access === 'edit' || !!this.lease)
       if (lostAccess) this.release()
-      if (current.truncated && current.access === 'read' && incoming.access === 'edit') this.pendingOrdinaryLease = true
+      if ((wasMissing || current.access === 'read') && incoming.access === 'edit' && !this.lease) this.pendingOrdinaryLease = true
       let checkpoint = lostAccess
       if (this.conflict && workspace.active === this && workspace.modal === 'conflict') {
         // The dialog owns a live, user-editable merge buffer. Disk reversion to
@@ -421,7 +486,9 @@ export class BufferDoc {
       if (restore) this.text = savedText
       this.acceptDisk({ ...disk, text: savedText, baseRev: saved.baseRev })
       if (!saved.unchanged) this.receipt = { rev: saved.baseRev, text: savedText, time: Date.now() }
-      this.paused = false
+      // A prior write can be acknowledged after its lease was lost. Record the
+      // actual commit, but do not arm a new automatic write under another grant.
+      this.paused = this.lease?.token !== lease.token || this.leaseUncertain
       this.draftError = ''
       if (this.seq === seq) this.draftSeq = seq
       else {
@@ -450,7 +517,7 @@ export class BufferDoc {
       if (this.needsCheck) { this.needsCheck = false; await this.check() }
       if (this.queuedSave) {
         this.queuedSave = false
-        if (ok && this.dirty) void this.save()
+        if (ok && this.dirty && this.lease?.token === lease.token && !this.leaseUncertain) void this.save()
       }
     }
     return ok

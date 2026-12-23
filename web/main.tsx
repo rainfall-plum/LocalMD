@@ -135,6 +135,8 @@ function Notices({ doc }: { doc: BufferDoc }) {
       : doc.leaseUncertain ? <section role="status" className="banner warn"><LockKeyhole />暂时无法确认编辑权，已暂停编辑。连接恢复后会自动核对。
           {doc.dirty && <Copy doc={doc} />}<button onClick={() => void doc.renew()}>重新核对</button></section>
         : null}
+    {doc.leaseMessage && !doc.missing && <section role="status" className="banner warn"><LockKeyhole />{doc.leaseMessage}
+      {doc.dirty && <Copy doc={doc} />}{doc.canRetryLease && <button onClick={() => doc.resumeLease()}>重新核对</button>}</section>}
     {doc.conflict && <section role="alert" className="banner warn"><AlertTriangle />检测到外部修改，已保留双方内容。<button onClick={() => ws.dialog('conflict')}>查看差异</button></section>}
     {!!doc.drafts.length && !doc.conflict && <section className="banner"><History />发现 {doc.drafts.length} 份未提交的草稿。<button onClick={() => ws.dialog('drafts')}>查看草稿</button></section>}
     {(doc.error || doc.draftError) && <section role="alert" className="banner warn"><AlertTriangle />{doc.error || doc.draftError}
@@ -160,7 +162,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const canTakeover=doc.canTakeover&&!large
   const holdingLocal=truncated&&doc.conflict&&doc.dirty
   const readonlyNote=holdingLocal?'磁盘文件超过大小限制。当前显示尚未写入原文件的本地内容。':warning||'当前文档只读'
-  const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':access!=='edit'?readonlyNote:canTakeover?'当前标签只读，其他标签可能正在编辑。':''
+  const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':access!=='edit'?readonlyNote:canTakeover?'当前标签只读：编辑权暂被占用，释放后会自动重新核对。':''
   const takeover=()=>{if(ws.active===doc && doc.canTakeover&&!large)ws.dialog('takeover')}
   const copy=()=>{if(ws.active===doc)void copyValue(doc.text, { success: '已复制正文' })}
   const showHost=large||!!(warning&&!doc.text)||view.reading||view.toolbar==='hidden'

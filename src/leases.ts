@@ -29,7 +29,7 @@ export class Leases {
     return lock
   }
   update(id:string,session:string,{action,tabId,token}:{action:string,tabId:string,token?:string}){
-    if(this.moving.has(id))fail(423,'LEASE_BUSY','正在移动文档，请稍后重试。')
+    if(this.moving.has(id))fail(423,'FILE_MOVING','正在移动文档，请稍后重试。')
     const old=this.current.get(id)
     if(action==='renew'||action==='release'){
       const lock=this.check(id,session,token)

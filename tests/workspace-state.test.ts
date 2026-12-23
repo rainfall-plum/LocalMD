@@ -5,6 +5,36 @@ import { sorted } from '../web/treeOrder'
 import { Leases } from '../src/leases'
 import * as api from '../web/api'
 
+it('separates lease expiry, live ownership and relocation without replacing another writer', async () => {
+  let now = 1000
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    const l = new Leases(5000, () => {})
+    const ordinary = (tabId: string) => {
+      const grant = l.update('D','S',{action:'acquire',tabId})
+      if (!grant.token || grant.epoch === undefined) throw Error('no grant')
+      return {token:grant.token,epoch:grant.epoch}
+    }
+    const denied = (fn: () => unknown, code: string) =>
+      expect(fn).toThrowError(expect.objectContaining({statusCode:423,code}))
+    const a = ordinary('A')
+    denied(() => ordinary('B'),'LEASE_BUSY')
+    expect(l.check('D','S',a.token,a.epoch).tabId).toBe('A')
+    now += 5001
+    denied(() => l.check('D','S',a.token,a.epoch),'LEASE_LOST')
+    const b = ordinary('B')
+    denied(() => l.update('D','S',{action:'release',tabId:'A',token:a.token}),'LEASE_LOST')
+    expect(l.check('D','S',b.token,b.epoch).tabId).toBe('B')
+    l.update('D','S',{action:'release',tabId:'B',token:b.token})
+    await l.reserve(['D'],async () => {
+      denied(() => ordinary('C'),'FILE_MOVING')
+      denied(() => l.update('D','S',{action:'takeover',tabId:'C'}),'FILE_MOVING')
+    })
+    expect(ordinary('C').epoch).toBeGreaterThan(b.epoch)
+  } finally { clock.mockRestore() }
+})
+
+
 it('regenerates only its own TOC and ignores YAML and fenced examples',()=>{
   const text='---\ntitle: Example\n---\n# 文档\n## 小节\n~~~\n## 忽略\n~~~\n## 小节'
   const next=generateContents(text)
