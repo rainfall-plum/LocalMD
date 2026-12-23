@@ -54,20 +54,43 @@ async function caseAlias(from:string,to:string) {
   })
   if(other && !other.isSymbolicLink() && identity(other)===identity(current))return identity(current)
 }
-// Request a visible Explorer surface. A successful process handoff is not a promise
-// that a desktop window has painted yet. Explorer's comma grammar needs a quoted
-// path even when the path contains no spaces; all callers supply validated paths.
-async function openExplorer(target:string, select=false) {
-  if(process.platform!=='win32')fail(400,'SYSTEM','请复制路径，在本机文件管理器中打开。')
-  try {
-    if(!process.env.SystemRoot)throw Error('Windows directory unavailable')
-    await new Promise<void>((resolve,reject)=>{
-      const child=spawn(path.join(process.env.SystemRoot!,'explorer.exe'),[(select?'/select,':'')+'"'+target+'"'],{
-        windowsVerbatimArguments:true, windowsHide:false, stdio:'ignore', shell:false
-      })
-      child.once('error',reject).once('spawn',()=>{child.unref();resolve()})
+// Never treat a spawned process as a confirmed foreground window. The
+// short-lived helper checks the exact Shell folder, selection and HWND.
+let pendingReveal:{target:string;select:boolean;result:Promise<void>}|undefined
+function openExplorer(target:string,select=false):Promise<void> {
+  // One short-lived Windows helper at a time. Double clicks share their result;
+  // never let a second launch steal focus from a still-pending request.
+  if(pendingReveal){
+    if(pendingReveal.target===target && pendingReveal.select===select)return pendingReveal.result
+    fail(429,'EXPLORER_BUSY','资源管理器正在定位上一个目标，请稍后再试。')
+  }
+  const result=requestExplorer(target,select).finally(()=>{pendingReveal=undefined})
+  pendingReveal={target,select,result}
+  return result
+}
+async function requestExplorer(target:string,select:boolean) {
+  if(process.platform!=='win32')fail(400,'SYSTEM','请复制路径后在本机文件管理器中打开。')
+  if(!process.env.SystemRoot)fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
+  const exe=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const code=await new Promise<number|null>(resolve=>{
+    const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-STA','-File',
+      path.resolve('scripts/reveal-in-explorer.ps1'),'-Target',target,'-Mode',select?'select':'folder'],
+      {windowsHide:true,shell:false,stdio:'ignore',timeout:8000})
+    child.once('error',()=>resolve(-1)).once('exit',n=>resolve(n))
+  })
+  if(code===11)fail(409,'EXPLORER_BACKGROUND','已定位目标，但 Windows 未将资源管理器切到前台。请从任务栏打开。')
+  if(code===-1 || code===1 || code===13){
+    // Preserve the original open operation if the optional Windows activation
+    // helper is unavailable or fails *before* handing off to Explorer.
+    const opened=await new Promise<boolean>(resolve=>{
+      const child=spawn(path.join(process.env.SystemRoot!,'explorer.exe'),[(select?'/select,':'')+'"'+target+'"'],
+        {windowsVerbatimArguments:true,windowsHide:false,stdio:'ignore',shell:false})
+      child.once('error',()=>resolve(false)).once('spawn',()=>{child.unref();resolve(true)})
     })
-  } catch {fail(503,'EXPLORER_UNAVAILABLE','无法启动资源管理器。请复制路径后在本机打开。')}
+    if(opened)fail(503,'EXPLORER_UNCONFIRMED','已请求打开资源管理器，尚未确认目标窗口。请查看任务栏。')
+  }
+  if(code===12 || code===null)fail(503,'EXPLORER_UNCONFIRMED','已请求打开资源管理器，尚未确认目标窗口。请查看任务栏。')
+  if(code!==0)fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
 }
 export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string) {
   let cache:SearchCache|undefined
@@ -220,7 +243,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     const {action}=data
     const root=cfg.roots.find(r=>r.id===data.root)
     if(!root)fail(404,'ROOT','找不到文档根目录')
-    return files.libraryTask(async(index,journal)=>{
+    let reveal:{target:string;select:boolean}|undefined
+    const result=await files.libraryTask(async(index,journal)=>{
       await index.requireOnlineRoot(root.id)
       if(root.access!=='edit' && action!=='reveal')fail(403,'READ_ONLY','目录只读')
       const checkDir=async(dir:string)=>{
@@ -244,7 +268,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
           const item=index.get(doc.docId)
           await checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument)
         }
-        await openExplorer(doc?from:dir,!!doc)
+        reveal={target:doc?from:dir,select:!!doc}
         return {}
       }
       const recycled=journal.recycled()
@@ -445,5 +469,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       await index.reconcile()
       return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
     }).catch(e=>{if(e.statusCode)throw e;fileError(e)})
+    // Waiting for the desktop must not hold the document write queue.
+    if(reveal)await openExplorer(reveal.target,reveal.select)
+    return result
   })
 }
