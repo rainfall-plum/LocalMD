@@ -611,27 +611,109 @@ window.addEventListener('click', e => {
     e.stopImmediatePropagation()
   }
 }, true)
+const paneForDrop=()=>mode==='wysiwyg'?editor?.vditor.wysiwyg?.element:mode==='ir'?editor?.vditor.ir?.element:undefined
+let localTextDrag=false
+window.addEventListener('dragstart', e => {
+  const pane=paneForDrop(), sel=document.getSelection()
+  localTextDrag=!!(pane&&e.target instanceof Node&&pane.contains(e.target)&&sel&&!sel.isCollapsed&&
+    sel.anchorNode&&pane.contains(sel.anchorNode)&&sel.focusNode&&pane.contains(sel.focusNode))
+},true)
+window.addEventListener('dragend',()=>{localTextDrag=false},true)
+function pointRichDrop(e:DragEvent,pane:HTMLElement):boolean {
+  // A drag caret is independent of the user's selection. Never paste a drop
+  // into the most recent Selection (which can be in an unrelated paragraph).
+  const target=e.target instanceof Element?e.target:e.target instanceof Node?e.target.parentElement:null
+  if(!pane.isContentEditable||!target||!pane.contains(target)||
+      target.closest('[contenteditable=false],button,input,textarea'))return false
+  const doc=pane.ownerDocument as Document & {
+    caretPositionFromPoint?:(x:number,y:number)=>{offsetNode:Node,offset:number}|null
+    caretRangeFromPoint?:(x:number,y:number)=>Range|null
+  }
+  const pos=doc.caretPositionFromPoint?.(e.clientX,e.clientY)
+  let range:Range|null
+  if(pos){range=doc.createRange();range.setStart(pos.offsetNode,pos.offset)}
+  else range=doc.caretRangeFromPoint?.(e.clientX,e.clientY)||null
+  if(!range||!pane.contains(range.startContainer))return false
+  const here=range.startContainer instanceof Element?range.startContainer:range.startContainer.parentElement
+  if(!here||here.closest('[contenteditable=false]'))return false
+  const selection=doc.getSelection()
+  if(!selection)return false
+  const preview=target.closest('.vditor-wysiwyg__preview'), sourcePre=preview?.previousElementSibling
+  if(preview){
+    // Plain/highlighted fence previews can live over a hidden source PRE.
+    // Map only matching literal text, never rendered diagrams/math or controls.
+    const visible=preview.querySelector(':scope > code'),source=sourcePre?.querySelector(':scope > code')
+    if(!preview.parentElement?.matches('[data-type=code-block]')||
+       !(sourcePre instanceof HTMLElement)||!sourcePre.matches('.vditor-wysiwyg__pre')||
+       !visible||!source||!visible.contains(range.startContainer)||source.textContent!==visible.textContent)return false
+    const slice=doc.createRange();slice.selectNodeContents(visible);slice.setEnd(range.startContainer,range.startOffset)
+    let offset=slice.toString().length
+    const nodes=doc.createTreeWalker(source,NodeFilter.SHOW_TEXT)
+    let n:Node|null,mapped=false
+    while((n=nodes.nextNode())){const len=n.textContent?.length||0
+      if(offset<=len){range.setStart(n,offset);mapped=true;break}offset-=len
+    }
+    if(!mapped){if(offset||source.childNodes.length)return false;range.setStart(source,0)}
+    pane.focus({preventScroll:true});sourcePre.style.display='block'
+  }else{
+    if(here.closest('.vditor-wysiwyg__preview'))return false
+    pane.focus({preventScroll:true})
+  }
+  range.collapse(true)
+  selection.removeAllRanges();selection.addRange(range)
+  return true
+}
+
 window.addEventListener('dragover', e => e.preventDefault(), true)
 for (const name of ['paste', 'drop'] as const) {
   window.addEventListener(name, (e: ClipboardEvent | DragEvent) => {
     // A popover textbox owns its native paste. A retained editor Selection is
     // not the target when the focused link/language field is handling Ctrl+V.
-    if(name==='paste' && (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
-        && !e.target.matches('textarea.vditor-sv'))return
     const data = 'clipboardData' in e ? e.clipboardData : e.dataTransfer
     if (!data) return
+    const drop='dataTransfer' in e
+    const nativeField=e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement
+    if(nativeField&&!e.target.matches('textarea.vditor-sv')){
+      // Never upload an image into a stale editor Selection behind a property
+      // field. The text field owns paste; suppress file-drop navigation.
+      if(drop&&data.files.length){e.preventDefault();e.stopImmediatePropagation()}
+      return
+    }
+    // The split source is a native textarea: Chromium can place a text drop
+    // at the real pointer and dispatch its ordinary input event itself.
+    if(drop&&!data.files.length&&mode==='sv'&&nativeField&&e.target.matches('textarea.vditor-sv')&&
+        !readOnly&&!reading&&!blocked&&!loading&&!composing)return
     e.preventDefault()
     e.stopImmediatePropagation()
-    if (!editor || readOnly || blocked) return
+    if (!editor || readOnly || blocked || reading || loading) return
+    if(drop){
+      if(composing)return
+      const pane=paneForDrop()
+      if(localTextDrag&&!data.files.length&&!e.ctrlKey&&!e.altKey){
+        // A native move may remove its source after the drop; custom rich
+        // serialization must not race that deletion or erase either range.
+        localTextDrag=false
+        if(e.dataTransfer)e.dataTransfer.dropEffect='none'
+        editor.tip('未改动原文：请用剪切和粘贴移动选区，或按住 Ctrl 拖动复制。',3600)
+        return
+      }
+      localTextDrag=false
+      if(pane&&!pointRichDrop(e,pane)){
+        editor.tip('未改动原文：请将内容拖到可编辑的文字上。',3000)
+        return
+      }
+      if(!pane&&!(mode==='sv'&&nativeField&&e.target.matches('textarea.vditor-sv')))return
+      if(e.dataTransfer&&!data.files.length)e.dataTransfer.dropEffect='copy'
+    }
     if (data.files.length) void upload(Array.from(data.files))
     else {
       const content = data.getData('text/plain')
       if (!content) return
-      if (name==='paste' && mode==='wysiwyg' && !reading) {
+      if (mode==='wysiwyg') {
         const result=pasteRichCode(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing)
         if(result!=='other'){
           if(result==='inserted')flush()
-          else editor.tip(result==='composing'?'请先完成输入法选词，再粘贴代码。':result==='cross-lines'?'未更改原文：多行粘贴的选区跨越了代码边界。请切到分屏预览后粘贴。':'未更改原文：这段代码含有此模式无法安全保留的 Markdown 标记。请切到分屏预览后粘贴。',5000)
+          else editor.tip(result==='composing'?'请先完成输入法选词，再粘贴代码。':result==='literal'?'未更改原文：此模式无法原样保留这些字符或空格。请切到分屏预览后粘贴。':result==='cross-lines'?'未更改原文：多行粘贴的选区跨越了代码边界。请切到分屏预览后粘贴。':'未更改原文：这段代码含有此模式无法安全保留的 Markdown 标记。请切到分屏预览后粘贴。',5000)
           return
         }
       }

@@ -1,6 +1,7 @@
 // Trusted Chrome keyboard/mouse regression for literal code pastes. Standalone
 // headless Chrome owns its clipboard; never use the person's OS clipboard/notes.
 import assert from 'node:assert/strict'
+import sharp from 'sharp'
 import {mkdtemp,mkdir,readFile,rm,writeFile,utimes} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
@@ -14,7 +15,7 @@ const tick=String.fromCharCode(96),fence=tick.repeat(3),bytes=s=>Buffer.from('\u
 const head='# Clipboard regression\n\n',tail='\n\n## After editor\n\nNEXT_PARAGRAPH remains.\n\nEND_SENTINEL\n'
 const original=head+fence+'text\nfirst MASK last\nNEXT_CODE_LINE\n'+fence+tail
 const rich=head+'Before '+tick+'left MASK right'+tick+' after.'+tail
-const files={'block.md':original,'inline.md':rich,'cross.md':rich.replace('Clipboard regression','Cross-code regression')}
+const files={'drop.md':original.replace('Clipboard regression','Drop regression').replace(fence+'text','Unrelated TEXT\n\n'+fence+'text'),'block.md':original,'inline.md':rich,'cross.md':rich.replace('Clipboard regression','Cross-code regression')}
 const cfg=loadConfig(path.resolve('localmd.example.yaml'))
 cfg.roots=[{id:'qa',path:notes,access:'edit'}];Object.assign(cfg.storage,{stateDir:path.join(dir,'state'),imageDir:path.join(dir,'images')})
 cfg.lan.sharesFile=path.join(dir,'shares.yaml');cfg.save.mode='manual';cfg.ui.mode='wysiwyg'
@@ -88,6 +89,41 @@ try{
   await page.keyboard.press('Control+s');await page.getByRole('button',{name:'分屏预览',exact:true}).click()
   assert.equal(await f.locator('textarea.vditor-sv:visible').inputValue(),files['cross.md'])
   assert.deepEqual(await readFile(path.join(notes,'cross.md')),bytes(files['cross.md']))
+  // A text drop is positioned by its pointer, not an earlier caret elsewhere.
+  // DevTools sends the browser's trusted drag/drop input with synthetic payload.
+  async function dropOn(needle,value,file){
+    const box=await page.locator('iframe.lmd-editor').boundingBox()
+    const target=pane.getByText(needle,{exact:false}).filter({visible:true}).last();await target.scrollIntoViewIfNeeded()
+    const at=await target.evaluate((el,needle)=>{
+      const it=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n
+      while(n=it.nextNode()){const idx=n.data.indexOf(needle);if(idx<0)continue
+        const r=document.createRange();r.setStart(n,idx);r.setEnd(n,idx+1)
+        const b=r.getBoundingClientRect();return [b.x+b.width*.18,b.y+b.height*.5]}
+      throw Error('target does not contain visible fixture text')
+    },needle)
+    const channel=await ctx.newCDPSession(page)
+    const data=file?{items:[],files:[file],dragOperationsMask:1}:{items:[{mimeType:'text/plain',data:value}],dragOperationsMask:1}
+    try{for(const type of ['dragEnter','dragOver','drop'])await channel.send('Input.dispatchDragEvent',{type,x:box.x+at[0],y:box.y+at[1],data})}finally{await channel.detach()}
+  }
+  await page.getByRole('button',{name:'所见即所得',exact:true}).click()
+  await open('drop.md');await pane.getByRole('heading',{name:'Drop regression'}).waitFor()
+  await selectCode('MASK',true);await page.keyboard.press('ArrowLeft')
+  // This stale textbox selection from a different paragraph must not be erased.
+  const originalPlace=pane.getByText('Unrelated TEXT', {exact:true})
+  await originalPlace.dblclick();await dropOn('MASK','D1\nD2')
+  let current=files['drop.md'].replace('MASK','D1\nD2MASK');await saveExpect('drop.md',current)
+  await page.reload();await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+  await pane.getByRole('heading',{name:'After editor',exact:true}).waitFor()
+  await dropOn('TEXT','COPY');current=current.replace('TEXT','COPYTEXT');await saveExpect('drop.md',current)
+  // Real file transfer uses the existing image-upload route, not plain text.
+  const img=path.join(dir,'qa-dot.png')
+  await sharp({create:{width:2,height:2,channels:3,background:'#ccc'}}).png().toFile(img)
+  await dropOn('TEXT','',img);await pane.locator('img[alt="qa-dot"]').waitFor({state:'attached'})
+  const imageSave=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.ok())
+  await page.keyboard.press('Control+s');await imageSave
+  const imageSource=(await readFile(path.join(notes,'drop.md'))).toString('utf8')
+  assert.match(imageSource,/COPY!\[qa-dot\]\([^)]+\)TEXT/);assert.ok(imageSource.includes('D2MASK'));assert.ok(imageSource.includes('END_SENTINEL'))
+
   console.log('protected unsafe cross-code multiline selection without changing source')
   console.log('PASS real Chrome clipboard: inline and fenced selections, multiline paste, Ctrl+S / undo / redo / reopen, exact original boundaries')
 }finally{try{await browser?.close()}finally{try{await service?.close()}finally{await rm(dir,{recursive:true,force:true})}}}
