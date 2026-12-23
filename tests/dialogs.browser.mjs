@@ -262,7 +262,27 @@ try {
   const other=await page.context().newPage()
   try {
     await other.setViewportSize({width:390,height:844})
+    await other.addInitScript(()=>{
+      if (self===top) return
+      // Exercise the observed Chrome ordering deterministically: the host has
+      // returned focus to the frame, but the child still reports no focus when
+      // the handback arrives. All keys, clicks and modal transitions are real.
+      const descriptor=Object.getOwnPropertyDescriptor(MessagePort.prototype,'onmessage')
+      Object.defineProperty(MessagePort.prototype,'onmessage',{...descriptor,set(handler){
+        if(typeof handler!=='function')return descriptor.set.call(this,handler)
+        return descriptor.set.call(this,function(event){
+          if(event.data?.type==='cancelTakeoverFocus' && window.__qaFocusMode==='hold')window.__qaCancelled=Date.now()<window.__qaUntil
+          if(event.data?.type!=='restoreTakeoverFocus'||!window.__qaFocusMode)return handler.call(this,event)
+          window.__qaLateFocus=true;window.__qaUntil=event.data.until
+          Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false})
+          try{return handler.call(this,event)}
+          finally{if(window.__qaFocusMode==='once'){delete document.hasFocus;window.__qaFocusMode=''}}
+        })
+      }})
+    })
     await other.goto(service.origin)
+    // Browser focus and keyboard input must target the tab used for the takeover.
+    await other.bringToFront()
     const claim=other.frameLocator('iframe.lmd-editor').getByRole('button',{name:'接管编辑',exact:true})
     await claim.click()
     const lease=other.getByRole('dialog',{name:'接管编辑权'})
@@ -271,16 +291,40 @@ try {
     const returned = async () => {
       await lease.waitFor({state:'hidden'})
       await other.waitForFunction(() => document.activeElement?.matches('iframe.lmd-editor'))
-      await claim.and(other.frameLocator('iframe.lmd-editor').locator(':focus')).waitFor({timeout:2500})
+      await claim.and(other.frameLocator('iframe.lmd-editor').locator(':focus')).waitFor({timeout:2500}).catch(async cause=>{
+        const inspect=()=>({visible:document.visibilityState,focused:document.hasFocus(),element:document.activeElement?.tagName,modal:!!document.querySelector('dialog:modal')})
+        const frames=await Promise.all(other.frames().map(frame=>frame.evaluate(inspect)))
+        throw new Error('Takeover cancellation did not return to its owning control: '+JSON.stringify(frames),{cause})
+      })
     }
     await other.keyboard.press('Shift+Tab')
-    await expectFocus(lease.getByRole('button',{name:'确认接管'}),'takeover: last action')
+    assert.ok(await lease.getByRole('button',{name:'确认接管'}).evaluate(e=>e===document.activeElement),'takeover: Shift+Tab reaches the last action before Esc')
+    // Force only the one child-side focus observation to be late.
+    const frameBody=other.frameLocator('iframe.lmd-editor').locator('body')
+    await frameBody.evaluate(()=>{window.__qaFocusMode='once';window.__qaLateFocus=false})
     await other.keyboard.press('Escape')
     await returned()
+    assert.equal(await frameBody.evaluate(()=>window.__qaLateFocus),true)
     await other.keyboard.press('Enter')
     await lease.getByRole('button',{name:'取消',exact:true}).click()
     await returned()
+    // A real action in another control revokes a pending handback. Releasing
+    // the simulated late child focus must not pull focus out of the new modal.
+    await frameBody.evaluate(()=>{window.__qaFocusMode='hold';window.__qaLateFocus=false;window.__qaCancelled=false})
     await other.keyboard.press('Enter')
+    await lease.getByRole('button',{name:'取消',exact:true}).click()
+    await lease.waitFor({state:'hidden'})
+    const child=other.frames().find(f=>f!==other.mainFrame())
+    await child.waitForFunction(()=>window.__qaLateFocus)
+    const historyButton=other.getByRole('button',{name:'版本历史',exact:true})
+    await historyButton.click()
+    const next=other.getByRole('dialog',{name:'版本历史',exact:true})
+    await next.waitFor();await child.waitForFunction(()=>window.__qaCancelled)
+    await frameBody.evaluate(()=>{window.__qaFocusMode='';delete document.hasFocus})
+    assert.ok(await next.evaluate(el=>el.contains(document.activeElement)))
+    await other.keyboard.press('Escape');await next.waitFor({state:'hidden'})
+    assert.ok(await historyButton.evaluate(e=>e===document.activeElement))
+    await claim.click()
     await lease.getByRole('button',{name:'确认接管'}).click()
     await other.getByRole('button',{name:'查看草稿',exact:true}).click()
     const drafts=other.getByRole('dialog',{name:'恢复草稿'})

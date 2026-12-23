@@ -273,16 +273,40 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     html.dataset.theme=a.theme==='dark'?'dark':'light';html.dataset.width=a.fullWidth?'full':'normal'
     html.dataset.toolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'
     accessNote.textContent=a.accessNote||'';accessNote.title=a.accessNote||''
+    if (!a.canTakeover || reader==='yes') cancelTakeoverFocus()
     copyAction.hidden=!a.canAccessCopy;takeover.hidden=!a.canTakeover
     positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
   }
   window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule()})
   window.addEventListener('pagehide',()=>{observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
-  function restoreTakeoverFocus() {
-    // The message can arrive after Tab, a pointer action or another modal.
-    if (document.hasFocus() && document.activeElement === document.body &&
-        takeover.isConnected && !takeover.hidden && takeover.getClientRects().length)
-      takeover.focus({ preventScroll: true })
+  let pendingHandback: (()=>void)|undefined
+  function cancelTakeoverFocus(){pendingHandback?.()}
+  function restoreTakeoverFocus(until:number) {
+    cancelTakeoverFocus()
+    const eligible=()=>Date.now()<until && !document.hidden && document.activeElement===document.body &&
+      takeover.isConnected && !takeover.hidden && !!takeover.getClientRects().length && !document.querySelector('dialog[open]')
+    if (!eligible()) return
+    if (document.hasFocus()) {takeover.focus({preventScroll:true});return}
+    // Chrome can report the parent iframe focused one input task before this
+    // document has focus. Listen only for this handback; never poll for focus.
+    const guard=new AbortController(), opts={signal:guard.signal}, capture={...opts,capture:true}
+    let frame=0
+    const cancel=()=>{guard.abort();clearTimeout(timer);cancelAnimationFrame(frame);pendingHandback=undefined}
+    const timer=window.setTimeout(cancel,until-Date.now())
+    pendingHandback=cancel
+    function attempt(){
+      if(!eligible()){cancel();return}
+      if(document.hasFocus()){cancel();takeover.focus({preventScroll:true})}
+    }
+    function atPaint(){cancelAnimationFrame(frame);frame=requestAnimationFrame(attempt)}
+    window.addEventListener('focus',()=>{attempt();if(!guard.signal.aborted)atPaint()},opts)
+    window.addEventListener('blur',cancel,opts)
+    window.addEventListener('pagehide',cancel,opts)
+    document.addEventListener('visibilitychange',cancel,capture)
+    document.addEventListener('pointerdown',cancel,capture)
+    document.addEventListener('keydown',cancel,capture)
+    document.addEventListener('focusin',e=>{if(e.target!==document.body)cancel()},capture)
+    atPaint()
   }
-  return {apply,schedule,resetHeadings,restoreTakeoverFocus,ready(){positionTools();schedule()}}
+  return {apply,schedule,resetHeadings,restoreTakeoverFocus,cancelTakeoverFocus,ready(){positionTools();schedule()}}
 }

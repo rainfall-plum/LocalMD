@@ -65,6 +65,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   const [audit,setAudit]=useState<Audit>()
   const [checking,setChecking]=useState(false)
   const [opening,setOpening]=useState(false)
+  const viewEpoch=useRef(0)
+  const openingFor=useRef<number|null>(null)
   const auditRequest=useRef<AbortController|null>(null)
   const body=useRef<HTMLDivElement>(null)
   const returnTo=useRef<Exclude<Place,'home'>|null>(null)
@@ -118,6 +120,8 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
   }
 
   function go(next:Place) {
+    // Returning to the same named page does not revive its old request's feedback.
+    viewEpoch.current++
     if (next !== 'home') rememberLoadingHeight()
     resumeReloadFocus.current=false
     auditRequest.current?.abort();setChecking(false)
@@ -172,10 +176,15 @@ export function LibraryHome({done,openTools}:{done:()=>void;openTools:(action:Ac
     finally{setRestoring('')}
   }
   async function openLogs(){
-    if(opening)return
+    if(openingFor.current!==null)return
+    const startedIn=viewEpoch.current
+    openingFor.current=startedIn
     setOpening(true);setActionError('')
-    try{await api('/library/logs','POST')}catch(e){setActionError(message(e))}
-    finally{setOpening(false)}
+    // Opening the OS window cannot be undone by leaving this view. Keep it single-flight
+    // until it settles, but never report an old launch failure in a different view.
+    try{await api('/library/logs','POST')}
+    catch(e){if(viewEpoch.current===startedIn)setActionError(message(e))}
+    finally{openingFor.current=null;setOpening(false)}
   }
   return <Panel title={titles[place]} focusKey={place} lightDismiss onDismiss={()=>{if(!restoring)done()}}
     leading={place==='home'?undefined:<button ref={backButton} className="icon" type="button" title="返回文库与工作区" aria-label="返回文库与工作区" disabled={!!restoring}

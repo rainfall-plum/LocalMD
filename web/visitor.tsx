@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ChevronRight, FileText, Folder, FolderOpen, PanelLeftOpen, Search, Settings2, X } from 'lucide-react'
 import { incomingDocument } from './document-links'
@@ -60,16 +60,41 @@ function Tree({ branches, current, closed, toggle, open }: {
   return <ul className="guest-tree">{branches.map(b => visit(b, 0))}</ul>
 }
 
-function Dialog({ label, close, drawer = false, children }: { label: string; close: () => void; drawer?: boolean; children: ReactNode }) {
+function Dialog({ label, close, drawer = false, onShown, children }: { label: string; close: () => void; drawer?: boolean; onShown?: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const outsidePress = useRef<number | null>(null)
-  useEffect(() => {
+  const dismiss = useRef(close)
+  dismiss.current = close
+  useLayoutEffect(() => {
     const d = ref.current!
     const previous = document.activeElement
     d.setAttribute('closedby', 'any')
-    d.showModal()
-    return () => { d.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll:true }) }
-  }, [])
+    // Chrome's sandboxed reader has a separate input surface. A DOM hit test
+    // can see the native backdrop one paint before that surface stops accepting
+    // input. Give the reader's pointer lockout a paint before exposing the dialog.
+    // Lock the previous surface immediately, including keyboard activation in
+    // the short interval before the native modal enters the top layer.
+    const background = [...(d.parentElement?.children ?? [])].filter(
+      (node): node is HTMLElement => node instanceof HTMLElement && node !== d && !node.inert)
+    for (const node of background) node.inert = true
+    const stop = new AbortController()
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.isComposing && !e.repeat && !d.open) {
+        e.preventDefault(); e.stopPropagation(); dismiss.current()
+      }
+    }, { capture:true, signal:stop.signal })
+    const show = () => { if (d.isConnected) { d.showModal(); stop.abort(); onShown?.() } }
+    let frame = 0
+    if (document.querySelector('.guest-reader')) {
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(show) })
+    } else show()
+    return () => {
+      cancelAnimationFrame(frame); stop.abort()
+      for (const node of background) node.inert = false
+      d.close()
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll:true })
+    }
+  }, [onShown])
   function hitsBackdrop(e: PointerEvent<HTMLDialogElement>) {
     if (e.target !== e.currentTarget) return false
     const r = e.currentTarget.getBoundingClientRect()
@@ -119,6 +144,10 @@ function GuestApp() {
   const theme = prefs.theme === 'system' ? systemDark ? 'dark' : 'light' : prefs.theme
   const input = useRef<HTMLInputElement>(null)
   const drawerButton = useRef<HTMLButtonElement>(null)
+  const searchOnOpen = useRef(false)
+  const drawerShown = useCallback(() => {
+    if (searchOnOpen.current) { searchOnOpen.current = false; input.current?.focus(); input.current?.select() }
+  }, [])
   const shown = catalog.status === 'ready' && active && loaded.status === 'ready' && loaded.data?.id === active.id ? loaded.data : null
   const query = normalized(q)
   const matches = useMemo(() => query
@@ -131,9 +160,9 @@ function GuestApp() {
   }
   const search = useCallback(() => {
     if (settings) return
-    if (narrow) setDrawer(true)
+    if (narrow && !drawer) { searchOnOpen.current = true; setDrawer(true); return }
     requestAnimationFrame(() => { input.current?.focus(); input.current?.select() })
-  }, [settings,narrow])
+  }, [settings,narrow,drawer])
   function choose(next: string) {
     if (incomingDocument() !== next) history.pushState(null, '', address(next))
     setId(next); setDrawer(false)
@@ -155,6 +184,7 @@ function GuestApp() {
     if (id === null && active) { history.replaceState(null, '', address(active.id)); setId(active.id) }
   }, [id, active])
   useEffect(() => { if (!narrow) setDrawer(false) }, [narrow])
+  useEffect(() => { if (!drawer) searchOnOpen.current = false }, [drawer])
   useEffect(() => { document.documentElement.dataset.theme = theme
     document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#262623' : '#f7f6f3')
   }, [theme])
@@ -185,9 +215,9 @@ function GuestApp() {
     (id !== null && !active) || loaded.status === 'denied' ? '文档未共享或已移除' :
     loaded.status === 'unavailable' ? '暂时无法读取此文档' :
     !active ? '暂无共享文档' : '正在打开文档…'
-  return <div className="guest-shell">
+  return <div className="guest-shell" data-modal-open={settings || (narrow && drawer) || undefined}>
     {!narrow && navigation}
-    {narrow && drawer && <Dialog drawer label="文档目录" close={() => setDrawer(false)}>{navigation}</Dialog>}
+    {narrow && drawer && <Dialog drawer label="文档目录" onShown={drawerShown} close={() => setDrawer(false)}>{navigation}</Dialog>}
     <main className="guest-main">
       <header className="guest-bar">
         {narrow && <button ref={drawerButton} className="guest-icon" aria-label="打开目录" aria-expanded={drawer} onClick={() => setDrawer(true)}><PanelLeftOpen size={18} aria-hidden="true"/></button>}

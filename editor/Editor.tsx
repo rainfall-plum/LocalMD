@@ -81,12 +81,27 @@ function IsolatedEditor(props: EditorProps) {
   useEffect(() => {
     const closed = takeoverWasOpen.current && !props.takeoverOpen
     takeoverWasOpen.current = !!props.takeoverOpen
-    if (closed && props.readOnly && props.onAccessTakeover && frameRef.current &&
-        document.activeElement === frameRef.current && document.hasFocus() &&
-        !document.querySelector('dialog[open]')) {
-      port.current?.postMessage({ type: 'restoreTakeoverFocus' })
+    const frame=frameRef.current, client=port.current
+    if (!closed || !props.readOnly || !props.onAccessTakeover || !frame || !client ||
+        document.activeElement!==frame || !document.hasFocus() || document.querySelector('dialog[open]')) return
+    // A native focus transfer into an opaque frame may finish after this message.
+    // The grant expires; input or a new owner in the host revokes it immediately.
+    const guard=new AbortController(), capture={capture:true,signal:guard.signal}
+    const until=Date.now()+350
+    function cancel() {
+      if (guard.signal.aborted) return
+      guard.abort(); clearTimeout(timer)
+      client!.postMessage({type:'cancelTakeoverFocus'})
     }
-  }, [props.takeoverOpen])
+    const timer=window.setTimeout(cancel,until-Date.now())
+    document.addEventListener('pointerdown',cancel,capture)
+    document.addEventListener('keydown',cancel,capture)
+    document.addEventListener('focusin',e=>{if(e.target!==frame)cancel()},capture)
+    document.addEventListener('visibilitychange',cancel,capture)
+    window.addEventListener('blur',()=>{if(!document.hasFocus())cancel()},{signal:guard.signal})
+    client.postMessage({type:'restoreTakeoverFocus',until})
+    return cancel
+  }, [props.takeoverOpen,props.readOnly,!!props.onAccessTakeover])
 
   const sentJump=useRef<number>(0)
   useEffect(()=>{

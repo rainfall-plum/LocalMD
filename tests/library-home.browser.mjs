@@ -12,6 +12,53 @@ import { loadConfig } from '../dist/server/config.js'
 const out=process.argv[2], temp=await mkdtemp(path.join(tmpdir(),'LocalMD-library-home-')), notes=path.join(temp,'notes')
 const file='设计评审与项目交接说明以及后续测试范围和交付清单.md', body='# 设计评审与交接说明\n\n## 排版记录\n\n合成测试文档。\n', retired='准备从隔离测试的回收站还原的非常长名称示例文档.md', restoredBytes='# 待还原\n\n仅用于隔离测试。\n'
 const sizes=[[1920,1080],[1440,900],[1366,768],[1024,768],[390,844]]
+// Intercept only this synthetic page's log launch: exercise the UI lifetime, never open Explorer.
+async function slowLogReplies(page,dialog,b) {
+  const usageRoute='**/api/library/usage', logRoute='**/api/library/logs'
+  const exposeLogs=async route=>{
+    const real=await route.fetch()
+    try { await route.fulfill({response:real,json:{...(await real.json()),canOpenLogs:true}}) }
+    finally { await real.dispose() }
+  }
+  let next,calls=0
+  const holdLog=route=>{
+    calls++
+    if(next){const take=next;next=undefined;take(route);return}
+    return route.fulfill({status:409,json:{message:'unexpected duplicate test launch'}})
+  }
+  await page.route(usageRoute,exposeLogs);await page.route(logRoute,holdLog)
+  try {
+    for(const place of ['stay','trash','return']){
+      const open=b('打开日志'),back=b('返回文库与工作区'),marker='LOGS_TEST_503_'+place
+      await b('存储与维护').click();await open.waitFor()
+      const before=calls,held=new Promise(resolve=>{next=resolve})
+      const request=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/library/logs')
+      await open.click();await request;const route=await held
+      assert.equal(await open.isDisabled(),true,'pending OS launch is not retried')
+      if(place!=='stay'){
+        await back.click();await b(place==='trash'?'回收站':'存储与维护').click()
+        if(place==='trash')await dialog.getByText('回收站为空',{exact:true}).waitFor()
+        else {await open.waitFor();assert.equal(await open.isDisabled(),true)}
+      }
+      const replied=page.waitForResponse(r=>r.request()===route.request())
+      await route.fulfill({status:503,json:{message:marker}})
+      assert.equal(await (await replied).finished(),null)
+      const error=dialog.getByRole('alert').filter({hasText:marker})
+      if(place==='stay')await error.waitFor()
+      else {
+        // Observe the completed response across a paint; an immediately checked DOM
+        // would allow the previous view's delayed catch to run after the assertion.
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+        assert.equal(await error.count(),0,'old log failure must not surface in '+place)
+      }
+      if(place!=='trash')await open.and(dialog.locator(':enabled')).waitFor()
+      assert.equal(calls-before,1,'exactly one OS launch attempt')
+      await back.click()
+    }
+  } finally {
+    await page.unroute(logRoute,holdLog);await page.unroute(usageRoute,exposeLogs)
+  }
+}
 let browser,service
 try {
   await mkdir(notes);await writeFile(path.join(notes,retired),restoredBytes);await writeFile(path.join(notes,file),body)
@@ -83,6 +130,14 @@ try {
       assert.equal(await b('打开日志').count(),0,'unavailable log directory stays inaccessible')
       await geometry('maintenance');await snap('maintenance')
       await b('检查文档和图片').click();await dialog.getByText(/份不可读或过大/).waitFor()
+      const auditDetails=dialog.locator('details').filter({hasText:/份不可读或过大/}),summary=auditDetails.locator('summary')
+      const active=locator=>locator.evaluate(el=>document.activeElement===el)
+      await b('导出诊断摘要').press('Tab');assert.ok(await active(summary),'Tab reaches the final native disclosure')
+      assert.equal(await auditDetails.evaluate(el=>el.open),true)
+      await page.keyboard.press('Space');assert.equal(await auditDetails.evaluate(el=>el.open),false)
+      await page.keyboard.press('Tab');assert.ok(await active(b('返回文库与工作区')),'Tab wraps from the actual last control')
+      await page.keyboard.press('Shift+Tab');assert.ok(await active(summary),'reverse wrap reaches closed disclosure')
+      await page.keyboard.press('Enter');assert.equal(await auditDetails.evaluate(el=>el.open),true)
       if (!functional) {
         const [download]=await Promise.all([page.waitForEvent('download'), b('导出诊断摘要').click()])
         const report=JSON.parse(await readFile(await download.path(),'utf8'))
@@ -119,6 +174,7 @@ try {
         await b('存储与维护').click();await dialog.getByRole('alert').filter({hasText:'统计暂不可用'}).waitFor()
         await b('重试').click();await dialog.getByText('Markdown 文档',{exact:true}).waitFor()
         await b('返回文库与工作区').click()
+        await slowLogReplies(page,dialog,b)
         // Only this disposable tab denies the write. The switch must not claim
         // a persisted new value, and must allow another attempt afterwards.
         await page.evaluate(()=>{window.__restoreStorageSet=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){

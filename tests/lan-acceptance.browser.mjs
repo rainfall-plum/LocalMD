@@ -155,14 +155,20 @@ async function uiCases(docs,empty,granted) {
       check('width-persists-after-reload',await sw.isChecked(),!before)
       await dialog.getByRole('button',{name:'关闭阅读设置'}).click();await dialog.waitFor({state:'hidden'})
       check('close-button-restores-trigger-focus',await settings.evaluate(e=>e===document.activeElement),true)
+      // Track actual input in the sandbox as well as the parent's top layer.
+      // A parent DOM hit test alone cannot catch transient compositor click-through.
+      const readerBody=read.locator('body')
+      const mark=()=>{window.__qaReaderClicks=[];document.addEventListener('pointerdown',e=>{if(e.isTrusted)window.__qaReaderClicks.push([e.clientX,e.clientY])},{capture:true})}
+      await readerBody.evaluate(mark)
       await settings.click()
       await page.waitForFunction(()=>!!document.querySelector('dialog:modal'))
       const db=await dialog.boundingBox()
-      const probe=await page.evaluate(({x,y})=>({surface:document.elementFromPoint(x,y)?.tagName,box:JSON.stringify(document.querySelector('dialog').getBoundingClientRect().toJSON())}),{x:db.x-24,y:db.y+20})
-      await page.evaluate(()=>{window.__qaBackdropEvents=[];for(const t of ['pointerdown','pointerup','click'])window.addEventListener(t,e=>window.__qaBackdropEvents.push([t,e.target?.tagName,e.clientX,e.clientY]),{once:true,capture:true})})
       await page.mouse.click(db.x-24,db.y+20)
-      try{await dialog.waitFor({state:'hidden'})}catch(error){throw new Error('Backdrop dismissal: '+JSON.stringify({run,db,probe,events:await page.evaluate(()=>window.__qaBackdropEvents)}),{cause:error})}
+      await dialog.waitFor({state:'hidden'})
+      check('backdrop-blocks-sandbox-click-through',await readerBody.evaluate(()=>window.__qaReaderClicks.length),0)
       check('backdrop-restores-trigger-focus',await settings.evaluate(e=>e===document.activeElement),true)
+      await heading(two).click()
+      check('reader-receives-real-pointer-after-close',await readerBody.evaluate(()=>window.__qaReaderClicks.length),1)
       await page.goBack();await heading(one).waitFor()
       check('browser-back-restores-previous-document',await lnk(one).getAttribute('aria-current'),'page')
       await page.goForward();await heading(two).waitFor()
@@ -175,6 +181,51 @@ async function uiCases(docs,empty,granted) {
       check('no-console-errors',consoleErrors,[])
     }catch(e){await capture(page,run+'-failure').catch(()=>{});issues.push({scope:run,error:e.message});console.error('Failed browser matrix:',run,e.message)}
     finally{await ctx.close()}
+  }
+  // Ctrl+K must open and focus the drawer even when the reader is composited.
+  for (const theme of ['light','dark']) {
+    const ctx=await browser.newContext({viewport:{width:390,height:844},locale:'zh-CN',colorScheme:theme})
+    try {
+      const p=await ctx.newPage();p.setDefaultTimeout(5500);await p.goto(origin+'/?doc='+esc(one.id))
+      const reader=p.frameLocator('iframe[title="Markdown 阅读器"]'),head=reader.getByRole('heading',{name:one.marker,exact:true}).first()
+      await head.waitFor()
+      const body=reader.locator('body'),drawer=p.getByRole('dialog',{name:'文档目录'}),settings=p.getByRole('dialog',{name:'阅读设置'})
+      await body.evaluate(()=>{window.__qaReaderClicks=0;document.addEventListener('pointerdown',e=>{if(e.isTrusted)window.__qaReaderClicks++},{capture:true})})
+      // Exercise the short pre-paint interval without relying on CPU speed.
+      // Hold only the presentation callbacks of this pending dialog; use real
+      // mouse/Escape and leave enabled UI and Chrome hit testing untouched.
+      const trigger=p.getByRole('button',{name:'阅读设置',exact:true}),triggerBox=await trigger.boundingBox()
+      await p.evaluate(()=>{
+        const raf=window.requestAnimationFrame.bind(window),caf=window.cancelAnimationFrame.bind(window)
+        const held=new Map();let next=-1
+        window.requestAnimationFrame=cb=>{
+          if(!document.querySelector('.guest-dialog:not([open])'))return raf(cb)
+          const id=next--;held.set(id,cb);return id
+        }
+        window.cancelAnimationFrame=id=>{if(!held.delete(id))caf(id)}
+        window.__releaseGuestFrame=()=>{window.requestAnimationFrame=raf;window.cancelAnimationFrame=caf;for(const cb of held.values())raf(cb);held.clear()}
+      })
+      try{
+        const clickOpener=()=>p.mouse.click(triggerBox.x+triggerBox.width/2,triggerBox.y+triggerBox.height/2)
+        await clickOpener();await p.locator('.guest-shell[data-modal-open]').waitFor()
+        compare('narrow-backdrop',theme+'/pending-interval-covered',await p.locator('.guest-main').evaluate(e=>e.inert&&!document.querySelector('dialog:modal')),true)
+        await clickOpener();await p.keyboard.press('Escape')
+        await p.locator('.guest-shell[data-modal-open]').waitFor({state:'hidden'})
+      }finally{await p.evaluate(()=>window.__releaseGuestFrame())}
+      compare('narrow-backdrop',theme+'/cancelled-pending-restores-opener',await trigger.evaluate(e=>e===document.activeElement),true)
+      for(const [name,dlg] of [['drawer',drawer],['settings',settings]]) {
+        if(name==='drawer'){
+          await p.keyboard.press('Control+k')
+          await drawer.getByRole('searchbox').and(drawer.locator(':focus')).waitFor()
+        }else await p.getByRole('button',{name:'阅读设置',exact:true}).click()
+        await p.waitForFunction(()=>!!document.querySelector('dialog:modal'))
+        const db=await dlg.boundingBox(),x=name==='drawer'?Math.ceil(db.x+db.width+8):Math.max(1,Math.floor(db.x-3)),y=name==='drawer'?220:Math.ceil(db.y+22)
+        await p.mouse.click(x,y);await dlg.waitFor({state:'hidden'})
+        compare('narrow-backdrop',theme+'/'+name+'-no-click-through',await body.evaluate(()=>window.__qaReaderClicks),0)
+      }
+      await head.click()
+      compare('narrow-backdrop',theme+'/reader-restored',await body.evaluate(()=>window.__qaReaderClicks),1)
+    }finally{await ctx.close()}
   }
   // A newly withdrawn document must disappear without the visitor reloading the page.
   const liveCtx=await browser.newContext({viewport:{width:1280,height:800}})

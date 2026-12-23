@@ -47,6 +47,8 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .guest-notice{font-size:13px;color:var(--text-secondary);background:var(--bg-sidebar);padding:6px 16px;margin:0}
 .guest-fallback{overflow:auto;padding:24px}
 .guest-fallback pre{white-space:pre-wrap;overflow-wrap:anywhere}
+/* Keep pointer input in the parent while a native modal covers the sandbox reader. */
+.guest-shell[data-modal-open] .guest-reader{pointer-events:none}
 .guest-dialog{padding:18px 22px 16px;background:var(--bg-primary);color:var(--text-primary);border:1px solid var(--border-divider);border-radius:9px;box-shadow:var(--shadow-popup);width:min(408px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto}
 .guest-dialog::backdrop{background:var(--overlay-bg)}
 .guest-dialog-title,.guest-pref-row{justify-content:space-between}

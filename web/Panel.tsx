@@ -59,8 +59,13 @@ export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, 
         e.preventDefault(); e.stopPropagation(); if (!e.repeat) onDismiss(); return
       }
       if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return
-      const items = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')].filter(el => {
-        if (!el.getClientRects().length || el.tabIndex < 0 || el.closest('[inert]')) return false
+      const items = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], details > summary:first-of-type, [tabindex="0"]')].filter(el => {
+        if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[hidden], [inert]') ||
+            !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible') return false
+        // The first summary remains reachable when its disclosure is closed; its body does not.
+        for (let closed = el.closest('details:not([open])'); closed; closed = closed.parentElement?.closest('details:not([open])') ?? null) {
+          if (!closed.querySelector(':scope > summary')?.contains(el)) return false
+        }
         if (!(el instanceof HTMLInputElement) || el.type !== 'radio' || !el.name || el.checked) return true
         return ![...e.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked')].some(radio => radio.name === el.name && radio.form === el.form)
       })
