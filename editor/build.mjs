@@ -64,6 +64,15 @@ const offline = {
           .replace(schedule, schedule + '\n        const pendingUndo = vditor.undo.takePending("' + mode + '");')
           .replace(commit, 'if (pendingUndo) ' + commit))
       }
+      if (relative === 'wysiwyg/index.ts') {
+        // Plain-text copy of a selection entirely inside one code span should
+        // contain the selected glyphs, not Markdown delimiters. Keep the
+        // upstream mixed-selection serializer and all native cut handling.
+        const old = 'codeText = "\x60" + range.toString() + "\x60";'
+        if (original.split(old).length !== 2) throw new Error('Vditor inline copy adapter changed')
+        patched.add(relative)
+        return result(original.replace(old, 'codeText = event.type === "copy" ? range.toString() : "\x60" + range.toString() + "\x60";'))
+      }
       if (relative === 'undo/index.ts') {
         const checks = ['private stackSize = 50;', 'private resetStack() {', 'public undo(vditor: IVditor) {', 'public redo(vditor: IVditor) {']
         const mutation = 'return;\n        }\n        '
@@ -208,7 +217,7 @@ const output = await build({
   minify: true, legalComments: 'inline', define: {VDITOR_VERSION: JSON.stringify(version)},
   target: ['es2022'], plugins: [offline], loader: {'.less': 'empty'}
 })
-if (patched.size !== 11) throw new Error('离线补丁未完整应用')
+if (patched.size !== 12) throw new Error('离线补丁未完整应用')
 const parts = await Promise.all(['lute/lute.min', 'icons/ant', 'i18n/zh_CN'].map(name => read(root + '/dist/js/' + name + '.js')))
 const highlight = root + '/dist/js/highlight.js'
 const highlightLicense = await read(highlight + '/LICENSE')

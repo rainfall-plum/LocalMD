@@ -1,6 +1,7 @@
 import {standaloneImageAttr} from './standalone-images'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
+import { pasteRichCode } from './code-paste'
 import {serializeIrTasks} from './ir-task-spacing'
 import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
 import Vditor from 'vditor'
@@ -613,6 +614,10 @@ window.addEventListener('click', e => {
 window.addEventListener('dragover', e => e.preventDefault(), true)
 for (const name of ['paste', 'drop'] as const) {
   window.addEventListener(name, (e: ClipboardEvent | DragEvent) => {
+    // A popover textbox owns its native paste. A retained editor Selection is
+    // not the target when the focused link/language field is handling Ctrl+V.
+    if(name==='paste' && (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+        && !e.target.matches('textarea.vditor-sv'))return
     const data = 'clipboardData' in e ? e.clipboardData : e.dataTransfer
     if (!data) return
     e.preventDefault()
@@ -622,6 +627,14 @@ for (const name of ['paste', 'drop'] as const) {
     else {
       const content = data.getData('text/plain')
       if (!content) return
+      if (name==='paste' && mode==='wysiwyg' && !reading) {
+        const result=pasteRichCode(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing)
+        if(result!=='other'){
+          if(result==='inserted')flush()
+          else editor.tip(result==='composing'?'请先完成输入法选词，再粘贴代码。':result==='cross-lines'?'未更改原文：多行粘贴的选区跨越了代码边界。请切到分屏预览后粘贴。':'未更改原文：这段代码含有此模式无法安全保留的 Markdown 标记。请切到分屏预览后粘贴。',5000)
+          return
+        }
+      }
       const table=data.types.includes('text/html') && /<table[\s>]/i.test(data.getData('text/html')) ? spreadsheet(content) : undefined
       if(table)editor.insertMD(table)
       else if (mode === 'sv') editor.insertMD(content)
