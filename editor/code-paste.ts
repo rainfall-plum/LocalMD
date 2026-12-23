@@ -15,6 +15,55 @@ export function codeLiteralRisk(clipboard:string, text:string, fenced:boolean, i
   return leading && trailing && /[^ \u200b]/.test(text) ? 'probe' : 'none'
 }
 const elementOf=(n:Node)=>n.nodeType===Node.ELEMENT_NODE?n as Element:n.parentElement
+/** Lute decodes HTML entity spellings when serializing fenced code, and
+ * its IR table serializer can interpret a pasted inline-code pipe as a new
+ * cell. Decline before mutating the selection. No parsing outside code. */
+export function lossyCodeClipboard(pane:HTMLElement, mode:'wysiwyg'|'ir', incoming:string):'entity'|'pipe'|'cell-pipe'|undefined {
+  const sel=pane.ownerDocument.getSelection()
+  if(!sel||sel.rangeCount!==1||!pane.isContentEditable)return
+  const r=sel.getRangeAt(0)
+  if(!pane.contains(r.startContainer)||!pane.contains(r.endContainer))return
+  const start=elementOf(r.startContainer),end=elementOf(r.endContainer)
+  const a=start?.closest('code'),b=end?.closest('code')
+  if(incoming.includes('|')){
+    const cell=start?.closest('td,th'),endCell=end?.closest('td,th')
+    if(mode==='ir'&&[a,b].some(c=>c?.closest('[data-type=code]')&&c.closest('td,th')))return 'pipe'
+    // In WYS a single code span is escaped by the specific code-paste path.
+    // Allow that path. Plain GFM cells can silently shift away a neighbour on
+    // the first save in either rich mode. Respect an existing escaping slash.
+    if((cell||endCell)&&!(mode==='wysiwyg'&&a&&a===b&&cell===endCell)){
+      let escapes=0
+      if(cell&&/^[\\|]/.test(incoming)){
+        const before=pane.ownerDocument.createRange()
+        before.selectNodeContents(cell);before.setEnd(r.startContainer,r.startOffset)
+        escapes=before.toString().match(/\\+$/)?.[0].length||0
+      }
+      for(const char of incoming){
+        if(char==='\\'){escapes++;continue}
+        if(char==='|'&&escapes%2===0)return 'cell-pipe'
+        escapes=0
+      }
+    }
+  }
+  if(!a||a!==b||!a.closest('[data-type=code-block]')||a.closest('[contenteditable=false]'))return
+  const original=a.textContent||''
+  if(!incoming.includes('&')&&!original.includes('&'))return
+  const upto=(n:Node,i:number)=>{const slice=pane.ownerDocument.createRange();slice.selectNodeContents(a);slice.setEnd(n,i);return slice.toString().length}
+  const left=upto(r.startContainer,r.startOffset),right=upto(r.endContainer,r.endOffset)
+  // Include both sides: pasting only "amp;" after an existing '&' (or
+  // inserting 'a' into '&mp;') creates an entity just as pasting it whole.
+  const prospective=original.slice(0,left)+incoming+original.slice(right)
+  let probe:HTMLTemplateElement|undefined
+  for(const match of prospective.matchAll(/&#(?:[0-9]+|[xX][\da-fA-F]+);|&[A-Za-z][A-Za-z\d]{1,31};/g)){
+    if(match.index!+match[0].length<=left||match.index!>=left+incoming.length)continue
+    if(match[0].startsWith('&#'))return 'entity'
+    probe??=pane.ownerDocument.createElement('template')
+    // Only the strict single reference above, never clipboard markup/HTML.
+    probe.innerHTML='<i data-ref="'+match[0]+'"></i>'
+    if(probe.content.firstElementChild?.getAttribute('data-ref')!==match[0])return 'entity'
+  }
+}
+
 export function pasteRichCode(pane:HTMLElement, clipboard:string, codec:Codec, composing=false):CodePaste {
   const sel=pane.ownerDocument.getSelection()
   if (!pane.isContentEditable || !sel || sel.rangeCount!==1) return 'other'

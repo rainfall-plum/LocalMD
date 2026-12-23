@@ -5,7 +5,7 @@ import type { FileAction } from '../src/contracts'
 import { api, message, type Entry } from './api'
 import { ChoiceSelect } from './ChoiceSelect'
 import { Panel, PanelActions } from './Panel'
-import { workspace as ws } from './workspace'
+import { workspace as ws, type FileReceipt } from './workspace'
 import { tools, type View } from './libraryToolsEvent'
 import './libraryFileActions.css'
 
@@ -13,7 +13,7 @@ const labels = { create:'新建文档', copy:'复制文档', move:'移动文档'
 const actionIcons = { create:FilePlus2, folder:FolderPlus, copy:CopyPlus, move:FolderInput, rename:FilePenLine, trash:Trash2 }
 const fileApi = '/library/files'
 
-export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;onComplete?:()=>void}) {
+export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;onComplete?:(receipt:FileReceipt)=>void}) {
   const writableRoots = ws.catalog.roots.filter(r=>r.access==='edit')
   const [root,setRoot] = useState(view.root ?? writableRoots[0]?.id ?? '')
   const source = view.path ?? ''
@@ -80,28 +80,29 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     // The synchronous lock prevents repeated keyboard submits and clicks.
     if(lock.current || !allowed)return
     lock.current=true;setBusy(true);setError('')
+    let res: {file?: Entry} | undefined
     try {
-      let res: {file?: Entry} | undefined
       if (trash) await ws.recycleDocument(root,source)
       else res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined})
-      if (action === 'move' && res?.file && source.split('/').slice(0,-1).join('/') !== res.file.path.split('/').slice(0,-1).join('/')) {
-        // Let Panel return focus to the invoking row before the catalog removes it.
-        // Only follow that exact row in the file tree, never a recent item or another control.
-        flushSync(done)
-        const row = document.activeElement
-        const tree = row?.closest('.sidebar > .tree-body')
-        if (tree && row instanceof HTMLButtonElement && row.dataset.menuDoc === res.file.docId &&
-            document.hasFocus() && !document.querySelector('dialog[open]')) {
-          const parent = [root, ...source.split('/').slice(0,-1)].join('/')
-          const folder = tree.querySelector<HTMLButtonElement>(`[data-menu-folder="${CSS.escape(parent)}"]`)
-          if (folder?.getClientRects().length) folder.focus({preventScroll:true})
-        }
-      } else onComplete()
-      await ws.refresh()
-      if(res?.file && (action==='create'||action==='copy'))void ws.open(res.file)
-      ws.notify(labels[action]+'成功')
-    } catch(e){setError(message(e))}
-    finally{lock.current=false;setBusy(false)}
+    } catch(e){
+      setError(message(e));lock.current=false;setBusy(false)
+      return
+    }
+    const receipt:FileReceipt={label:labels[action],file:action==='create'||action==='copy'?res?.file:undefined}
+    if (action === 'move' && res?.file && source.split('/').slice(0,-1).join('/') !== res.file.path.split('/').slice(0,-1).join('/')) {
+      // Let Panel return focus to the invoking row before the catalog removes it.
+      // Only follow that exact row in the file tree, never a recent item or another control.
+      flushSync(done)
+      const row = document.activeElement
+      const tree = row?.closest('.sidebar > .tree-body')
+      if (tree && row instanceof HTMLButtonElement && row.dataset.menuDoc === res.file.docId &&
+          document.hasFocus() && !document.querySelector('dialog[open]')) {
+        const parent = [root, ...source.split('/').slice(0,-1)].join('/')
+        const folder = tree.querySelector<HTMLButtonElement>(`[data-menu-folder="${CSS.escape(parent)}"]`)
+        if (folder?.getClientRects().length) folder.focus({preventScroll:true})
+      }
+    } else flushSync(()=>onComplete(receipt))
+    ws.fileCommitted(receipt)
   }
   const pathHint = action==='rename' && view.folder ? '文件夹只能在同一目录内改名。请先关闭其中已打开的编辑标签。' :
     action==='move'||action==='rename' ? '请先关闭相关编辑标签。更改路径后，请检查文档中的相对链接。' :

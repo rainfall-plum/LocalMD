@@ -10,7 +10,8 @@ export { BufferDoc } from './BufferDoc'
 
 type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number }
 export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'images' | 'settings'
-export type Notice = { text: string; error: boolean; file?: Entry }
+export type FileReceipt = {label:string;file?:Entry}
+export type Notice = { text: string; error: boolean; file?: Entry; receipt?: FileReceipt; catalogRetry?: 'available'|'pending' }
 
 class Workspace {
   session!: Session
@@ -54,6 +55,9 @@ class Workspace {
   private catalogTimer?: number
   private toastTimer?: number
   private refreshSeq = 0
+  private appliedRefreshSeq = 0
+  private viewSeq = 0
+  private lastFileReceipt?: FileReceipt
   private openingSeq = 0
   leasesSuspended = false
   private recyclingIds = new Set<string>()
@@ -68,12 +72,43 @@ class Workspace {
     this.listeners.forEach(fn => fn())
   }
   notify(text: string, error = false, file?: Entry) {
+    this.showNotice({text,error,file})
+  }
+  private showNotice(notice:Notice) {
     clearTimeout(this.toastTimer)
-    this.notice = { text, error, file }
+    this.notice = notice
+    if(!notice.catalogRetry)
+      this.toastTimer = window.setTimeout(() => { this.notice = undefined; this.update() }, notice.error || notice.file ? 8000 : 3400)
     this.update()
-    this.toastTimer = window.setTimeout(() => { this.notice = undefined; this.update() }, error || file ? 8000 : 3400)
+  }
+  // The mutation has already committed. Reads may fail or arrive after the user
+  // changes documents; neither a catalog retry nor an automatic open repeats the POST.
+  fileCommitted(receipt:FileReceipt) {
+    this.lastFileReceipt=receipt
+    this.showNotice({text:receipt.label+'成功',error:false,file:receipt.file,receipt})
+    if(receipt.file){
+      const view=this.viewSeq
+      void this.open(receipt.file,false,undefined,()=>this.viewSeq===view&&!this.modal&&!this.closeReview&&!document.querySelector('dialog[open]'))
+    }
+    void this.refresh().catch(e=>this.catalogReadError(e,receipt))
+  }
+  private catalogReadError(error:unknown,receipt?:FileReceipt) {
+    if(!receipt){
+      // A background read started before a newer operation must not overwrite its receipt.
+      if(!this.notice?.receipt)this.notify(message(error),true)
+      return
+    }
+    if(receipt!==this.lastFileReceipt || (this.notice && this.notice.receipt!==receipt))return
+    this.showNotice({text:receipt.label+'成功，但目录暂未刷新：'+message(error),error:true,file:receipt.file,receipt,catalogRetry:'available'})
+  }
+  retryFileCatalog(receipt:FileReceipt) {
+    const notice=this.notice
+    if(notice?.receipt!==receipt || notice.catalogRetry!=='available')return
+    this.showNotice({...notice,catalogRetry:'pending'})
+    void this.refresh().catch(e=>this.catalogReadError(e,receipt))
   }
   dialog(kind?: DialogKind) {
+    if(kind!==this.modal)this.viewSeq++
     const reviewed = this.modal === 'conflict' && kind !== 'conflict' ? this.active : undefined
     this.modal = kind
     this.update()
@@ -211,7 +246,8 @@ class Workspace {
     if (this.catalogTimer) return
     this.catalogTimer = window.setTimeout(() => {
       this.catalogTimer = undefined
-      void this.refresh().catch(e => this.notify(message(e), true))
+      const receipt=this.notice?.receipt
+      void this.refresh().catch(e => this.catalogReadError(e,receipt))
     }, 250)
   }
   resync() {
@@ -223,8 +259,17 @@ class Workspace {
   }
   async refresh() {
     const serial = ++this.refreshSeq
-    const catalog = await api<Catalog & {instanceId:string;eventSeq:number}>('/catalog')
-    if (serial !== this.refreshSeq) return
+    const receipt=this.notice?.receipt
+    const catalog = await api<Catalog & {instanceId:string;eventSeq:number}>('/catalog').catch(e=>{
+      if(serial<this.appliedRefreshSeq)return undefined
+      throw e
+    })
+    if (!catalog || serial !== this.refreshSeq) return
+    this.appliedRefreshSeq=serial
+    if(receipt && this.notice?.receipt===receipt && this.notice.catalogRetry){
+      clearTimeout(this.toastTimer)
+      this.notice=undefined
+    }
     if(this.instance===catalog.instanceId && this.seq>catalog.eventSeq)this.scheduleCatalog()
     this.seq=catalog.eventSeq
     this.instance=catalog.instanceId
@@ -248,7 +293,7 @@ class Workspace {
       const file=byId.get(preference.slice(4))
       this.opened=true
       if(file)await this.open(file)
-      else this.notify('指定的启动文档不可用，请从文库重新选择。',true)
+      else this.notify('指定的启动文档不可用，请到「设置 → 工作区 → 启动时」重新选择。',true)
       return
     }
     if(preference==='resume'){
@@ -283,7 +328,7 @@ class Workspace {
       if (!this.active && !this.opening) this.notify('没有可打开的文档，请检查文件编码和访问权限。', true)
     } else if (!this.loading) {
       const fresh = catalog.docs.filter(file => !previous.has(file.docId))
-      if (fresh.length) this.notify(fresh.length === 1 ? '刚发现 ' + nameOf(fresh[0]) : '刚发现 ' + fresh.length + ' 份文档', false, fresh[0])
+      if (fresh.length && !this.notice?.receipt && !receipt) this.notify(fresh.length === 1 ? '刚发现 ' + nameOf(fresh[0]) : '刚发现 ' + fresh.length + ' 份文档', false, fresh[0])
     }
   }
   back:string[]=[]
@@ -347,6 +392,7 @@ class Workspace {
       this.notify('请先完成正在输入的文字，再切换文档。')
       return
     }
+    this.viewSeq++
     if(!this.navigating && this.active && doc && this.active!==doc){
       this.back=[...this.back.slice(-99),this.active.id]
       this.forward=[]
@@ -378,7 +424,7 @@ class Workspace {
     }
     return true
   }
-  async open(file: Entry, silent = false, onSelected?: () => void) {
+  async open(file: Entry, silent = false, onSelected?: () => void, stillWanted?: () => boolean) {
     if (!this.canOpen(file)) return false
     const serial = ++this.openingSeq
     this.opening = undefined
@@ -388,7 +434,7 @@ class Workspace {
     this.update()
     try {
       const disk = await readSnapshot(docPath(file.docId))
-      if (serial !== this.openingSeq || !this.canOpen(file)) return false
+      if (serial !== this.openingSeq || (stillWanted && !stillWanted()) || !this.canOpen(file)) return false
       const doc = new BufferDoc(file, disk, this.allowMarkdownConversion)
       if(existing) {
         const i=this.tabs.indexOf(existing)
@@ -406,7 +452,7 @@ class Workspace {
       }
       return true
     } catch (error) {
-      if (!silent && serial===this.openingSeq) this.notify(message(error), true)
+      if (!silent && serial===this.openingSeq && (!stillWanted || stillWanted())) this.notify(message(error), true)
       return false
     } finally {
       if (serial === this.openingSeq) this.opening = undefined

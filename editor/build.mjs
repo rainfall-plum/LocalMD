@@ -64,6 +64,18 @@ const offline = {
           .replace(schedule, schedule + '\n        const pendingUndo = vditor.undo.takePending("' + mode + '");')
           .replace(commit, 'if (pendingUndo) ' + commit))
       }
+      if (relative === 'toolbar/EditMode.ts') {
+        // initUI calls setEditMode with source text; interactive mode changes
+        // pass an Event. Seed the first snapshot after rendering that text,
+        // before the editor announces readiness. An early keystroke would
+        // otherwise replace the pending baseline in the 90 ms typing batch.
+        const at = '    vditor.undo.resetIcon(vditor);'
+        if (original.split(at).length !== 2) throw new Error('Vditor initial undo boundary changed')
+        patched.add(relative)
+        return result(original.replace(at,
+          '    if (typeof event === "string" && vditor.undo.takePending(vditor.currentMode)) {\n' +
+          '        vditor.undo.addToUndoStack(vditor);\n    }\n' + at))
+      }
       if (relative === 'wysiwyg/index.ts') {
         // Plain-text copy of a selection entirely inside one code span should
         // contain the selected glyphs, not Markdown delimiters. Keep the
@@ -102,29 +114,29 @@ const offline = {
         const caretRestore = 'if (setFocus && cloneRange) {'
         if (!js.includes(caretRestore)) throw new Error('Vditor undo caret adapter changed')
         js = js.replace(caretRestore, 'if (setFocus && cloneRange && !document.activeElement?.closest(".vditor-toolbar__item")?.firstElementChild?.matches("button[data-type=headings]")) {')
-        // An IR history entry can lack its caret bookmark. Resolve the prior
+        // A rich history entry can lack its caret bookmark. Resolve the prior
         // caret in the rebuilt editor, rather than placing it outside the PRE
         // and silently dropping the next keystroke.
         const diffRestore = 'private renderDiff(state: DiffMatchPatch.patch_obj[], vditor: IVditor, isRedo: boolean = false) {'
         const outsideCaret = 'const range = getSelection().getRangeAt(0);\n                range.setEndBefore(vditor[vditor.currentMode].element);\n                range.collapse(false);'
-        if (!js.includes(diffRestore) || !js.includes(outsideCaret)) throw new Error('Vditor IR undo caret fallback changed')
+        if (!js.includes(diffRestore) || !js.includes(outsideCaret)) throw new Error('Vditor rich undo caret fallback changed')
         js = js.replace(diffRestore, diffRestore + `
-        const irElement = vditor.currentMode === "ir" ? vditor.ir.element : undefined;
-        const irPath: Array<{index:number;kind:string}> = [];
-        const previous = irElement ? getSelection() : undefined;
+        const richElement = vditor.currentMode === "sv" ? undefined : vditor[vditor.currentMode].element;
+        const richPath: Array<{index:number;kind:string}> = [];
+        const previous = richElement ? getSelection() : undefined;
         let point = previous?.focusNode;
         const offset = previous?.focusOffset || 0;
-        const inside = point && irElement?.contains(point);
+        const inside = point && richElement?.contains(point);
         if (inside) {
-            while (point !== irElement && point.parentNode) {
-                irPath.unshift({index:Array.from(point.parentNode.childNodes).indexOf(point as ChildNode), kind:point.nodeName});
+            while (point !== richElement && point.parentNode) {
+                richPath.unshift({index:Array.from(point.parentNode.childNodes).indexOf(point as ChildNode), kind:point.nodeName});
                 point = point.parentNode;
             }
         }`)
-          .replace(outsideCaret, `if (irElement) {
-                    let restored: Node = irElement;
+          .replace(outsideCaret, `if (richElement) {
+                    let restored: Node = richElement;
                     let matched = inside;
-                    for (const {index, kind} of irPath) {
+                    for (const {index, kind} of richPath) {
                         const child = restored.childNodes[index];
                         if (!child || child.nodeName !== kind) {
                             matched = false;
@@ -132,12 +144,20 @@ const offline = {
                         }
                         restored = child;
                     }
+                    // A rebuilt node at the same path may now be hidden or
+                    // part of a non-editable preview. Use an editable endpoint
+                    // instead of manufacturing a caret outside the editor.
+                    const target = restored.nodeType === Node.ELEMENT_NODE ? restored as HTMLElement : restored.parentElement;
+                    if (!target?.isContentEditable || !target.getClientRects().length ||
+                        (restored.nodeType !== Node.TEXT_NODE && restored.nodeType !== Node.ELEMENT_NODE)) {
+                        matched = false;
+                    }
                     const caret = document.createRange();
                     if (matched) {
                         const length = restored.nodeType === Node.TEXT_NODE ? restored.textContent.length : restored.childNodes.length;
                         caret.setStart(restored, Math.min(offset, length));
                     } else {
-                        caret.selectNodeContents(irElement);
+                        caret.selectNodeContents(richElement);
                     }
                     caret.collapse(Boolean(matched));
                     setSelectionFocus(caret);
@@ -217,7 +237,7 @@ const output = await build({
   minify: true, legalComments: 'inline', define: {VDITOR_VERSION: JSON.stringify(version)},
   target: ['es2022'], plugins: [offline], loader: {'.less': 'empty'}
 })
-if (patched.size !== 12) throw new Error('离线补丁未完整应用')
+if (patched.size !== 13) throw new Error('离线补丁未完整应用')
 const parts = await Promise.all(['lute/lute.min', 'icons/ant', 'i18n/zh_CN'].map(name => read(root + '/dist/js/' + name + '.js')))
 const highlight = root + '/dist/js/highlight.js'
 const highlightLicense = await read(highlight + '/LICENSE')

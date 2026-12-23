@@ -2,7 +2,7 @@ import {bindFenceClick,caretAtPoint,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
-import { pasteRichCode } from './code-paste'
+import { lossyCodeClipboard, pasteRichCode } from './code-paste'
 import {serializeIrTasks} from './ir-task-spacing'
 import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
 import Vditor from 'vditor'
@@ -694,6 +694,14 @@ for (const name of ['paste', 'drop'] as const) {
     else {
       const content = data.getData('text/plain')
       if (!content) return
+      if(mode==='wysiwyg'||mode==='ir'){
+        const hazard=lossyCodeClipboard(editor.vditor[mode]!.element,mode,content)
+        if(hazard){
+          editor.tip(hazard==='cell-pipe'?'未更改原文：未转义的竖线会被当成表格分隔符，可能改变相邻单元格。请在分屏源码中用反斜线转义竖线。':hazard==='pipe'?'未更改原文：即时渲染会把这段代码里的竖线当成表格分隔符。请改用所见即所得粘贴，或在分屏源码中转义竖线。':'未更改原文：此模式会改变代码中的 HTML 实体字面值。请切到分屏预览再粘贴。',5000)
+          return
+        }
+      }
+
       if (mode==='wysiwyg') {
         const result=pasteRichCode(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing)
         if(result!=='other'){

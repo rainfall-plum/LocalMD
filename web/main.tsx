@@ -408,6 +408,8 @@ function Toast({notice}:{notice:NonNullable<typeof ws.notice>}){
       <span>{notice.text}</span>
     </div>
     <div className="toast-actions">
+      {notice.catalogRetry&&<button className="toast-open" aria-disabled={notice.catalogRetry==='pending'}
+        onClick={()=>ws.retryFileCatalog(notice.receipt!)}>{notice.catalogRetry==='pending'?'正在刷新…':'重试目录'}</button>}
       {notice.file&&<button className="toast-open" onClick={()=>{const file=notice.file;dismiss();if(file)void ws.open(file)}}>打开</button>}
       <button className="icon" title="关闭提示" aria-label="关闭提示" onClick={dismiss}><X aria-hidden="true"/></button>
     </div>

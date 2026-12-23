@@ -62,8 +62,13 @@ if(p.op==='read-only'){
  await page.keyboard.press('R');
  await page.keyboard.press('Control+y');await delay(170);
  assert.equal(await content(),withR,'redo after a new pending edit must not restore the old branch');
+ // Persist the actual replacement branch, then undo it and persist the original.
+ // A keydown outside the editable surface is not proof of input into the target.
+ const replacement=src.replace('EditToken','EditTokenR');
+ await page.keyboard.press('Control+s');assert.ok(await wf(file,replacement),'new R branch was not saved to its exact Markdown position');r.branchSaved=true;
  await page.keyboard.press('Control+z');await restored(base,'new edit must be undoable');
- assert.equal(await fs.readFile(file,'utf8'),src);r.pass=true;
+ await page.keyboard.press('Control+s');assert.ok(await wf(file,src),'undo after branch save changed unrelated Markdown');
+ await page.reload();await ready();await mode('sv');assert.equal(await area.inputValue(),src);r.branchReopened=true;r.pass=true;
 }else if(p.op==='non-editor-input'){
  await f.locator('.vditor-wysiwyg__preview code').first().click();
  await f.getByRole('button',{name:'代码语言',exact:true}).click();

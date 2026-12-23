@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ke
 import { Database, FolderOpen, Network, PanelsTopLeft, PencilLine, SunMoon } from 'lucide-react'
 import type { ThemePreference } from './theme'
 import type { ToolbarMode } from './navPrefs'
-import { workspace as ws } from './workspace'
+import { workspace as ws, type FileReceipt } from './workspace'
 import { CopyPath } from './filePaths'
 import { LanSettings, useLanStatus, type LanStatus } from './lanControls'
 import { policyLabels, preferenceLabels, settingsCategories, type CategoryId, type PolicyId, type PreferenceId } from './settingsIndex'
@@ -78,12 +78,14 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
   const lan=useLanStatus(serviceVisited)
   const prefs=useWorkspacePreferences(),logs=useLogLaunch()
   const [child,setChild]=useState<SettingsAction>(), returnAction=useRef<SettingsAction|undefined>(undefined)
+  const folderReceipt=useRef<FileReceipt|undefined>(undefined)
+  const folderNotice=folderReceipt.current && ws.notice?.receipt===folderReceipt.current ? ws.notice : undefined
   const returnButton=useRef<HTMLButtonElement>(null),opener=useRef(document.activeElement instanceof HTMLElement?document.activeElement:null)
   const busy=useRef(false),[writeBusy,setWriteBusy]=useState(false)
   const setStorageBusy=(value:boolean)=>{busy.current=value;setWriteBusy(value)}
   const done=()=>{if(!busy.current)ws.dialog()}
   const select=(id:CategoryId)=>{if(busy.current)return;if(id==='service')setServiceVisited(true);setActive(id)}
-  function startChild(action:SettingsAction){returnAction.current=action;setChild(action)}
+  function startChild(action:SettingsAction){folderReceipt.current=undefined;returnAction.current=action;setChild(action)}
 
   const linksRef=useRef<HTMLDivElement>(null)
   const [storageErrors,setStorageErrors]=useState<Partial<Record<PreferenceId,string>>>({})
@@ -185,7 +187,7 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
   // document tools so cancel can return to the real initiating control.
   if(child==='search')return <FullSearch view={{}} done={()=>setChild(undefined)} onNavigate={()=>{done();onNavigate()}}/>
   if(child)return <FileTools view={{action:child}} done={()=>setChild(undefined)}
-    onComplete={()=>{if(child==='folder')setChild(undefined);else{done();onNavigate()}}}/>
+    onComplete={receipt=>{if(child==='folder'){folderReceipt.current=receipt;setChild(undefined)}else{done();onNavigate()}}}/>
   return <Panel variant="settings" lightDismiss title="设置" onDismiss={done} returnFocus={opener}
     initialFocus={returnAction.current?returnButton:undefined}>
   <div className="settings-surface">
@@ -206,7 +208,16 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
         id={uid+'-panel-'+category.id} aria-labelledby={uid+'-tab-'+category.id}>
         {selected&&<>
           <h3 className="settings-category-title">{category.label}</h3>
-          {category.id==='documents'&&<DocumentActions open={startChild} returnAction={returnAction.current} returnRef={returnButton}/>}
+          {category.id==='documents'&&<>
+            <DocumentActions open={startChild} returnAction={returnAction.current} returnRef={returnButton}/>
+            {folderNotice&&<div className="settings-footnote" data-error={folderNotice.error?'':undefined}>
+              <span role={folderNotice.error?'alert':'status'}>{folderNotice.text}</span>{' '}
+              {folderNotice.catalogRetry&&<button className="plain" aria-disabled={folderNotice.catalogRetry==='pending'}
+                onClick={e=>{if(document.activeElement===e.currentTarget)returnButton.current?.focus({preventScroll:true});ws.retryFileCatalog(folderNotice.receipt!)}}>
+                {folderNotice.catalogRetry==='pending'?'正在刷新…':'重试目录'}
+              </button>}
+            </div>}
+          </>}
           {category.preferences.map(preferenceRow)}
           {category.id==='editor'&&<WritingSettings state={prefs} done={done}/>}
           {category.id==='workspace'&&<WorkspaceSettings state={prefs} done={done}/>}
