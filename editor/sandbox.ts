@@ -1,3 +1,4 @@
+import {bindFenceClick,caretAtPoint,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
@@ -611,6 +612,7 @@ window.addEventListener('click', e => {
     e.stopImmediatePropagation()
   }
 }, true)
+bindFenceClick(root,()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing)
 const paneForDrop=()=>mode==='wysiwyg'?editor?.vditor.wysiwyg?.element:mode==='ir'?editor?.vditor.ir?.element:undefined
 let localTextDrag=false
 window.addEventListener('dragstart', e => {
@@ -625,36 +627,18 @@ function pointRichDrop(e:DragEvent,pane:HTMLElement):boolean {
   const target=e.target instanceof Element?e.target:e.target instanceof Node?e.target.parentElement:null
   if(!pane.isContentEditable||!target||!pane.contains(target)||
       target.closest('[contenteditable=false],button,input,textarea'))return false
-  const doc=pane.ownerDocument as Document & {
-    caretPositionFromPoint?:(x:number,y:number)=>{offsetNode:Node,offset:number}|null
-    caretRangeFromPoint?:(x:number,y:number)=>Range|null
-  }
-  const pos=doc.caretPositionFromPoint?.(e.clientX,e.clientY)
-  let range:Range|null
-  if(pos){range=doc.createRange();range.setStart(pos.offsetNode,pos.offset)}
-  else range=doc.caretRangeFromPoint?.(e.clientX,e.clientY)||null
+  const doc=pane.ownerDocument
+  let range=caretAtPoint(doc,e.clientX,e.clientY)
   if(!range||!pane.contains(range.startContainer))return false
   const here=range.startContainer instanceof Element?range.startContainer:range.startContainer.parentElement
   if(!here||here.closest('[contenteditable=false]'))return false
   const selection=doc.getSelection()
   if(!selection)return false
-  const preview=target.closest('.vditor-wysiwyg__preview'), sourcePre=preview?.previousElementSibling
+  const preview=target.closest('.vditor-wysiwyg__preview')
   if(preview){
-    // Plain/highlighted fence previews can live over a hidden source PRE.
-    // Map only matching literal text, never rendered diagrams/math or controls.
-    const visible=preview.querySelector(':scope > code'),source=sourcePre?.querySelector(':scope > code')
-    if(!preview.parentElement?.matches('[data-type=code-block]')||
-       !(sourcePre instanceof HTMLElement)||!sourcePre.matches('.vditor-wysiwyg__pre')||
-       !visible||!source||!visible.contains(range.startContainer)||source.textContent!==visible.textContent)return false
-    const slice=doc.createRange();slice.selectNodeContents(visible);slice.setEnd(range.startContainer,range.startOffset)
-    let offset=slice.toString().length
-    const nodes=doc.createTreeWalker(source,NodeFilter.SHOW_TEXT)
-    let n:Node|null,mapped=false
-    while((n=nodes.nextNode())){const len=n.textContent?.length||0
-      if(offset<=len){range.setStart(n,offset);mapped=true;break}offset-=len
-    }
-    if(!mapped){if(offset||source.childNodes.length)return false;range.setStart(source,0)}
-    pane.focus({preventScroll:true});sourcePre.style.display='block'
+    const hit=sourceFencePoint(preview,range)
+    if(!hit)return false
+    pane.focus({preventScroll:true});hit.pre.style.display='block';range=hit.range
   }else{
     if(here.closest('.vditor-wysiwyg__preview'))return false
     pane.focus({preventScroll:true})
