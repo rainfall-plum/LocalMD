@@ -30,7 +30,13 @@ function relative(value: unknown, folder: boolean): string | undefined {
   return parts.join('/');
 }
 const validRoot = (v: unknown): v is string => typeof v === 'string' && /^[\p{L}\d_-]{1,64}$/u.test(v);
-const key = (r: string, p: string) => r + '\0' + norm(p);
+// A grant must not use the broad legacy Unicode fold: NTFS can contain
+// both K and the Kelvin sign, or dotted-I and i+combining dot.
+const grantPath=(p:string)=>process.platform==='win32'?p.replace(/[A-Z]/g,c=>c.toLowerCase()):p;
+const key = (r: string, p: string) => r + '\0' + grantPath(p);
+// Existing exclusions stay conservative; never reinterpret a denied path
+// as allowed merely because the grant comparator became narrower.
+const denyKey=(r:string,p:string)=>r+'\0'+norm(p);
 
 function validate(value: unknown): SharePolicy {
   if (!isMap(value) || Object.keys(value).length !== 5 || value.version !== 1 || typeof value.enabled !== 'boolean') return invalid();
@@ -62,7 +68,7 @@ function index(value: SharePolicy): Index {
   let ix = indices.get(value);
   if (!ix) {
     const make = (name: List) => new Set(value[name].map(ref => key(ref.root, ref.path)));
-    ix = { files: make('files'), folders: make('folders'), excludeFiles: make('excludeFiles') };
+    ix = { files: make('files'), folders: make('folders'), excludeFiles:new Set(value.excludeFiles.map(ref=>denyKey(ref.root,ref.path))) };
     // Only cache snapshots produced by this store; a caller-provided object can be mutable.
     if (Object.isFrozen(value) && lists.every(n => Object.isFrozen(value[n]))) indices.set(value, ix);
   }
@@ -83,7 +89,7 @@ export function allows(value: SharePolicy, root: string, filename: string): bool
   const p = relative(filename, false);
   if (!validRoot(root) || !p) return false;
   const ix = index(value), id = key(root, p);
-  return !ix.excludeFiles.has(id) && (ix.files.has(id) || covered(ix.folders, root, p));
+  return !ix.excludeFiles.has(denyKey(root,p)) && (ix.files.has(id) || covered(ix.folders, root, p));
 }
 
 /** Scope of a folder rule; file exceptions always take precedence in allows(). */
@@ -236,6 +242,8 @@ export class LanPolicy {
       if (allows(current, root, p) === allowed) return false;
       const inherits = covered(index(current).folders, root, p);
       const id = key(root, p);
+      if(allowed && current.excludeFiles.some(ref=>denyKey(ref.root,ref.path)===denyKey(root,p) && key(ref.root,ref.path)!==id))
+        fail(409,'SHARE_PATH_CONFLICT','另一个 Unicode 拼写有拒绝规则，无法确认此开放操作；请核对共享配置。');
       for (const name of ['files', 'excludeFiles'] as const) {
         const seq = yaml.get(name, true);
         if (!isSeq(seq)) return invalid();

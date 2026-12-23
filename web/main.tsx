@@ -387,6 +387,14 @@ function App(){
         </div>
       </header>
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
+      {!!ws.catalog.pathConflicts?.length&&<div className="banner warn path-conflict-notice" role="status">
+        <AlertTriangle size={15} aria-hidden="true"/>
+        <details aria-label="文档身份隔离说明">
+          <summary>{ws.catalog.pathConflicts.length} 组旧文档身份已隔离，原文件未被修改。</summary>
+          <p>下列路径是触发隔离时的记录，不代表这些文件目前仍冲突。请在资源管理器核对并备份原文件，改用互不冲突的新名称后可以作为新文档使用。旧草稿和历史仍在状态库中，暂不能通过界面恢复到新文档。请勿删除原文件或清空状态库。</p>
+          <ul>{ws.catalog.pathConflicts.map(row=><li key={row.rootId+JSON.stringify(row.paths)}>{row.paths.map(p=>row.rootId+'/'+p).join('　与　')}</li>)}</ul>
+        </details>
+      </div>}
       {!focusMode&&<Tabs/>}
       {doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>

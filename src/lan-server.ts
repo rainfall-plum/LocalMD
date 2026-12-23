@@ -67,7 +67,7 @@ export async function createVisitorRoutes({files,policy,web=path.resolve('dist/w
   let refs:{id:string;etag:string;paths:Set<string>}|undefined
   app.setErrorHandler((error,_,res)=>{
     const code=(error as {statusCode?:number}).statusCode
-    const status=typeof code==='number'&&code>=400&&code<500?code:503
+    const status=(error as {code?:string}).code==='PATH_IDENTITY_CONFLICT'?404:typeof code==='number'&&code>=400&&code<500?code:503
     return res.code(status).send({message:status===503?'共享暂不可用':'无法读取此内容'})
   })
   app.setNotFoundHandler((_,res)=>res.code(404).send({message:'未找到共享内容'}))

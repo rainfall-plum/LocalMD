@@ -149,3 +149,65 @@ export function pasteRichCode(pane:HTMLElement, clipboard:string, codec:Codec, c
   code.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:insertion}))
   return 'inserted'
 }
+/** IR shows the Markdown delimiters separately from the editable CODE. Native
+ * multi-line insertText creates rich DIVs/BRs inside that source node; Lute
+ * serializes only the first line (PRE), or splits the containing list (inline).
+ * Insert one literal text node and let the existing IR input/undo path process it.
+ * This is deliberately limited to a selection wholly inside the same CODE. */
+export function pasteImmediateCode(pane:HTMLElement, clipboard:string, composing=false):CodePaste {
+  const selection=pane.ownerDocument.getSelection()
+  if(!pane.isContentEditable||!selection||selection.rangeCount!==1)return 'other'
+  const r=selection.getRangeAt(0),code=elementOf(r.startContainer)?.closest('code')
+  if(!code||!pane.contains(code)||!code.contains(r.endContainer)||
+    code.closest('[contenteditable=false],.vditor-ir__preview'))return 'other'
+  const ancestor=code.closest('pre'),pre=ancestor===pane?null:ancestor
+  const block=pre?.parentElement
+  if(pre&&(!pre.matches('.vditor-ir__marker--pre')||!block?.matches('[data-type=code-block]')))return 'other'
+  const inline=pre?null:code.closest('[data-type=code]')
+  if(!pre&&!inline)return 'other'
+  if(composing)return 'composing'
+  if(code.querySelector('br,div,p'))return 'unsafe'
+  const offset=(node:Node,i:number)=>{
+    const slice=pane.ownerDocument.createRange()
+    slice.selectNodeContents(code);slice.setEnd(node,i)
+    return slice.toString().length
+  }
+  const start=offset(r.startContainer,r.startOffset),end=offset(r.endContainer,r.endOffset)
+  const lf=clipboard.replace(/\r\n?/g,'\n'),insertion=pre?lf:lf.replaceAll('\n',' ')
+  const source=code.textContent||'',text=source.slice(0,start)+insertion+source.slice(end)
+  // IR's delimiters are separate DOM spans. The WYS witness cannot validate
+  // them. Decline only the known lossy literal shapes; give the same source-mode
+  // recovery message instead of silently trimming spaces or special characters.
+  const literal=codeLiteralRisk(clipboard,text,!!pre,!!inline?.closest('td,th'))
+  if(literal!=='none')return 'literal'
+  let markers:Element[]|undefined,newMarker:string|undefined
+  if(pre){
+    const open=block?.querySelector(':scope > [data-type=code-block-open-marker]')
+    const close=block?.querySelector(':scope > [data-type=code-block-close-marker]')
+    const current=open?.textContent||''
+    let longest=0
+    for(const m of text.matchAll(/^ {0,3}(\x60{3,}|~{3,})[ \t]*$/gm)){
+      if(current[0]===m[1][0])longest=Math.max(longest,m[1].length)
+    }
+    if(longest&&current.length<=longest){
+      if(longest>1024||!open||!close||current!==close.textContent||
+        !/^(\x60{3,}|~{3,})$/.test(current))return 'unsafe'
+      markers=[open,close];newMarker=current[0].repeat(longest+1)
+    }
+  }else{
+    // Endpoints are strictly within source CODE, not either delimiter span.
+    const opening=code.previousElementSibling?.textContent||''
+    const closing=code.nextElementSibling?.textContent||''
+    if(!/^\x60+$/.test(opening)||closing!==opening)return 'unsafe'
+    for(const m of text.matchAll(/\x60+/g))if(m[0].length>=opening.length)return 'unsafe'
+    // Unlike WYS, IR has no local marker round-trip witness here. Pasted
+    // literal delimiters are handled safely by the lossless source mode.
+    if(insertion.includes('\x60'))return 'unsafe'
+  }
+  const node=pane.ownerDocument.createTextNode(text);code.replaceChildren(node)
+  if(markers&&newMarker)for(const marker of markers)marker.textContent=newMarker
+  const caret=pane.ownerDocument.createRange();caret.setStart(node,start+insertion.length);caret.collapse(true)
+  selection.removeAllRanges();selection.addRange(caret)
+  code.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:insertion}))
+  return 'inserted'
+}

@@ -210,7 +210,7 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
           <h3 className="settings-category-title">{category.label}</h3>
           {category.id==='documents'&&<>
             <DocumentActions open={startChild} returnAction={returnAction.current} returnRef={returnButton}/>
-            {folderNotice&&<div className="settings-footnote" data-error={folderNotice.error?'':undefined}>
+            {folderNotice&&<div className="settings-footnote" data-inline-file-receipt data-error={folderNotice.error?'':undefined}>
               <span role={folderNotice.error?'alert':'status'}>{folderNotice.text}</span>{' '}
               {folderNotice.catalogRetry&&<button className="plain" aria-disabled={folderNotice.catalogRetry==='pending'}
                 onClick={e=>{if(document.activeElement===e.currentTarget)returnButton.current?.focus({preventScroll:true});ws.retryFileCatalog(folderNotice.receipt!)}}>

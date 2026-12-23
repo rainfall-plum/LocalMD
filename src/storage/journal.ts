@@ -16,6 +16,21 @@ export interface Draft {
   updatedAt: number;
 }
 
+// A collision is a permanent quarantine of a legacy case-folded key, not
+// proof which former document owns its draft/history. Never reassign it.
+export interface PathConflict {
+  pathKey: string;
+  docId: string;
+  rootId: string;
+  paths: string[];
+}
+export interface PathWitness {
+  docId: string;
+  pathKey: string;
+  filename: string;
+  fileIdentity: string;
+}
+
 export interface RecycleEntry {
   token: string;
   root: string;
@@ -64,6 +79,9 @@ export class Journal {
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS document_path_conflicts(pathKey TEXT PRIMARY KEY,docId TEXT NOT NULL,rootId TEXT NOT NULL,paths TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS document_conflicts_doc ON document_path_conflicts(docId);
+      CREATE TABLE IF NOT EXISTS document_path_witnesses(docId TEXT PRIMARY KEY,pathKey TEXT NOT NULL,filename TEXT NOT NULL,fileIdentity TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS recycle(token TEXT PRIMARY KEY, root TEXT, original TEXT, doc TEXT, time INTEGER);
       CREATE TABLE IF NOT EXISTS recycle_bindings(token TEXT PRIMARY KEY, pathKey TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS recycle_restore_attempts(token TEXT PRIMARY KEY, pathKey TEXT NOT NULL);
@@ -100,6 +118,23 @@ export class Journal {
 
   aliases() {
     return new Map(this.db.prepare('SELECT * FROM document_aliases').all().map(r=>[String(r.pathKey),String(r.doc)]));
+  }
+  pathConflicts(): PathConflict[] {
+    return this.db.prepare('SELECT * FROM document_path_conflicts').all().map(r=>({
+      pathKey:String(r.pathKey),docId:String(r.docId),rootId:String(r.rootId),paths:JSON.parse(String(r.paths)) as string[],
+    }));
+  }
+  recordPathConflict(row: PathConflict) {
+    this.db.prepare('INSERT OR IGNORE INTO document_path_conflicts VALUES(?,?,?,?)').run(row.pathKey,row.docId,row.rootId,JSON.stringify(row.paths));
+  }
+  pathWitnesses() {
+    return new Map(this.db.prepare('SELECT * FROM document_path_witnesses').all().map(r=>{
+      const row={docId:String(r.docId),pathKey:String(r.pathKey),filename:String(r.filename),fileIdentity:String(r.fileIdentity)};
+      return [row.docId,row] as const;
+    }));
+  }
+  recordPathWitness(row: PathWitness) {
+    this.db.prepare('INSERT OR REPLACE INTO document_path_witnesses VALUES(?,?,?,?)').run(row.docId,row.pathKey,row.filename,row.fileIdentity);
   }
   moveIdentities(pairs: {from:string;to:string;doc:string;legacyToken?:string}[], renamed?: RenamedTree) {
     return this.transaction(()=>{
@@ -268,7 +303,7 @@ export class Journal {
   }
 
   overVersionLimit(doc: string) {
-    return !!this.db.prepare('SELECT 1 FROM versions WHERE doc=? LIMIT 1 OFFSET ?').get(doc,this.limits.maxVersions);
+    return !!this.db.prepare('SELECT 1 FROM versions WHERE doc=? AND doc NOT IN (SELECT docId FROM document_path_conflicts) LIMIT 1 OFFSET ?').get(doc,this.limits.maxVersions);
   }
 
   history(doc: string) {
@@ -397,13 +432,17 @@ export class Journal {
     const oldest = Date.now() - maxDays * 86400000;
     // Counting shared blobs more than once gives a conservative upper bound:
     // skip ranking only when all limits are certainly met.
-    const usage = this.db.prepare('SELECT min(time) AS oldest, total(size) AS bytes FROM versions').get()!;
+    // Quarantined history is intentionally preserved outside the ordinary
+    // retention budget. It must neither trigger repeated rankings nor evict
+    // unrelated ordinary versions. Keep the conservative fast-path estimate.
+    const eligible = 'doc NOT IN (SELECT docId FROM document_path_conflicts)';
+    const usage = this.db.prepare('SELECT min(time) AS oldest, total(size) AS bytes FROM versions WHERE '+eligible).get()!;
     if (usage.oldest === null ||
         (Number(usage.oldest) >= oldest && Number(usage.bytes) <= maxTotalMiB * 1048576 &&
-         !this.db.prepare('SELECT 1 FROM versions GROUP BY doc HAVING count(*) > ? LIMIT 1').get(maxVersions))) return;
+         !this.db.prepare('SELECT 1 FROM versions WHERE '+eligible+' GROUP BY doc HAVING count(*) > ? LIMIT 1').get(maxVersions))) return;
     const rows = this.db.prepare(`
-      SELECT version,object,time,size,ROW_NUMBER() OVER(PARTITION BY doc ORDER BY time DESC,rowid DESC) AS position
-      FROM versions ORDER BY time ASC,rowid ASC
+      SELECT doc,version,object,time,size,ROW_NUMBER() OVER(PARTITION BY doc ORDER BY time DESC,rowid DESC) AS position
+      FROM versions WHERE ${eligible} ORDER BY time ASC,rowid ASC
     `).all();
     const references = new Map<string, number>();
     let total = 0;
@@ -413,6 +452,9 @@ export class Journal {
       references.set(key, (references.get(key) ?? 0) + 1);
     }
     const pinned = new Set(this.pending().flatMap(p => [p.previous, p.candidate]));
+    // A version removed from the ordinary budget may share its object with
+    // a quarantined version. Never unlink that still-referenced object.
+    const protectedObjects=new Set(this.db.prepare('SELECT DISTINCT object FROM versions WHERE doc IN (SELECT docId FROM document_path_conflicts)').all().map(r=>String(r.object)));
     const drop = this.db.prepare('DELETE FROM versions WHERE version=?');
     for (const row of rows) {
       const key = String(row.object);
@@ -423,7 +465,7 @@ export class Journal {
       references.set(key, count);
       if (count === 0) {
         total -= Number(row.size);
-        await unlink(this.filename(key)).catch(() => {});
+        if(!protectedObjects.has(key))await unlink(this.filename(key)).catch(() => {});
       }
     }
   }

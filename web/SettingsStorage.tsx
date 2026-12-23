@@ -123,7 +123,7 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
       }
     }
   }
-  async function restore(entry:RecycleEntry) {
+  async function restore(entry:RecycleEntry,from:HTMLButtonElement) {
     if(pendingRestore.current || (entry.backup && entry.backup!=='present'))return
     pendingRestore.current=true;setWriteBusy(true);setRestoring(entry.token);setRestoreError(undefined);setActionError('');setNotice('')
     try {
@@ -139,6 +139,9 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
         : message(e)})
       pendingRestore.current=false;setWriteBusy(false);setRestoring('');return
     }
+    // The successful row is about to disappear. Keep the keyboard in this
+    // dialog, unless the user already moved focus while the restore was pending.
+    if(document.activeElement===from)backButton.current?.focus({preventScroll:true})
     setRecycle(old=>old?.filter(r=>r.token!==entry.token||r.root!==entry.root))
     setNotice('已还原 '+entry.root+'/'+entry.original)
     try {await ws.refresh()}catch{setActionError('已还原，目录暂未刷新。请重新打开设置查看。')}
@@ -152,7 +155,7 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
   return <div className="settings-storage" data-view={place}>
     {place==='maintenance'
       ? <button className="settings-route-link" ref={entryButton} onClick={()=>go('trash')}>回收站<ChevronRight size={16}/></button>
-      : <div className="settings-storage-breadcrumb"><button ref={backButton} className="settings-storage-back" disabled={!!restoring} onClick={()=>go('maintenance')}><ArrowLeft size={16}/>返回存储与维护</button><h4>回收站</h4></div>}
+      : <div className="settings-storage-breadcrumb"><button ref={backButton} className="settings-storage-back" aria-disabled={!!restoring||undefined} onClick={()=>go('maintenance')}><ArrowLeft size={16}/>返回存储与维护</button><h4>回收站</h4></div>}
     {loadError?<div className="lh-status"><p role="alert" className="panel-error-text">{loadError}</p>
       <button className="plain" ref={reloadButton} onClick={e=>refreshView(e.currentTarget)}>重试</button></div>
       :place==='maintenance'&&usage?<>
@@ -192,7 +195,7 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
                 </div>
                 <button type="button" className="lh-text" disabled={!!blocked||!!restoring&&!pending}
                   aria-disabled={pending||undefined} aria-describedby={error?restoreErrorId:undefined}
-                  onClick={()=>void restore(r)}>{pending?'正在还原…':'还原'}</button>
+                  onClick={e=>void restore(r,e.currentTarget)}>{pending?'正在还原…':'还原'}</button>
               </div>
             })}</Group>}
           {recycle.some(r=>r.backup && r.backup!=='present')&&<button ref={reloadButton} type="button" className="plain" disabled={!!restoring}

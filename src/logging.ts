@@ -69,15 +69,45 @@ export function createDiagnosticLog(directory: string, options: DiagnosticLogOpt
       throw error
     }
   }
+  // The staged active log is also the rotation cursor. Moving the current log
+  // must succeed before touching archives (e.g. an NTFS reader can forbid
+  // renames). No log bytes are copied, and there is at most one staged file.
+  const staged = (step: number) => file + '.rotate-' + step
+  async function finishRotation(step: number) {
+    for (; step > 0; step--) {
+      const from = file + '.' + step, to = file + '.' + (step + 1)
+      if (await regularSize(from) !== undefined) {
+        await regularSize(to) // Never replace a directory, link or hard-linked file.
+        await rename(from, to) // Atomic replacement on the same volume.
+      }
+      // If a process stops between these renames, "from" is already absent.
+      // Replaying this step keeps its new destination rather than deleting it.
+      if (await regularSize(staged(step - 1)) !== undefined) throw Error('log-rotation-collision')
+      await rename(staged(step), staged(step - 1))
+    }
+    await regularSize(file + '.1')
+    await rename(staged(0), file + '.1')
+  }
   async function existingSize() {
     await mkdir(directory, { recursive: true })
     if (!(await lstat(directory)).isDirectory()) throw Error('invalid-log-directory')
 
     // A changed configuration takes effect during the first actual write, not
     // at idle startup. Touch only exact owned names, never directories/links.
+    let names = await readdir(directory)
+    const pending = names.flatMap(name => {
+      const m = /^localmd\.log\.rotate-(0|[1-9]|1[0-9])$/.exec(name)
+      return m ? [Number(m[1])] : []
+    })
+    if (pending.length > 1) throw Error('log-rotation-collision')
+    if (pending.length) {
+      await regularSize(staged(pending[0]))
+      await finishRotation(pending[0])
+      names = await readdir(directory) // Retention may have changed since the interruption.
+    }
     const current = await regularSize(file)
     const remove: string[] = []
-    for (const name of await readdir(directory)) {
+    for (const name of names) {
       const archive = /^localmd\.log\.(20|1[0-9]|[1-9])$/.exec(name)
       if (!archive) continue
       const target = path.join(directory, name)
@@ -90,20 +120,13 @@ export function createDiagnosticLog(directory: string, options: DiagnosticLogOpt
     return current !== undefined && current <= maxBytes ? current : 0
   }
   async function rotate() {
-    // Descending rename keeps the number of files bounded. If interrupted, a
-    // later run will still discover the correct current log length.
-    if (archives === 0) {
-      if (await regularSize(file) !== undefined) await rm(file, { force: true })
-    } else {
-      const oldest = file + '.' + archives
-      if (await regularSize(oldest) !== undefined) await rm(oldest, { force: true })
-      for (let i = archives - 1; i >= 0; i--) {
-        const source = i === 0 ? file : file + '.' + i
-        if (await regularSize(source) === undefined) continue
-        const target = file + '.' + (i + 1)
-        if (await regularSize(target) !== undefined) throw Error('log-archive-in-use')
-        try { await rename(source, target) }
-        catch (error) { if (!absent(error)) throw error }
+    if (await regularSize(file) !== undefined) {
+      if (archives === 0) await rm(file)
+      else {
+        const step = archives - 1
+        if (await regularSize(staged(step)) !== undefined) throw Error('log-rotation-collision')
+        await rename(file, staged(step))
+        await finishRotation(step)
       }
     }
     size = 0

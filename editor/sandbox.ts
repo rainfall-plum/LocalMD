@@ -2,7 +2,7 @@ import {bindFenceClick,caretAtPoint,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
-import { lossyCodeClipboard, pasteRichCode } from './code-paste'
+import { lossyCodeClipboard, pasteRichCode, pasteImmediateCode } from './code-paste'
 import {serializeIrTasks} from './ir-task-spacing'
 import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
 import Vditor from 'vditor'
@@ -69,11 +69,17 @@ function syncReader(){
   if(!editor || loading)return
   const v=editor.vditor, preview=v.preview
   if(!preview)return
-  if(reading){preview.element.style.display='block';preview.render(v)}
+  if(reading){
+    preview.element.style.display='block'
+    // WYSIWYG/IR reading also uses Vditor's delayed preview renderer. A
+    // cross-document anchor must await that same parse callback.
+    waitingForPreview=true
+    preview.render(v)
+  }
   else if(mode!=='sv')preview.element.style.display='none'
 }
 let mode: Mode = 'wysiwyg'
-const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data))
+const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data),text=>editor?.vditor.lute.RenderJSON(text))
 const folds=installFolds(root,()=>mode)
 let blocked = false
 let openingConversion: { original: string; normalized: string } | undefined
@@ -83,7 +89,7 @@ let compositionEpoch = 0
 let loading = false
 let epoch = 0
 let anchorJumpEpoch = -1
-let waitingForSplitPreview = false
+let waitingForPreview = false
 let pendingPreviewAnchor: Parameters<ReturnType<typeof writing>>[0] | undefined
 let serial = 0
 let foldLayout:ReturnType<typeof foldSpacing>=[]
@@ -459,7 +465,7 @@ function mount(state: State) {
   mode = state.mode
   document.documentElement.dataset.mode=mode
   readOnly = state.readOnly
-  waitingForSplitPreview = mode === 'sv'
+  waitingForPreview = mode === 'sv' || reading
   pendingPreviewAnchor = undefined
   presentation.resetHeadings()
   editor?.destroy()
@@ -476,8 +482,8 @@ function mount(state: State) {
       // Restoring the textarea can fire scroll before the first preview has any
       // height. Once the preview exists, reuse Vditor’s normal scroll mapping.
       parse: preview => {
-        if (localEpoch !== epoch || !waitingForSplitPreview) return
-        waitingForSplitPreview = false
+        if (localEpoch !== epoch || !waitingForPreview) return
+        waitingForPreview = false
         if (pendingPreviewAnchor) {
           const jump = pendingPreviewAnchor
           pendingPreviewAnchor = undefined
@@ -542,9 +548,9 @@ window.addEventListener('message', e => {
       if(data.type==='jump'){
         anchorJumpEpoch = data.anchor ? epoch : -1
         // An explicit target takes priority over saved position. A newly mounted
-        // split view cannot resolve a heading until Vditor has parsed its preview.
+        // split or reading view cannot resolve a heading until its preview is parsed.
         pendingPreviewAnchor = undefined
-        if(data.anchor && waitingForSplitPreview && source.trim()){
+        if(data.anchor && waitingForPreview && (mode==='sv'||reading) && source.trim()){
           pendingPreviewAnchor = data
           return
         }
@@ -702,8 +708,8 @@ for (const name of ['paste', 'drop'] as const) {
         }
       }
 
-      if (mode==='wysiwyg') {
-        const result=pasteRichCode(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing)
+      if (mode==='wysiwyg'||mode==='ir') {
+        const result=mode==='ir'?pasteImmediateCode(editor.vditor.ir!.element,content,composing):pasteRichCode(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing)
         if(result!=='other'){
           if(result==='inserted')flush()
           else editor.tip(result==='composing'?'请先完成输入法选词，再粘贴代码。':result==='literal'?'未更改原文：此模式无法原样保留这些字符或空格。请切到分屏预览后粘贴。':result==='cross-lines'?'未更改原文：多行粘贴的选区跨越了代码边界。请切到分屏预览后粘贴。':'未更改原文：这段代码含有此模式无法安全保留的 Markdown 标记。请切到分屏预览后粘贴。',5000)

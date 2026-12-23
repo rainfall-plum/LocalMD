@@ -93,7 +93,37 @@ export function revealHeading(heading:HTMLElement) {
 // The split source is a native textarea rather than clickable markup. On a
 // deliberate modifier-click consult its native caret, not a second full-size
 // transparent editor. Ordinary clicks, selection and editing remain native.
-function sourceFragment(el:HTMLTextAreaElement):string|undefined {
+type LinkNode = {Type:string;Data?:string;Children?:LinkNode[]}
+type RenderSource = (source:string)=>string|undefined
+
+// A source-looking link may be part of an indented or nested fenced code block,
+// HTML/comment block, multiline code span, etc. The preview parser, not a
+// separate fence heuristic, determines whether this exact link is real. Add a
+// temporary unique marker to the candidate label and inspect only the AST.
+// This is one local parse on an intentional modifier-click, never on typing,
+// rendering, hover or ordinary text selection. The source and preview stay intact.
+function actualSourceLink(source:string,labelStart:number,href:string,render:RenderSource){
+  const marker='LOCALMDANCHORPROBE'+Array.from(crypto.getRandomValues(new Uint32Array(2)),n=>n.toString(16)).join('X')
+  if(source.includes(marker))return false
+  try{
+    const json=render(source.slice(0,labelStart)+marker+source.slice(labelStart))
+    if(!json)return false
+    const nodes:LinkNode[]=[JSON.parse(json)]
+    while(nodes.length){
+      const node=nodes.pop()!
+      if(node.Type==='NodeLink'&&node.Children?.some(n=>n.Type==='NodeLinkText'&&n.Data?.startsWith(marker))){
+        const dest=node.Children.find(n=>n.Type==='NodeLinkDest')?.Data
+        if(dest===href)return true
+        // Lute can normalize percent escapes; both fragments still identify
+        // the same target under resolveHeading's decodeURIComponent contract.
+        return !!dest?.startsWith('#')&&decodeURIComponent(dest)===decodeURIComponent(href)
+      }
+      for(const child of node.Children??[])nodes.push(child)
+    }
+  }catch{/* an uncertain parse is never a navigation */}
+  return false
+}
+function sourceFragment(el:HTMLTextAreaElement,render:RenderSource):string|undefined {
   const text=el.value,at=el.selectionStart,start=text.lastIndexOf('\n',Math.max(0,at-1))+1
   const end=text.indexOf('\n',at),line=text.slice(start,end<0?undefined:end)
   if(!line.includes('](#')&&!line.includes('](<#'))return
@@ -101,24 +131,12 @@ function sourceFragment(el:HTMLTextAreaElement):string|undefined {
   for(const match of line.matchAll(link)){
     const i=match.index
     if(match[1] || at-start<i || at-start>=i+match[0].length || /(?:^|[^\\])(?:\\\\)*\\$/.test(line.slice(0,i)))continue
-    // Literal fenced blocks and inline code samples are not navigation.
-    let fence=''
-    for(const prior of text.slice(0,start).split('\n')){
-      const marker=/^[\s>]*(\x60{3,}|~{3,})(.*)$/.exec(prior)
-      if(!marker)continue
-      if(!fence)fence=marker[1]
-      else if(marker[1][0]===fence[0] && marker[1].length>=fence.length && !marker[2].trim())fence=''
-    }
-    if(fence)return
-    let ticks=0
-    for(const marker of line.slice(0,i).matchAll(/\\.|(\x60+)/g)){
-      if(marker[1]){const n=marker[1].length;if(n===ticks)ticks=0;else if(!ticks)ticks=n}
-    }
-    if(!ticks)return match[2]??match[3]
+    const href=match[2]??match[3]
+    if(actualSourceLink(text,start+i+1,href,render))return href
   }
 }
 
-export function installDocumentAnchors(root:HTMLElement,pane:()=>HTMLElement|null,onJump:()=>void) {
+export function installDocumentAnchors(root:HTMLElement,pane:()=>HTMLElement|null,onJump:()=>void,renderSource:RenderSource) {
   const html=document.documentElement
   const toast=document.createElement('div')
   toast.className='lmd-anchor-status';toast.hidden=true;toast.setAttribute('role','status')
@@ -140,7 +158,7 @@ export function installDocumentAnchors(root:HTMLElement,pane:()=>HTMLElement|nul
   window.addEventListener('mousedown',e=>{if(shouldJump(e))e.preventDefault()},true)
   window.addEventListener('click',e=>{
     const text=e.target instanceof HTMLTextAreaElement && e.target.matches('textarea.vditor-sv') && root.contains(e.target)?e.target:null
-    const raw=text && e.button===0 && (e.ctrlKey||e.metaKey) && !e.shiftKey && !e.altKey?sourceFragment(text):undefined
+    const raw=text && e.button===0 && (e.ctrlKey||e.metaKey) && !e.shiftKey && !e.altKey?sourceFragment(text,renderSource):undefined
     const action=shouldJump(e)??(raw?{href:raw}:undefined)
     if(!action)return
     e.preventDefault();e.stopImmediatePropagation()

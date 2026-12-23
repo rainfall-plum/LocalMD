@@ -79,11 +79,14 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     // Keep the initiating field/button focused while the transaction is in flight.
     // The synchronous lock prevents repeated keyboard submits and clicks.
     if(lock.current || !allowed)return
+    if(!trash&&view.expectedDocId&&!ws.matchesFileSource(root,source,view.expectedDocId)){
+      setError('文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。');return
+    }
     lock.current=true;setBusy(true);setError('')
     let res: {file?: Entry} | undefined
     try {
-      if (trash) await ws.recycleDocument(root,source)
-      else res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined})
+      if (trash) await ws.recycleDocument(root,source,view.expectedDocId)
+      else res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined,expectedDocId:view.expectedDocId})
     } catch(e){
       setError(message(e));lock.current=false;setBusy(false)
       return
@@ -137,14 +140,14 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
   </Panel>
 }
 
-export function FileCommands({root,path,folder,run}:{root:string;path:string;folder?:boolean;run:(f:()=>void)=>void}){
+export function FileCommands({root,path,folder,expectedDocId,run}:{root:string;path:string;folder?:boolean;expectedDocId?:string;run:(f:()=>void)=>void}){
   const writable=ws.catalog.roots.find(r=>r.id===root)?.access==='edit'
   const actions:(keyof typeof actionIcons)[] = folder ? (path?['create','folder','rename']:['create','folder']) : ['copy','move','rename','trash']
   return <>
     <hr role="separator"/>
     {folder && <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>tools({action:'search',root,path}))}><Search/>在此目录搜索</button>}
     {writable && actions.map(action=>{const Icon=actionIcons[action];return <button key={action} role="menuitem" tabIndex={-1}
-      className={action==='trash'?'file-destructive':undefined} onClick={()=>run(()=>tools({root,path,folder:folder&&action==='rename',action}))}><Icon/>{labels[action]}</button>})}
-    <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>void api(fileApi,'POST',{action:'reveal',root,source:path}).catch(e=>ws.notify(message(e),true)))}><FolderOpen/>{labels.reveal}</button>
+      className={action==='trash'?'file-destructive':undefined} onClick={()=>run(()=>tools({root,path,folder:folder&&action==='rename',action,expectedDocId}))}><Icon/>{labels[action]}</button>})}
+    <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>void api(fileApi,'POST',{action:'reveal',root,source:path,expectedDocId}).catch(e=>ws.notify(message(e),true)))}><FolderOpen/>{labels.reveal}</button>
   </>
 }

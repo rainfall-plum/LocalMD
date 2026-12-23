@@ -1,4 +1,9 @@
 /* Only application feedback; the browser's native UI is left alone. */
+/* The active settings view already renders this exact workspace receipt.
+   Keep the notice itself intact, so leaving the view reveals the normal toast. */
+.workspace-shell:has(dialog[open] [data-inline-file-receipt]) > .workspace-toast {
+  display: none;
+}
 .workspace-shell .toast.workspace-toast {
   gap: 10px;
   padding: 8px;

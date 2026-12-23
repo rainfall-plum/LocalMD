@@ -435,7 +435,9 @@ class Workspace {
     try {
       const disk = await readSnapshot(docPath(file.docId))
       if (serial !== this.openingSeq || (stillWanted && !stillWanted()) || !this.canOpen(file)) return false
-      const doc = new BufferDoc(file, disk, this.allowMarkdownConversion)
+      // The snapshot was read by identity; its entry may have been moved
+      // while a cached link, history item or slow request was pending.
+      const doc = new BufferDoc(this.catalog.docs.find(entry=>entry.docId===file.docId)??file, disk, this.allowMarkdownConversion)
       if(existing) {
         const i=this.tabs.indexOf(existing)
         if(i<0)return false
@@ -484,17 +486,24 @@ class Workspace {
     this.closedFiles=[doc.file,...this.closedFiles.filter(f=>f.docId!==doc.id)].slice(0,20)
   }
   async reopenLast() {
-    const file=this.closedFiles.find(f=>this.catalog.docs.some(e=>e.docId===f.docId)&&!this.tabs.some(d=>d.id===f.docId))
+    const closed=this.closedFiles.find(f=>!this.tabs.some(d=>d.id===f.docId)&&this.catalog.docs.some(e=>e.docId===f.docId))
+    const file=closed&&this.catalog.docs.find(entry=>entry.docId===closed.docId)
     if(file && await this.open(file))this.closedFiles=this.closedFiles.filter(f=>f.docId!==file.docId)
     this.update()
   }
-  async recycleDocument(root: string, source: string) {
-    const tab = this.tabs.find(d => d.file.rootId === root && d.file.path === source)
+  matchesFileSource(root:string,source:string,docId:string){
+    return this.catalog.docs.some(file=>file.docId===docId&&file.rootId===root&&file.path===source)
+  }
+  async recycleDocument(root: string, source: string, expectedDocId?:string) {
+    // Never flush or recycle another document that reused a stale form\x27s path.
+    if(expectedDocId&&!this.matchesFileSource(root,source,expectedDocId))
+      throw new Error('文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。')
+    const tab = this.tabs.find(d => d.file.rootId === root && d.file.path === source && (!expectedDocId||d.id===expectedDocId))
     const file = tab?.file ?? this.catalog.docs.find(f => f.rootId === root && f.path === source)
     if (!file || this.opening === file.docId || this.recyclingIds.has(file.docId) || this.closeReview)
       throw new Error('文档状态正在变化，请稍后重试。')
     const move = async () => {
-      try { await api('/library/files', 'POST', {action:'trash', root, source}) }
+      try { await api('/library/files', 'POST', {action:'trash', root, source, expectedDocId:expectedDocId??file.docId}) }
       catch (e) {
         if (e instanceof ApiError && e.code === 'BUSY')
           throw new Error('文档仍被占用。请在持有编辑权的页面操作，或稍后重试。')

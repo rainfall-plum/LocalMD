@@ -4,7 +4,7 @@ import {documentHeadings,headingTitle,installDocumentAnchors,revealHeading} from
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
 type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
-export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void) {
+export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined) {
   const html=document.documentElement
   const button=(label:string,fn:()=>void) => {
     const b=document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',fn); return b
@@ -82,7 +82,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   function pane() {
     return root.querySelector<HTMLElement>(usesPreview()?'.vditor-preview > .vditor-reset':getMode()==='ir'?'.vditor-ir > .vditor-reset':'.vditor-wysiwyg > .vditor-reset')
   }
-  installDocumentAnchors(root,pane,()=>{visibleIndexes=undefined;mark()})
+  installDocumentAnchors(root,pane,()=>{visibleIndexes=undefined;mark()},renderSource)
   function mark() {
     // A visible position:fixed rail has a null offsetParent in Chromium.
     // Skip tracking only when neither outline surface is laid out.

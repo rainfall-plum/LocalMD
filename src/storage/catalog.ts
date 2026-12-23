@@ -1,9 +1,10 @@
 import { watch, type FSWatcher } from 'chokidar';
 import { lstat, readdir, realpath } from 'node:fs/promises';
+import { realpathSync, type Dirent } from 'node:fs';
 import path from 'node:path';
 import { compileDocumentExclusions } from '../document-exclusions.js';
 import type { Config } from '../config.js';
-import type { RecycleEntry } from './journal.js';
+import type { Journal, PathConflict, PathWitness, RecycleEntry } from './journal.js';
 import { checkRoot, fail, hash, identity, inside, norm, validName } from './files.js';
 
 type Root = Config['roots'][number];
@@ -34,6 +35,10 @@ export class Catalog {
   private pausedPaths = new Set<string>();
   private unresolvedRecyclePaths = new Set<string>();
   private entries = new Map<string, Item>();
+  private conflictKeys = new Map<string,PathConflict>();
+  private conflictDocs = new Set<string>();
+  private witnesses = new Map<string,PathWitness>();
+  private pathJournal?: Journal;
   private publicGeneration = 0;
   get publishedGeneration() { return this.publicGeneration; }
   private online = new Map<string, string>();
@@ -106,6 +111,51 @@ export class Catalog {
     for (const [id,item] of this.entries) if (!this.identityMatches(item)) this.remove(id);
   }
 
+  loadPathJournal(journal: Journal) {
+    this.pathJournal=journal;
+    this.witnesses=journal.pathWitnesses();
+    for(const conflict of journal.pathConflicts()) {
+      this.conflictKeys.set(conflict.pathKey,conflict);
+      this.conflictDocs.add(conflict.docId);
+    }
+  }
+
+  // Do not change the legacy key or infer a Unicode case equivalence from JS.
+  // On an uncommon spelling change, ask the filesystem for the canonical path.
+  private sameActualPath(a:string,b:string) {
+    if(a===b)return true;
+    try {return realpathSync.native(a)===realpathSync.native(b)} catch {return false}
+  }
+
+  private quarantine(item: Item, prior: {filename:string}) {
+    const conflict:PathConflict={pathKey:item.pathKey,docId:item.meta.docId,rootId:item.root.id,
+      paths:[path.relative(item.root.path,prior.filename).split(path.sep).join('/'),item.meta.path]};
+    this.conflictKeys.set(conflict.pathKey,conflict);
+    this.conflictDocs.add(conflict.docId);
+    // Hold this key in memory even if the private journal is unavailable.
+    // Never allow a later scan/removal to transfer it to the other document.
+    try {this.pathJournal?.recordPathConflict(conflict)} catch {console.warn('LocalMD: path collision quarantine could not be persisted.')}
+    this.remove(conflict.docId);
+    this.publicGeneration++;
+    if(this.ready)this.emit('catalog.folders',{rootId:item.root.id});
+  }
+
+  assertNoPathConflict(id:string) {
+    if(this.conflictDocs.has(id))fail(409,'PATH_IDENTITY_CONFLICT','文档名称在当前磁盘上存在身份冲突，已隔离原文、草稿和历史。请使用资源管理器核对文件并更名。');
+  }
+
+  // Store a witness only when a document is actually accessed by the owner,
+  // not on every scan or every save heartbeat. This also protects an old
+  // identity if a differently spelled file appears after a restart.
+  rememberPath(item:Item,fileIdentity=item.fileIdentity) {
+    this.requireIdentity(item);
+    const row:PathWitness={docId:item.meta.docId,pathKey:item.pathKey,filename:item.filename,fileIdentity};
+    const old=this.witnesses.get(row.docId);
+    if(old?.pathKey===row.pathKey&&old.filename===row.filename&&old.fileIdentity===row.fileIdentity)return;
+    this.pathJournal?.recordPathWitness(row);
+    this.witnesses.set(row.docId,row);
+  }
+
   pauseIdentity(key: string) { this.pausedPaths.add(key); }
   resumeIdentity(key: string, file: string) { this.pausedPaths.delete(key); this.queue(false,file); }
   baseId(pathKey: string) { return this.aliases.get(pathKey) ?? pathKey; }
@@ -125,10 +175,12 @@ export class Catalog {
     return undefined;
   }
   private identityMatches(item: Item) {
-    return !this.pausedPaths.has(item.pathKey) && !this.unresolvedRecyclePaths.has(item.pathKey) &&
+    return !this.conflictKeys.has(item.pathKey) && !this.conflictDocs.has(item.meta.docId) &&
+      !this.pausedPaths.has(item.pathKey) && !this.unresolvedRecyclePaths.has(item.pathKey) &&
       this.mappedId(item.root.id,item.meta.path,item.pathKey)===item.meta.docId;
   }
   requireIdentity(item: Item) {
+    this.assertNoPathConflict(item.meta.docId);
     if (this.online.get(item.root.id)!==item.rootIdentity || !this.identityMatches(item)) {
       fail(404, 'NOT_FOUND', '文档不存在或目录离线');
     }
@@ -154,6 +206,14 @@ export class Catalog {
     if (!this.identityMatches(item)) return;
     const { docId } = item.meta;
     const previous = this.entries.get(docId);
+    const witness=this.witnesses.get(docId);
+    for(const prior of [previous,witness]) {
+      if(prior?.pathKey===item.pathKey && prior.fileIdentity!==item.fileIdentity &&
+         !this.sameActualPath(prior.filename,item.filename)) {
+        this.quarantine(item,prior);
+        return;
+      }
+    }
     this.entries.set(docId, item);
     if (!previous || previous.meta.path !== item.meta.path) this.publicGeneration++;
     if (!this.ready) return;
@@ -292,7 +352,9 @@ export class Catalog {
   private queue(full: boolean, filename?: string) {
     if (this.closed) return;
     this.full ||= full;
-    if (filename) this.changes.set(norm(filename), filename);
+    // NTFS and String.toLowerCase() do not always group the same filenames.
+    // Preserve both notifications so a real colliding entry cannot be missed.
+    if (filename) this.changes.set(filename, filename);
     if (!this.ready || this.debounce) return;
     this.debounce = setTimeout(() => {
       this.debounce = undefined;
@@ -353,6 +415,7 @@ export class Catalog {
   }
 
   get(id: string) {
+    this.assertNoPathConflict(id);
     const item = this.entries.get(id);
     if (!item) fail(404, 'NOT_FOUND', '文档不存在或目录离线');
     this.requireIdentity(item);
@@ -373,7 +436,9 @@ export class Catalog {
       if (a.mtimeNs !== b.mtimeNs) return BigInt(a.mtimeNs) > BigInt(b.mtimeNs) ? -1 : 1;
       return a.rootId.localeCompare(b.rootId, 'en') || a.path.localeCompare(b.path, 'en');
     });
-    return { folders: [...this.folders.values()].filter(d=>this.online.has(d.rootId)), roots: this.config.roots.map(r => ({ ...r, online: this.online.has(r.id) })), docs };
+    const conflicts=[...this.conflictKeys.values()].map(({rootId,paths})=>({rootId,paths:[...paths]}));
+    return { folders: [...this.folders.values()].filter(d=>this.online.has(d.rootId)), roots: this.config.roots.map(r => ({ ...r, online: this.online.has(r.id) })), docs,
+      ...(conflicts.length?{pathConflicts:conflicts}:{}) };
   }
 
   async reconcile() {
@@ -385,8 +450,58 @@ export class Catalog {
     const key=this.online.get(root.id);
     if(!key || !inside(root.path,filename) || !this.allowed(root,filename) || !this.markdown(path.basename(filename)))
       fail(403,'EXCLUDED','目标路径不在可编辑文库范围内');
-    return this.keyFor(root,key,filename);
+    const pathKey=this.keyFor(root,key,filename);
+    if(this.conflictKeys.has(pathKey))fail(409,'PATH_IDENTITY_CONFLICT','目标名称已隔离，不能修改、回收或还原。请换新名称。');
+    const relative=path.relative(root.path,filename).split(path.sep).join('/');
+    const docId=this.mappedId(root.id,relative,pathKey);
+    if(docId)this.assertNoPathConflict(docId);
+    const prior=(docId?this.entries.get(docId):undefined)??(docId?this.witnesses.get(docId):undefined);
+    if(prior?.pathKey===pathKey && !this.sameActualPath(prior.filename,filename)) {
+      fail(409,'PATH_IDENTITY_CONFLICT','目标名称可能与另一文档身份冲突。请换新名称。');
+    }
+    return pathKey;
   }
+  // Mutations may arrive before a watcher event. Probe only candidate path
+  // components (not a full catalog scan), and share directory listings within
+  // a folder rename. Reject if another physical spelling claims the same key.
+  pathProbe(root:Root) {
+    const cached=new Map<string,Promise<Map<string,Dirent[]>>>();
+    const listing=(dir:string)=>{
+      let task=cached.get(dir);
+      if(!task){
+        task=readdir(dir,{withFileTypes:true}).then(items=>{
+          const groups=new Map<string,Dirent[]>();
+          for(const item of items){const k=norm(item.name);const group=groups.get(k);if(group)group.push(item);else groups.set(k,[item]);}
+          return groups;
+        },(e:NodeJS.ErrnoException)=>{if(e.code==='ENOENT'||e.code==='ENOTDIR')return new Map();throw e});
+        cached.set(dir,task);
+      }
+      return task;
+    };
+    return async(filename:string)=>{
+      const key=this.pathId(root,filename);
+      if(process.platform!=='win32')return key;
+      let dirs=[root.path];
+      const parts=path.relative(root.path,filename).split(path.sep);
+      for(let i=0;i<parts.length&&dirs.length;i++){
+        const next:string[]=[];
+        for(const dir of dirs){
+          const matches=(await listing(dir)).get(norm(parts[i]!))??[];
+          for(const child of matches){
+            const candidate=path.join(dir,child.name);
+            if(i===parts.length-1){
+              if(!this.sameActualPath(candidate,filename))
+                fail(409,'PATH_IDENTITY_CONFLICT','目标路径与另一实际文件的名称冲突。请换新名称。');
+            }else if(child.isDirectory()&&!child.isSymbolicLink())next.push(candidate);
+            if(next.length>64)fail(409,'PATH_IDENTITY_CONFLICT','该路径包含过多身份冲突的名称。请使用资源管理器核对。');
+          }
+        }
+        dirs=next;
+      }
+      return key;
+    };
+  }
+
   async touched(item: Item) {
     try { await this.refresh(item.filename); } catch { this.queue(true); }
   }

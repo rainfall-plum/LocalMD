@@ -226,7 +226,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
         <button role="menuitem" onClick={()=>run(()=>locate(file))}><LocateFixed/>在目录中定位</button>
       </>}
       {doc&&(target.type==='tabs'||(target.type==='file'&&target.tab))&&<TabActions doc={doc} current={target.type==='tabs'} run={run}/>}
-      {target.type==='file'&&file&&<FileCommands root={file.rootId} path={file.path} run={run}/>}
+      {target.type==='file'&&file&&<FileCommands root={file.rootId} path={file.path} expectedDocId={file.docId} run={run}/>}
       {folder&&<FolderActions key={folder.key} folder={folder} run={run} info={()=>setPanel({type:'folder',folder})}/>}
     </div>}
     {panel?.type==='info'&&<DocumentInfo doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}

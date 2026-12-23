@@ -43,7 +43,7 @@ export function validName(part: string) {
 // Reject even in-root junctions. Never accept user input as an absolute path.
 export async function checkPath(root: string, filename: string, rootIdentity?: string, checkResolved?: (filename: string) => void) {
   if (!inside(root, filename)) fail(403, 'OUTSIDE', '路径超出授权目录');
-  const parent = await checkRoot(root);
+  const {stat:parent,resolved:canonicalRoot} = await checkedRoot(root);
   if (rootIdentity && identity(parent) !== rootIdentity) fail(403, 'ROOT_CHANGED', '目录身份已改变');
   let current = root;
   for (const part of path.relative(root, filename).split(path.sep)) {
@@ -58,18 +58,25 @@ export async function checkPath(root: string, filename: string, rootIdentity?: s
     }
   }
   const resolved = await realpath(filename);
+  // The OS's canonical path is the containment witness, not JavaScript's
+  // Unicode lowercase comparison (which can merge distinct NTFS directories).
+  const prefix=canonicalRoot.endsWith(path.sep)?canonicalRoot:canonicalRoot+path.sep;
+  if(!resolved.startsWith(prefix))fail(403,'OUTSIDE','文件不在授权目录');
   if (norm(resolved) !== norm(filename)) fail(403, 'REDIRECT', '文件发生重定向');
   checkResolved?.(resolved);
   return lstat(filename, { bigint: true });
 }
 
-export async function checkRoot(root: string) {
-  const s = await lstat(root, { bigint: true });
-  if (!s.isDirectory() || s.isSymbolicLink() || norm(await realpath(root)) !== norm(root)) {
+async function checkedRoot(root: string) {
+  const s = await lstat(root, {bigint:true});
+  if (!s.isDirectory() || s.isSymbolicLink()) fail(403,'BAD_ROOT','根目录包含链接或已被重定向');
+  const resolved=await realpath(root);
+  if (norm(resolved)!==norm(root)) {
     fail(403, 'BAD_ROOT', '根目录包含链接或已被重定向');
   }
-  return s;
+  return {stat:s,resolved};
 }
+export async function checkRoot(root:string) {return (await checkedRoot(root)).stat;}
 
 export async function stableRead(root: string, filename: string, maxBytes: number, rootIdentity?: string, checkResolved?: (filename: string) => void) {
   for (let attempt = 0; attempt < 3; attempt++) {

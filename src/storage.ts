@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { Config } from './config.js';
 import type { DiagnosticLog } from './logging.js';
 import { Catalog, type Emit, type Item } from './storage/catalog.js';
-import { checkPath, decode, durableCreate, encode, fail, fileError, hash, inside, replaceExisting, stableRead, validName } from './storage/files.js';
+import { checkPath, decode, durableCreate, encode, fail, fileError, hash, identity, inside, replaceExisting, stableRead, validName } from './storage/files.js';
 import { Journal, type Draft, type Pending, type Result, type Submission } from './storage/journal.js';
 
 type Options = Submission & { text: string };
@@ -67,6 +67,7 @@ export class Storage {
       this.journal = new Journal(this.config, false);
       this.storageWarning('storage.read-only', '状态库不可写，LocalMD 将以只读模式运行');
     }
+    this.index.loadPathJournal(this.journal);
     this.index.syncIdentities(this.journal.aliases(),this.journal.recycled());
     await this.index.start();
     for (const p of this.journal.pending()) await this.recover(p);
@@ -189,6 +190,7 @@ export class Storage {
         await access(item.filename, constants.W_OK);
       }
       this.index.requireIdentity(item);
+      this.index.rememberPath(item,identity(s));
       return item.filename;
     } catch (error) { fileError(error); }
   }
@@ -197,6 +199,7 @@ export class Storage {
     const item = this.index.get(id);
     try {
       const disk = await this.current(item);
+      this.index.rememberPath(item,identity(disk.stat));
       const info = decode(disk.bytes, disk.large);
       if (this.isPending(id)) info.warning = '存在未决保存，已保留原件、临时备份与恢复记录';
       if (!this.journal.writable) info.warning = '状态库不可写，已进入只读模式';
@@ -359,13 +362,19 @@ export class Storage {
     // A tab may need to flush after a move, deletion or drive disconnect.
     // This permission only persists a recovery branch in the private store.
     // It grants no file access and is forgotten on restart.
-    if (!this.draftable.has(id) && this.index.get(id).root.access !== 'edit') fail(403, 'READ_ONLY', '目录只读');
+    this.index.assertNoPathConflict(id);
+    if (!this.draftable.has(id)) {
+      const item=this.index.get(id);
+      if(item.root.access!=='edit') fail(403,'READ_ONLY','目录只读');
+      this.index.rememberPath(item);
+    }
     if (Buffer.byteLength(data.text) > this.maxBytes || Buffer.byteLength(data.baseText) > this.maxBytes)
       fail(413, 'DRAFT_SIZE', '草稿超过大小限制');
     return this.journal.putDraft(id, branch, data);
   }
 
   deleteDraft(id: string, branch: string, seq?: number, exact = false) {
+    this.index.assertNoPathConflict(id);
     if (!this.draftable.has(id) || exact) this.index.get(id);
     this.journal.deleteDraft(id, branch, seq, exact);
     return { deleted: true };
@@ -415,6 +424,7 @@ export class Storage {
         const initial = await prepared;
         const disk = initial && await this.livePublishedStamp(item) === this.publishedStamp(item,initial.stat)
           ? initial : await this.current(item);
+        this.index.rememberPath(item,identity(disk.stat));
         if (disk.baseRev !== opts.baseRev) fail(409, 'CONFLICT', '磁盘内容已更改，请对比后选择');
         const info = decode(disk.bytes, disk.large);
         if (info.warning) fail(422, 'UNSAFE_WRITE', info.warning);

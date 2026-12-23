@@ -1,5 +1,7 @@
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, appendFile } from 'node:fs/promises'
 import os from 'node:os'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createDiagnosticLog, type DiagnosticLog } from '../src/logging'
@@ -165,3 +167,63 @@ test('a directory with the name of a log archive is never removed', async () => 
   await expect(stat(path.join(dir, 'localmd.log'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(warn).toHaveBeenCalledTimes(1)
 });
+
+const full = 'C'.repeat(256)
+test.each([
+  [2, ['prior 1', 'prior 2', 'oldest']], // before any archive move
+  [2, ['prior 1', null, 'prior 2']],     // after .2 -> .3; cursor not advanced
+  [1, ['prior 1', null, 'prior 2']],     // cursor advanced
+  [1, [null, 'prior 1', 'prior 2']],    // after .1 -> .2; cursor not advanced
+  [0, [null, 'prior 1', 'prior 2']],    // only the final active-file promotion remains
+] as const)('resumes an interrupted archive rotation idempotently: cursor %s, files %j', async (step, files) => {
+  const file = path.join(root, 'localmd.log')
+  await writeFile(file + '.rotate-' + step, full)
+  await Promise.all(files.map((body, i) => body === null ? Promise.resolve() : writeFile(file + '.' + (i + 1), body)))
+  // A configuration change after the interruption is applied AFTER recovery.
+  const log = logger(root, { maxBytes: 256, archives: 2 })
+  log.record('service.ready')
+  await log.close()
+  expect((await readdir(root)).sort()).toEqual(['localmd.log', 'localmd.log.1', 'localmd.log.2'])
+  expect(await readFile(file + '.1', 'utf8')).toBe(full)
+  expect(await readFile(file + '.2', 'utf8')).toBe('prior 1')
+  expect((await records(file))[0].event).toBe('service.ready')
+})
+
+test.skipIf(process.platform !== 'win32').each(['', '.1', '.2'])(
+  'Windows sharing lock %j: protected archives survive a failed rotation and the next logger recovers', async lockSuffix => {
+    const file = path.join(root, 'localmd.log')
+    const initial = [full, 'last archive', 'oldest archive']
+    for (const [i, data] of initial.entries()) await writeFile(i ? file + '.' + i : file, data)
+    const lock = spawn(path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+        "$ErrorActionPreference='Stop'; $h=[IO.File]::Open($env:LOCALMD_TEST_LOG_LOCK,'Open','Read','ReadWrite');" +
+        "try{[Console]::WriteLine('ready');[void][Console]::ReadLine()}finally{$h.Dispose()}"],
+      { windowsHide: true, stdio: 'pipe', env: { ...process.env, LOCALMD_TEST_LOG_LOCK: file + lockSuffix } })
+    const finished = once(lock, 'close')
+    try {
+      const ready = once(lock.stdout, 'data')
+      const signalled = await Promise.race([ready.then(([bytes]) => bytes.toString().trim()), finished.then(() => 'closed')])
+      expect(signalled).toBe('ready')
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const writer = logger(root, { maxBytes: 256, archives: 2 })
+      writer.record('service.ready')
+      await writer.close()
+      expect(warn).toHaveBeenCalledTimes(1)
+      // Nothing could replace .2: ALL old archives must still be recoverable.
+      expect(await readFile(file + '.1', 'utf8')).toBe(initial[1])
+      expect(await readFile(file + '.2', 'utf8')).toBe(initial[2])
+      const pending = (await readdir(root)).filter(name => name.includes('.rotate-'))
+      expect(pending).toHaveLength(lockSuffix ? 1 : 0)
+      expect(await readFile(lockSuffix ? path.join(root, pending[0]) : file, 'utf8')).toBe(full)
+    } finally {
+      lock.stdin.end('\n')
+      await finished
+    }
+    const next = logger(root, { maxBytes: 256, archives: 2 })
+    next.record('service.stopped')
+    await next.close()
+    expect((await readdir(root)).sort()).toEqual(['localmd.log', 'localmd.log.1', 'localmd.log.2'])
+    expect(await readFile(file + '.1', 'utf8')).toBe(full)
+    expect(await readFile(file + '.2', 'utf8')).toBe(initial[1])
+    expect((await records(file))[0].event).toBe('service.stopped')
+  }, 15_000)

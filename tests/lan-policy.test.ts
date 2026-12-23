@@ -96,7 +96,9 @@ it('existing invalid or oversized policies are neither interpreted nor overwritt
     await writeFile(store.file,invalid);
     await expect(store.read()).rejects.toMatchObject({code:'INVALID_LAN_POLICY'});
     await expect(store.updateDocument('main','draft.md',true)).rejects.toMatchObject({code:'INVALID_LAN_POLICY'});
-    expect(await readFile(store.file)).toEqual(Buffer.from(invalid));
+    // Compare exact bytes without Vitest's generic structural comparison of a
+    // megabyte-sized Buffer. Keep all invalid inputs and the original timeout.
+    expect((await readFile(store.file)).equals(Buffer.from(invalid)), 'invalid policy bytes must remain untouched').toBe(true);
   }
 });
 it('relative path and directory rules reject ambiguous input instead of expanding it', async () => {

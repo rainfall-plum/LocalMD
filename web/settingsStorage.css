@@ -43,7 +43,8 @@
 .settings-storage .lh-recycle strong, .settings-storage .lh-recycle small { display: block; overflow-wrap: anywhere; }
 .settings-storage .lh-recycle strong { font-weight: 500; }
 .settings-storage .lh-recycle button { flex-shrink: 0; }
-.settings-storage :is(.lh-recycle,.lh-actions) button[aria-disabled=true] {
+.settings-storage :is(.lh-recycle,.lh-actions) button[aria-disabled=true],
+.settings-storage .settings-storage-back[aria-disabled=true] {
   background: none; color: var(--text-muted); cursor: not-allowed; opacity: .65; filter: none;
 }
 .settings-storage .lh-recycle-error { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }

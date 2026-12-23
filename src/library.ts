@@ -22,7 +22,8 @@ const prefs=z.strictObject({revision:z.number().int().nonnegative(),order,pinned
   pinnedAt:z.number().int(),favorites:z.array(name),tabs:z.array(name)})
 const command=z.strictObject({
   action:z.enum(['create','folder','copy','move','rename','trash','restore','reveal']),
-  root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:recycleToken.optional()
+  root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:recycleToken.optional(),
+  expectedDocId:z.string().regex(/^[0-9a-f]{32}$/).optional()
 })
 const query=z.strictObject({q:z.string().min(1).max(128),prefix:name,caseSensitive:z.boolean(),whole:z.boolean(),regex:z.boolean()})
 
@@ -265,6 +266,12 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       const from=path.join(root.path,source)
       const docs=index.visibleEntries().filter(d=>d.rootId===root.id)
       const doc=docs.find(d=>d.path===source)
+      // An owner form can outlive the path it was opened for. Check its
+      // intended document while holding the library transaction, before any
+      // target creation, lease changes or filesystem operation. Omitted IDs
+      // retain the legacy path-based API for older callers and folder actions.
+      if(data.expectedDocId!==undefined && doc?.docId!==data.expectedDocId)
+        fail(409,'SOURCE_CHANGED','文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。')
       if(action==='reveal'){
         const dir=doc?path.dirname(from):from
         await checkDir(dir)
@@ -275,6 +282,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         reveal={target:doc?from:dir,select:!!doc}
         return {}
       }
+      const claimPath=index.pathProbe(root);
       const recycled=journal.recycled()
       const entry=action==='restore'?recycled.find(r=>r.token===data.token && r.root===root.id):undefined
       const syncIdentities=()=>index.syncIdentities(journal.aliases(),journal.recycled())
@@ -304,7 +312,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         if(!cfg.scan.recursive || cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(400,'EXCLUDED','该目录不在扫描范围内')
         await mkdir(to)
       } else if(action==='create'||action==='copy'){
-        const key=index.pathId(root,to)
+        const key=await claimPath(to)
         if(reserved(target,key))
           fail(409,'RECYCLED','此路径仍有待还原的文档，请换一个名称。')
         let bytes=Buffer.from('')
@@ -325,7 +333,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         }
         await durableCreate(to,bytes)
       } else if(entry){
-        const key=index.pathId(root,to)
+        const key=await claimPath(to)
         // Old entries retain their original alias check. For new entries the
         // exact path key itself records the physical root that authorized trash.
         const legacyVerified=()=>index.legacyOccupancy(root.id,target,key)?.token===entry.token
@@ -404,9 +412,9 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             if(target){
               const dest=target+item.path.slice(source.length)
               privatePath(dest)
-              const key=index.pathId(root,path.join(root.path,dest))
+              const key=await claimPath(path.join(root.path,dest))
               const destId=index.baseId(key)
-              const fromKey=index.pathId(root,path.join(root.path,item.path))
+              const fromKey=await claimPath(path.join(root.path,item.path))
               if(fromKey!==key){
                 if(reserved(dest,key))fail(409,'RECYCLED','此路径仍有待还原的文档，请换一个名称。')
                 if(destId!==item.docId && (journal.history(destId).length || journal.drafts(destId).length || recycled.some(r=>r.doc===destId)))
@@ -419,7 +427,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             await bin.check(true)
             const token=randomUUID()
             const item=index.get(doc.docId)
-            const key=index.pathId(root,from)
+            const key=await claimPath(from)
             const legacy=index.legacyOccupancy(root.id,source,key)?.token
             index.pauseIdentity(key)
             transfers.add(token)
