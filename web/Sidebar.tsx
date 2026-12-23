@@ -1,5 +1,5 @@
 import { tools } from './LibraryTools'
-import { BookOpen, SearchCode } from 'lucide-react'
+import { SearchCode } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Check, ChevronsDownUp, ChevronDown, ChevronRight, Clock3, FileText, Folder, FolderOpen, ListTree, LockKeyhole, PanelLeftClose, Pin, RotateCcw, Search, Settings2, X } from 'lucide-react'
 import { clock, dateTime, fullPath, nameOf, timestamp, type Catalog, type Entry } from './api'
@@ -383,7 +383,6 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
     </section>}
     <footer className="side-bottom"><button className="nav-settings" title="设置" onClick={() => ws.dialog('settings')}><Settings2 size={16} />设置</button>
       <button className="icon push" aria-label="全文搜索" title="全文搜索 (Ctrl + Shift + F)" onClick={()=>tools({action:'search'})}><SearchCode/></button>
-      <button className="nav-settings" title="文库与工作区" onClick={()=>tools()}><BookOpen size={16}/>文库</button>
     </footer>
     {confirmRestore && <Panel variant="confirm" lightDismiss title={confirmRestore==='*'?restoreLabel:'恢复当前目录排序'} leading={<RotateCcw size={18} />}
       onDismiss={() => setConfirmRestore(undefined)}>

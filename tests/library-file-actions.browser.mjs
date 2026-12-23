@@ -34,7 +34,12 @@ try {
       const item=name=>menu.getByRole('menuitem',{name,exact:true})
       const rootRow=page.locator('[data-menu-folder="文库"]')
       async function drawer(){if(await b('展开侧栏').isVisible())await b('展开侧栏').click()}
-      async function createViaNav(){await drawer();await page.locator('footer.side-bottom').getByRole('button',{name:'文库',exact:true}).click();await dialog.getByRole('button',{name:'新建文档',exact:true}).click();await dialog.getByRole('textbox').waitFor()}
+      async function createViaNav(){
+        await drawer()
+        if(before)await page.locator('footer.side-bottom').getByRole('button',{name:'文库',exact:true}).click()
+        else {await page.locator('footer.side-bottom').getByRole('button',{name:'设置',exact:true}).click();await dialog.getByRole('tab',{name:'文档目录',exact:true}).click()}
+        await dialog.getByRole('button',{name:'新建文档',exact:true}).click();await dialog.getByRole('textbox').waitFor()
+      }
       const shot=async id=>{if(!shots || !(width===1440 || !before && width===390))return;await mkdir(shots,{recursive:true});await page.screenshot({path:path.join(shots,(before?'before':'after')+'-'+id+'-'+theme+'-'+width+'.png'),animations:'disabled'})}
       const rects=async(el)=>{const g=await el.boundingBox();assert.ok(g && g.x>=0 && g.y>=0 && g.x+g.width<=width+1 && g.y+g.height<=height+1);return g}
       await page.goto(server.ticket());await page.locator('.breadcrumb [aria-current=page]').waitFor();await page.frameLocator('iframe.lmd-editor').locator('.vditor-toolbar').waitFor()
@@ -56,6 +61,12 @@ try {
         await dialog.getByRole('alert').waitFor();assert.equal(await entry.inputValue(),'索引');assert.equal(await readFile(path.join(root,'索引.md'),'utf8'),'# 资料目录')
       }
       if(before)await page.keyboard.press('Escape');else await page.mouse.click(2,2)
+      if(!before){
+        await page.getByRole('dialog',{name:'设置',exact:true}).waitFor()
+        assert.equal(await dialog.getByRole('tab',{name:'文档目录',exact:true}).getAttribute('aria-selected'),'true')
+        await dialog.getByRole('button',{name:'新建文档',exact:true}).and(page.locator(':focus')).waitFor()
+        await page.keyboard.press('Escape')
+      }
       await dialog.waitFor({state:'hidden'});await drawer()
       if(await rootRow.getAttribute('aria-expanded')!=='true')await rootRow.click()
       const row=page.locator('.tree-body button[data-menu-doc]').filter({hasText:'城市博物馆'}).first()
@@ -115,8 +126,8 @@ try {
         await act(file('待整理.md'),'重命名','归档/馆藏')
         await act(file('馆藏.md'),'移到回收站')
         await assert.rejects(readFile(path.join(root,'归档/馆藏.md')),{code:'ENOENT'})
-        await page.locator('footer.side-bottom').getByRole('button',{name:'文库',exact:true}).click()
-        await dialog.getByRole('button',{name:/回收站/}).click()
+        await page.locator('footer.side-bottom').getByRole('button',{name:'设置',exact:true}).click();await dialog.getByRole('tab',{name:'存储与维护',exact:true}).click()
+        await dialog.getByRole('button',{name:'回收站',exact:true}).click()
         await dialog.getByRole('button',{name:'还原',exact:true}).click()
         await dialog.getByText('回收站为空',{exact:true}).waitFor()
         assert.equal(await readFile(path.join(root,'归档/馆藏.md'),'utf8'),'# 明信片\n')

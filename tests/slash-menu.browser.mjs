@@ -70,8 +70,9 @@ try{
     assert.ok(await plane.getByText('/',{exact:true}).count());checks++
     await page.keyboard.press('End');await page.keyboard.press('Enter');await start()
     await search.fill('h2');await menu.getByRole('option',{name:'二级标题',exact:true}).click();await plane.locator('h2').getByText('标题').waitFor();checks++
-    await page.getByRole('button',{name:'文库',exact:true}).click()
-    const writingDialog=page.getByRole('dialog')
+    const writingDialog=page.getByRole('dialog',{name:'设置',exact:true})
+    const openWriting=async()=>{await page.locator('footer.side-bottom').getByRole('button',{name:'设置',exact:true}).click();await writingDialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()}
+    await openWriting()
     const tint=writingDialog.getByLabel('高亮当前段落',{exact:true});await tint.click()
     await page.getByRole('button',{name:'专注写作',exact:true}).click()
     await plane.getByText('保留原来的段落。').click()
@@ -87,7 +88,7 @@ try{
     await plane.evaluate(el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',isComposing:true,bubbles:true})))
     assert.ok(await exit.isVisible());checks++
     await page.keyboard.press('Escape');await exit.waitFor({state:'hidden'});await iframe.locator('.vditor-toolbar').waitFor();checks++
-    await page.getByRole('button',{name:'文库',exact:true}).click()
+    await openWriting()
     await writingDialog.getByLabel('高亮当前段落',{exact:true}).click()
     await page.keyboard.press('Escape');await plane.getByText('保留原来的段落。').click()
     await iframe.locator('#lmd-line-tint').waitFor({state:'hidden'});checks++

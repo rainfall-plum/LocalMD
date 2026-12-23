@@ -80,7 +80,7 @@ try{
       const opener=(await sidebarSettings.isVisible())?sidebarSettings:page.getByRole('button',{name:'更多',exact:true})
       const originalOpener=await opener.elementHandle()
       const dialog=await open(page)
-      const names=['外观','编辑与保存','文档目录','局域网与服务']
+      const names=['外观','编辑与保存','工作区','文档目录','存储与维护','局域网与服务']
       const nav=dialog.getByRole('tablist',{name:'设置分类',exact:true})
       const tab=name=>nav.getByRole('tab',{name,exact:true})
       const panel=name=>dialog.getByRole('tabpanel',{name,exact:true})
@@ -95,6 +95,7 @@ try{
       }
       assert.equal(await dialog.getByRole('textbox').count(),0,'settings has no search box')
       assert.equal(await dialog.getByRole('button',{name:'完成',exact:true}).count(),0)
+      assert.equal(await page.locator('footer.side-bottom').getByRole('button',{name:'文库',exact:true,includeHidden:true}).count(),0,'one primary settings entry, no obsolete duplicate')
       const box=await dialog.boundingBox()
       assert.ok(box&&box.x>=-1&&box.y>=-1&&box.x+box.width<=width+1&&box.y+box.height<=height+1,JSON.stringify(box))
       assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'settings dialog has no horizontal overflow')
@@ -135,8 +136,18 @@ try{
         assert.ok(await tab(dest).evaluate(el=>el===document.activeElement && el.tabIndex===0))
         assert.equal(await nav.locator('[role=tab][tabindex="0"]').count(),1)
         const readonly=panel(dest).getByRole('region',{name:'本机配置（只读）'})
-        assert.equal(await readonly.count(),dest==='外观'?0:1)
+        assert.equal(await readonly.count(),['编辑与保存','文档目录','局域网与服务'].includes(dest)?1:0)
         assert.equal(await readonly.locator('button:not(.path-copy-button),input,select,textarea,[contenteditable=true],[role=switch]').count(),0)
+      }
+      if(width<=640){
+        const bounds=await nav.getByRole('tab').evaluateAll(items=>items.map(i=>{const b=i.getBoundingClientRect();return [b.x,b.y,b.width,b.height]}))
+        assert.deepEqual(bounds.slice(0,3).map(b=>b[1]),Array(3).fill(bounds[0][1]))
+        assert.deepEqual(bounds.slice(3).map(b=>b[1]),Array(3).fill(bounds[3][1]))
+        for(let i=0;i<3;i++){
+          assert.ok(Math.abs(bounds[i][0]-bounds[i+3][0])<1 && bounds[i+3][1]>=bounds[i][1]+bounds[i][3],'two rows share column baselines')
+          await select(names[i]);await page.keyboard.press('ArrowDown');await panel(names[i+3]).waitFor()
+          await page.keyboard.press('ArrowUp');await panel(names[i]).waitFor()
+        }
       }
       await select('编辑与保存')
       await panel('编辑与保存').getByText(/每篇 73 个版本/).waitFor()
@@ -145,6 +156,7 @@ try{
       await policy.getByText(notes,{exact:true}).waitFor()
       await policy.getByText('离线',{exact:true}).first().waitFor()
       assert.equal(await local.getByRole('radio').count(),0,'hidden preferences are excluded from the accessibility tree')
+      for(const label of ['新建文档','新建文件夹','全文搜索'])assert.equal(await local.getByRole('button',{name:label,exact:true}).count(),1)
       assert.ok(await local.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'long paths do not overflow horizontally')
       // Real navigation, scrolling and copying with the keyboard. Home/End belong to
       // the tablist only while a tab holds focus; inside the panel they scroll it.
@@ -153,6 +165,7 @@ try{
       const forward=width<=640?'ArrowRight':'ArrowDown', backward=width<=640?'ArrowLeft':'ArrowUp'
       await page.keyboard.press(forward); await panel('外观').waitFor()
       await page.keyboard.press(backward); await panel('局域网与服务').waitFor()
+      await page.keyboard.press(backward); await panel('存储与维护').waitFor()
       await page.keyboard.press(backward); await local.waitFor()
       assert.ok(await tab('文档目录').evaluate(e=>e===document.activeElement&&e.matches(':focus-visible')))
       await page.keyboard.press('Tab')
@@ -179,6 +192,10 @@ try{
       await select('外观'); await select('文档目录')
       assert.equal(await local.evaluate(e=>e.scrollTop),0,'returning starts at the beginning of the category')
       await page.keyboard.press('Tab')
+      for(const name of ['新建文档','新建文件夹','全文搜索']){
+        await page.keyboard.press('Tab')
+        assert.ok(await local.getByRole('button',{name,exact:true}).evaluate(e=>e===document.activeElement),'Tab reaches '+name+' before directory policy')
+      }
       const rootPaths=cfg.roots.map(r=>r.path), pathButton=value=>policy.getByRole('button',{name:'复制目录路径：'+value,exact:true})
       assert.equal(await policy.locator('.path-copy-button').count(),rootPaths.length)
       for(const value of rootPaths){
@@ -284,7 +301,7 @@ try{
     if(out)await page.screenshot({path:path.join(out,'storage-failed.png'),animations:'disabled'})
     await page.setViewportSize({width:320,height:568})
     const warningBox=await dialog.boundingBox()
-    for(const name of ['文档目录','局域网与服务','编辑与保存','外观']){
+    for(const name of ['文档目录','工作区','存储与维护','局域网与服务','编辑与保存','外观']){
       await dialog.getByRole('tab',{name,exact:true}).click()
       assert.deepEqual(await dialog.boundingBox(),warningBox,'storage warning does not resize the modal')
       if(name==='外观')await dialog.getByText(/浏览器未保存/).waitFor()
@@ -303,6 +320,29 @@ try{
     await dialog.getByText(/浏览器未保存/).waitFor({state:'hidden'})
   }finally{await context.close()}
 
+  // Real read-only root: no creation or document editing actions should become
+  // available just because they now share the owner settings dialog.
+  await service.close();service=undefined
+  cfg.roots=[{id:'只读测试',path:notes,access:'read'}]
+  cfg.storage.stateDir=path.join(dir,'readonly-state')
+  service=await createServer(cfg);await service.app.listen({port,host:'127.0.0.1'})
+  const roContext=await browser.newContext({viewport:{width:1280,height:800},locale:'zh-CN'})
+  try{
+    const p=await newPage(roContext), writes=[]
+    p.on('request',req=>{if(req.method()==='POST'&&new URL(req.url()).pathname==='/api/library/files')writes.push(req.url())})
+    const d=await open(p),to=n=>d.getByRole('tab',{name:n,exact:true}).click()
+    await to('文档目录')
+    for(const n of ['新建文档','新建文件夹'])assert.ok(await d.getByRole('button',{name:n,exact:true}).isDisabled())
+    const search=d.getByRole('button',{name:'全文搜索',exact:true});assert.ok(await search.isEnabled())
+    await p.keyboard.press('Tab');await p.keyboard.press('Tab')
+    assert.ok(await search.evaluate(e=>e===document.activeElement),'Tab skips disabled creation but still reaches search')
+    await search.click();const child=p.getByRole('dialog',{name:'全文搜索',exact:true});await child.waitFor()
+    await p.keyboard.press('Escape');await child.waitFor({state:'hidden'})
+    assert.ok(await search.evaluate(e=>e===document.activeElement),'cancelled search returns to its settings action')
+    await to('工作区');assert.ok(await d.getByRole('button',{name:'生成或更新目录',exact:true}).isDisabled())
+    assert.deepEqual(writes,[])
+    await p.keyboard.press('Escape');await d.waitFor({state:'hidden'})
+  }finally{await roContext.close()}
   assert.equal(await readFile(file,'utf8'),sample,'settings must not write Markdown')
   assert.deepEqual(errors,[])
   assert.deepEqual(blocked,[])

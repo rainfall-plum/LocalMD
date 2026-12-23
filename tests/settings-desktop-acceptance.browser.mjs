@@ -50,7 +50,7 @@ const browserOpts = { headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE
 let browser, service, profile
 const fields = {
   '外观':['theme','width','documentLinks'], '编辑与保存':['toolbar','markdownConversion','mode','size','original','draft','history'],
-  '文档目录':['roots','scan','excludes'], '局域网与服务':['lanAccess','access','config'],
+  '工作区':[], '文档目录':['roots','scan','excludes'], '存储与维护':[], '局域网与服务':['lanAccess','access','config'],
 }
 
 async function startService() {
@@ -189,11 +189,13 @@ try {
       const shell=await d.boundingBox()
       assert.ok(shell.width>=780&&shell.width<=900&&shell.height>=500&&shell.height<=590,'desktop two-column proportions: '+JSON.stringify(shell))
       const measurements={}
-      for(const [name,slug] of [['外观','appearance'],['编辑与保存','editor'],['文档目录','documents'],['局域网与服务','service']]){
+      for(const [name,slug] of [['外观','appearance'],['编辑与保存','editor'],['工作区','workspace'],['文档目录','documents'],['存储与维护','storage'],['局域网与服务','service']]){
         const trigger=nav.getByRole('tab',{name,exact:true})
         await trigger.click()
         const body=d.getByRole('tabpanel',{name,exact:true})
         await body.getByRole('heading',{name,exact:true}).waitFor()
+        if(name==='工作区'){await body.getByRole('combobox',{name:'启动时'}).waitFor();for(const n of ['后退','前进','生成或更新目录'])assert.equal(await body.getByRole('button',{name:n,exact:true}).count(),1)}
+        if(name==='存储与维护'){await body.getByText('Markdown 文档',{exact:true}).waitFor();for(const n of ['检查文档和图片','导出诊断摘要','回收站'])assert.equal(await body.getByRole('button',{name:n,exact:true}).count(),1)}
         if(name==='局域网与服务')await body.getByText(service.origin,{exact:true}).waitFor()
         await p.mouse.move(2,2)
         const model=await inspect(d,name)
@@ -221,7 +223,7 @@ try {
           await body.getByText(longDir,{exact:true}).waitFor()
           assert.ok(model.scroll>0,'long directory list actually scrolls')
         }
-        if(name!=='外观'){
+        if(['编辑与保存','文档目录','局域网与服务'].includes(name)){
           const policy=body.getByRole('region',{name:'本机配置（只读）'})
           assert.equal(await policy.locator(':is(button:not(.path-copy-button),input,textarea,select,[contenteditable=true],[role=switch])').count(),0)
           if(name!=='文档目录')assert.ok(await body.evaluate(e=>{
@@ -231,7 +233,7 @@ try {
         }
         await screenshot(p,prefix+'-'+slug)
         if(model.scroll>0){
-          await body.locator('[data-setting]').last().scrollIntoViewIfNeeded()
+          await body.evaluate(e=>{e.scrollTop=e.scrollHeight});assert.ok(await body.evaluate(e=>e.scrollTop>=e.scrollHeight-e.clientHeight-1),'last content remains reachable')
           await screenshot(p,prefix+'-'+slug+'-end')
         }
         measurements[slug]={...model,alignment:design}
@@ -299,7 +301,7 @@ try {
   assert.ok(await p.locator('.file-row').filter({hasText:'工作记录'}).first().isVisible())
   assert.equal(await fs.readFile(note,'utf8'),content)
   assert.deepEqual(errors,[]); assert.deepEqual(network,[])
-  console.log('Settings desktop acceptance: 24 category/theme/size combinations, control states, keyboard, close/focus, long policy, same-profile browser + fixture-server process restart passed.')
+  console.log('Settings desktop acceptance: 36 category/theme/size combinations, control states, keyboard, close/focus, long policy, same-profile browser + fixture-server process restart passed.')
 } finally {
   try {
     if(out)await fs.writeFile(path.join(out,'acceptance.json'),JSON.stringify({geometry,interactions,processes,errors,network},null,2))

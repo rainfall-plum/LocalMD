@@ -378,13 +378,7 @@ function CloseDocument({ doc }: { doc: BufferDoc }) {
   </Panel>
 }
 
-function SettingsDialog({ preferences }: { preferences: WorkspacePreferences }) {
-  return <Panel variant="settings" lightDismiss title="设置">
-    <SettingsPane preferences={preferences} />
-  </Panel>
-}
-
-export default function Dialogs({ preferences }: { preferences: WorkspacePreferences }) {
+export default function Dialogs({ preferences,onNavigate }: { preferences: WorkspacePreferences;onNavigate:()=>void }) {
   const doc = ws.active
   const review=ws.closeReview
   if (review?.single) return <CloseDocument doc={review.docs[0]} />
@@ -398,7 +392,7 @@ export default function Dialogs({ preferences }: { preferences: WorkspacePrefere
         <button className="primary" disabled={review.busy||changed.some(d=>!d.editable)} onClick={()=>void ws.resolveCloseReview('save')}>保存并关闭</button>
       </PanelActions></Panel>
   }
-  if (ws.modal === 'settings') return <SettingsDialog preferences={preferences} />
+  if (ws.modal === 'settings') return <SettingsPane preferences={preferences} onNavigate={onNavigate} />
   if (!doc || !ws.modal) return null
   if (ws.modal === 'history' || ws.modal === 'drafts') return <History key={doc.id + ws.modal} doc={doc} drafts={ws.modal === 'drafts'} />
   if (ws.modal === 'conflict' && doc.conflict) return <Conflict key={doc.id} doc={doc} />

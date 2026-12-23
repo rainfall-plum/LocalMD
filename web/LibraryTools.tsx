@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { FullSearch } from './FullSearch'
-import { LibraryHome } from './LibraryHome'
 import { FileTools } from './LibraryFileActions'
 import { tools, type View } from './libraryToolsEvent'
 import './library.css'
@@ -24,7 +23,6 @@ export function LibraryTools({onNavigate}:{onNavigate:()=>void}) {
   },[])
   const done=()=>setView(undefined)
   if(!view)return null
-  if(view.action==='home')return <LibraryHome done={done} openTools={action=>tools({action})}/>
   if(view.action==='search')return <FullSearch view={view} done={done} onNavigate={onNavigate}/>
   return <FileTools key={view.action} view={view} done={done}/>
 }

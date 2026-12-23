@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type Ref } from 'react'
-import { FolderOpen, Network, PencilLine, SunMoon } from 'lucide-react'
+import { Database, FolderOpen, Network, PanelsTopLeft, PencilLine, SunMoon } from 'lucide-react'
 import type { ThemePreference } from './theme'
 import type { ToolbarMode } from './navPrefs'
 import { workspace as ws } from './workspace'
@@ -7,12 +7,18 @@ import { CopyPath } from './filePaths'
 import { LanSettings, useLanStatus, type LanStatus } from './lanControls'
 import { policyLabels, preferenceLabels, settingsCategories, type CategoryId, type PolicyId, type PreferenceId } from './settingsIndex'
 
+import { Panel } from './Panel'
+import { FileTools } from './LibraryFileActions'
+import { FullSearch } from './FullSearch'
+import SettingsStorage, {useLogLaunch} from './SettingsStorage'
+import {DocumentActions,useWorkspacePreferences,WorkspaceSettings,WritingSettings,type SettingsAction} from './SettingsWorkspace'
+
 export interface WorkspacePreferences {
   theme: ThemePreference; setTheme: (theme: ThemePreference) => boolean
   fullWidth: boolean; setFullWidth: (wide: boolean) => boolean
   toolbar: ToolbarMode; setToolbar: (mode: ToolbarMode) => boolean
 }
-const categoryIcons = {appearance:SunMoon, editor:PencilLine, documents:FolderOpen, service:Network}
+const categoryIcons = {appearance:SunMoon, editor:PencilLine, documents:FolderOpen, workspace:PanelsTopLeft, storage:Database, service:Network}
 const narrowQuery = '(max-width: 640px)'
 function readNarrow(){return window.matchMedia(narrowQuery).matches}
 function subscribeNarrow(listener:()=>void){
@@ -60,7 +66,7 @@ function policyFor(id:PolicyId,lan?:LanStatus): PolicyFact | undefined {
   }
 }
 
-export default function SettingsPane({preferences:p}:{preferences:WorkspacePreferences}) {
+export default function SettingsPane({preferences:p,onNavigate}:{preferences:WorkspacePreferences;onNavigate:()=>void}) {
   const uid=useId()
   const [active,setActive]=useState<CategoryId>('appearance')
   const content=useRef<HTMLDivElement>(null)
@@ -68,7 +74,17 @@ export default function SettingsPane({preferences:p}:{preferences:WorkspacePrefe
   const tabRefs=useRef<Partial<Record<CategoryId,HTMLButtonElement|null>>>({})
   const narrow=useSyncExternalStore(subscribeNarrow,readNarrow,()=>false)
   // A category switch must not restart a LAN request or discard its error or pending intent.
-  const lan=useLanStatus()
+  const [serviceVisited,setServiceVisited]=useState(false)
+  const lan=useLanStatus(serviceVisited)
+  const prefs=useWorkspacePreferences(),logs=useLogLaunch()
+  const [child,setChild]=useState<SettingsAction>(), returnAction=useRef<SettingsAction|undefined>(undefined)
+  const returnButton=useRef<HTMLButtonElement>(null),opener=useRef(document.activeElement instanceof HTMLElement?document.activeElement:null)
+  const busy=useRef(false),[writeBusy,setWriteBusy]=useState(false)
+  const setStorageBusy=(value:boolean)=>{busy.current=value;setWriteBusy(value)}
+  const done=()=>{if(!busy.current)ws.dialog()}
+  const select=(id:CategoryId)=>{if(busy.current)return;if(id==='service')setServiceVisited(true);setActive(id)}
+  function startChild(action:SettingsAction){returnAction.current=action;setChild(action)}
+
   const linksRef=useRef<HTMLDivElement>(null)
   const [storageErrors,setStorageErrors]=useState<Partial<Record<PreferenceId,string>>>({})
   const [resetFocus,setResetFocus]=useState(0)
@@ -141,11 +157,13 @@ export default function SettingsPane({preferences:p}:{preferences:WorkspacePrefe
     const last=settingsCategories.length-1
     const next=e.key==='Home'?0:e.key==='End'?last:
       e.key===(narrow?'ArrowRight':'ArrowDown')?(index+1)%(last+1):
-      e.key===(narrow?'ArrowLeft':'ArrowUp')?(index+last)%(last+1):undefined
+      e.key===(narrow?'ArrowLeft':'ArrowUp')?(index+last)%(last+1):
+      narrow&&(e.key==='ArrowDown'||e.key==='ArrowUp')?(index+3)%(last+1):undefined
     if(next===undefined)return
     e.preventDefault()
     const id=settingsCategories[next]!.id
-    setActive(id)
+    if(busy.current)return
+    select(id)
     const button=tabRefs.current[id], nav=button?.parentElement
     button?.focus({preventScroll:true})
     // A shallow desktop window may scroll the rail. Reveal the tab without moving the dialog or document.
@@ -163,13 +181,20 @@ export default function SettingsPane({preferences:p}:{preferences:WorkspacePrefe
     </div>
   }
 
-  return <div className="settings-surface">
+  // Only one native dialog at a time. Keep this controller mounted across
+  // document tools so cancel can return to the real initiating control.
+  if(child==='search')return <FullSearch view={{}} done={()=>setChild(undefined)} onNavigate={()=>{done();onNavigate()}}/>
+  if(child)return <FileTools view={{action:child}} done={()=>setChild(undefined)}
+    onComplete={()=>{if(child==='folder')setChild(undefined);else{done();onNavigate()}}}/>
+  return <Panel variant="settings" lightDismiss title="设置" onDismiss={done} returnFocus={opener}
+    initialFocus={returnAction.current?returnButton:undefined}>
+  <div className="settings-surface">
     <div role="tablist" aria-label="设置分类" aria-orientation={narrow?'horizontal':'vertical'} className="settings-categories">
       {settingsCategories.map(({id,label},index)=>{
         const Icon=categoryIcons[id]
         return <button key={id} type="button" role="tab" id={uid+'-tab-'+id} aria-controls={uid+'-panel-'+id}
           aria-selected={active===id} tabIndex={active===id?0:-1} ref={el=>{tabRefs.current[id]=el}}
-          onClick={()=>setActive(id)} onKeyDown={e=>onTabKey(e,index)}>
+          disabled={writeBusy&&id!==active} onClick={()=>select(id)} onKeyDown={e=>onTabKey(e,index)}>
           <Icon aria-hidden="true" size={16} strokeWidth={1.65}/><span>{label}</span>
         </button>
       })}
@@ -181,7 +206,11 @@ export default function SettingsPane({preferences:p}:{preferences:WorkspacePrefe
         id={uid+'-panel-'+category.id} aria-labelledby={uid+'-tab-'+category.id}>
         {selected&&<>
           <h3 className="settings-category-title">{category.label}</h3>
+          {category.id==='documents'&&<DocumentActions open={startChild} returnAction={returnAction.current} returnRef={returnButton}/>}
           {category.preferences.map(preferenceRow)}
+          {category.id==='editor'&&<WritingSettings state={prefs} done={done}/>}
+          {category.id==='workspace'&&<WorkspaceSettings state={prefs} done={done}/>}
+          {category.id==='storage'&&<SettingsStorage done={done} categoryButton={()=>tabRefs.current.storage??null} setWriteBusy={setStorageBusy} logs={logs} scrollArea={content}/>}
           {'hostControl' in category&&category.hostControl==='lanAccess'&&<LanSettings state={lan}/>}
           {category.preferences.length>0&&<p className="settings-footnote" role="status" data-error={storageError?'':undefined}>
             {storageError||<>界面偏好只保存在此浏览器，不会写入 <code translate="no">localmd.yaml</code>。</>}
@@ -194,5 +223,5 @@ export default function SettingsPane({preferences:p}:{preferences:WorkspacePrefe
         </>}
       </div>
     })}
-  </div>
+  </div></Panel>
 }

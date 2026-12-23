@@ -47,7 +47,9 @@ try{
     else await route.continue()
   })
   await page.goto(server.ticket())
-  const library=page.locator('footer.side-bottom').getByRole('button',{name:'文库',exact:true})
+  const settings=page.getByRole('dialog',{name:'设置',exact:true})
+  const directory=settings.getByRole('tab',{name:'文档目录',exact:true})
+  const create=settings.getByRole('button',{name:'新建文档',exact:true})
   const button=(name,scope=page)=>scope.getByRole('button',{name,exact:true})
   const dialog=page.getByRole('dialog',{name:'新建文档',exact:true})
   const input=dialog.getByRole('textbox'), retry=button('重试',dialog), cancel=button('取消',dialog)
@@ -57,8 +59,9 @@ try{
     for(let i=0;i<8;i++){if(await active(locator))return;await page.keyboard.press('Tab')}
     assert.ok(await active(locator),'target reached by Tab without script focus')
   }
-  async function openCreate(){
-    await library.click();await button('新建文档',page.getByRole('dialog')).click()
+  async function openCreate(alreadyInDirectory=false){
+    if(!alreadyInDirectory){await page.locator('footer.side-bottom').getByRole('button',{name:'设置',exact:true}).click();await directory.click()}
+    assert.equal(await directory.getAttribute('aria-selected'),'true');await create.click()
     await page.waitForFunction(()=>document.activeElement?.matches('dialog[open] input'))
   }
   async function pending(n){
@@ -88,7 +91,8 @@ try{
   await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter')
   assert.equal(await picker.getAttribute('title'),'01-通用笔记')
   await tabTo(button('新建文档',dialog));await page.keyboard.press('Enter')
-  await dialog.waitFor({state:'hidden'});assert.ok(await active(library))
+  await dialog.waitFor({state:'hidden'});await page.locator('.breadcrumb [aria-current=page]').filter({hasText:title+'.md'}).waitFor()
+  assert.equal(await page.getByRole('dialog').count(),0,'successful creation returns to the opened document')
   assert.equal(posts.length,1);assert.equal(posts[0].template,templateName)
   assert.deepEqual(await readFile(path.join(notes,title+'.md')),await readFile(path.join('templates','zh-CN',templateName)))
   assert.equal(await readFile(path.join(notes,'initial.md'),'utf8'),fixture)
@@ -96,17 +100,19 @@ try{
   await openCreate();await error(5).waitFor();await tabTo(retry);await pending(6)
   const aborted=page.waitForEvent('requestfailed',{predicate:r=>r.url()===base+templates})
   await page.keyboard.press('Escape')
-  await dialog.waitFor({state:'hidden'});assert.ok(await active(library))
+  await dialog.waitFor({state:'hidden'});await settings.waitFor();await create.and(page.locator(':focus')).waitFor()
+  assert.equal(await directory.getAttribute('aria-selected'),'true')
   assert.match((await aborted).failure()?.errorText??'',/ABORT/i)
   stages.get(6)()
-  await openCreate()
+  await openCreate(true)
   await page.keyboard.press('Tab');await tabTo(picker)
   await page.keyboard.press('Enter')
   await page.getByRole('option',{name:'01-通用笔记',exact:true}).waitFor()
   assert.equal(await input.inputValue(),'')
   assert.equal(await dialog.getByRole('alert').count(),0)
   await page.keyboard.press('Escape');await page.keyboard.press('Escape')
-  await dialog.waitFor({state:'hidden'});assert.ok(await active(library))
+  await dialog.waitFor({state:'hidden'});await settings.waitFor();await create.and(page.locator(':focus')).waitFor()
+  assert.equal(await directory.getAttribute('aria-selected'),'true')
   assert.deepEqual(pageErrors,[])
   assert.equal(gets,7)
   assert.deepEqual(responses,[503,503,503,200,503,200])

@@ -85,7 +85,7 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-lan-hint { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
 .md-panel-settings .settings-lan-error { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; color: var(--danger); }
 .md-panel-settings .settings-lan-error button { min-height: 32px; text-decoration: underline; }
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-disabled=true] { opacity: .65; cursor: default; }
+.md-panel-settings .settings-switch[aria-disabled=true] { opacity: .65; cursor: default; }
 .layout-menu .lan-menu-state { flex: none; margin-inline-start: auto; min-inline-size: 3em; text-align: end; color: var(--text-muted); font-size: 12px; }
 /* Keep permission text and its box unchanged. Only slower writes need an extra cue. */
 .layout-menu .lan-menu-state[data-writing] { text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: transparent; animation: lan-write-hint 0s .25s forwards; }
@@ -120,32 +120,32 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-option:has(input:disabled) { cursor: not-allowed; }
 
 /* The switch hit area is larger than the visible track. */
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch {
+.md-panel-settings .settings-switch {
   display: grid; place-items: center;
   width: 44px; height: 36px; flex: none;
   padding: 0; border: 0; border-radius: 5px; background: transparent;
 }
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch:hover .settings-switch-track { border-color: var(--text-muted); }
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track {
+.md-panel-settings .settings-switch:hover .settings-switch-track { border-color: var(--text-muted); }
+.md-panel-settings .settings-switch-track {
   position: relative; display: block;
   width: 34px; height: 20px;
   border: 1px solid var(--border-divider); border-radius: 10px;
   background: var(--bg-sidebar);
   transition: background-color .12s, border-color .12s;
 }
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track::before {
+.md-panel-settings .settings-switch-track::before {
   content: ""; position: absolute; top: 3px; left: 3px;
   width: 12px; height: 12px; border-radius: 50%;
   background: var(--text-muted);
   transition: transform .12s, background-color .12s;
 }
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track {
+.md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track {
   border-color: var(--accent); background: var(--accent);
 }
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track::before {
+.md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track::before {
   transform: translateX(14px); background: var(--bg-primary);
 }
-:is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.md-panel-settings .settings-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 
 .md-panel-settings .settings-policy { margin-block-start:20px; }
@@ -184,7 +184,7 @@ dialog.md-panel-settings {
   .md-panel-settings > .panel-header { padding:10px 16px; }
   .md-panel-settings .settings-surface { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
   .md-panel-settings .settings-categories {
-    display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px;
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px;
     padding:5px 7px; border-inline-end:0; border-bottom:1px solid var(--border-subtle); overflow:visible;
   }
   .md-panel-settings .settings-categories > button {
@@ -198,7 +198,7 @@ dialog.md-panel-settings {
   .md-panel-settings .settings-row { flex-wrap:wrap; gap:5px 12px; padding:7px 0; }
   .md-panel-settings .settings-row-label { flex:1 1 auto; }
   .md-panel-settings .settings-conversion-label { flex:1; }
-  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch { height:44px; }
+  .md-panel-settings .settings-switch { height:44px; }
   .md-panel-settings .settings-option { min-height:44px; }
   .md-panel-settings .settings-support, .md-panel-settings .settings-reset-link { min-height:44px; }
   .md-panel-settings .settings-fact { grid-template-columns:minmax(0,1fr); gap:3px; padding:8px 0; }
@@ -206,14 +206,14 @@ dialog.md-panel-settings {
 
 @media (forced-colors: active) {
   .md-panel-settings .settings-categories > button[aria-selected="true"] { border-inline-start:3px solid Highlight; text-decoration:underline; }
-  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track {
+  .md-panel-settings .settings-switch-track {
     forced-color-adjust: none; border-color: ButtonText; background: ButtonFace;
   }
-  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track::before { background: ButtonText; }
-  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track {
+  .md-panel-settings .settings-switch-track::before { background: ButtonText; }
+  .md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track {
     border-color: Highlight; background: Highlight;
   }
-  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch[aria-checked="true"] .settings-switch-track::before { background: HighlightText; }
+  .md-panel-settings .settings-switch[aria-checked="true"] .settings-switch-track::before { background: HighlightText; }
   .md-panel-settings .settings-option { border-color: ButtonText; }
   .md-panel-settings .settings-option:has(input:checked) {
     outline: 2px solid ButtonText; outline-offset: -3px;
@@ -221,3 +221,20 @@ dialog.md-panel-settings {
   }
   .md-panel-settings .settings-option:has(input:focus-visible) { outline: 2px solid Highlight; outline-offset: 1px; }
 }
+
+/* Tools and preferences inherit the settings grid; never widen the dialog when
+   a startup path or a diagnostic label is long. */
+.md-panel-settings .settings-row-tools{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:3px;max-width:100%;min-width:0}
+.md-panel-settings .settings-row-tools > button:not(.settings-switch),.md-panel-settings .settings-doc-actions button{
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:4px 7px;color:var(--text-secondary);font-size:13px}
+.md-panel-settings .settings-row-tools button:not(.settings-switch):hover:not(:disabled),.md-panel-settings .settings-doc-actions button:hover:not(:disabled),.md-panel-settings .settings-route-link:hover:not(:disabled){background:var(--bg-hover);color:var(--text-primary)}
+.md-panel-settings .settings-row-tools .settings-switch:hover{background:transparent}
+.md-panel-settings .settings-row-tools svg,.md-panel-settings .settings-doc-actions svg{flex:none;width:16px;height:16px}
+.md-panel-settings .settings-image-align .settings-option{min-width:36px;padding:0 8px}
+.md-panel-settings .settings-image-align span{display:flex}
+.md-panel-settings .lh-startup-choice{width:245px;max-width:100%}
+.md-panel-settings .lh-startup-choice .choice-trigger{width:100%}
+.md-panel-settings .settings-route-link{display:flex;align-items:center;justify-content:space-between;gap:9px;width:100%;min-height:41px;padding:5px 6px;text-align:start;color:var(--text-primary);font-size:13px}
+.md-panel-settings .settings-route-link svg{color:var(--text-muted)}
+.md-panel-settings .settings-doc-actions{display:flex;flex-wrap:wrap;gap:3px 7px}
+@media(max-width:640px){.md-panel-settings .settings-doc-actions button,.md-panel-settings .settings-route-link,.md-panel-settings .settings-row-tools > button:not(.settings-switch){min-height:44px}}

@@ -36,8 +36,8 @@ try {
   const start=async (n,page=p)=>{await row(n,page).press('Shift+F10');await page.getByRole('menuitem',{name:'移到回收站',exact:true}).click();await button(page.getByRole('dialog'),'移到回收站').click()}
   const cancel=async()=>{await button(dialog,'取消').click();await dialog.waitFor({state:'hidden'})}
   const restore=async n=>{
-    await button(p.locator('footer.side-bottom'),'文库').click()
-    await dialog.getByRole('button',{name:/回收站/}).click()
+    await button(p.locator('footer.side-bottom'),'设置').click();await dialog.getByRole('tab',{name:'存储与维护',exact:true}).click()
+    await button(dialog,'回收站').click()
     await button(dialog.locator('.lh-recycle').filter({hasText:n+'.md'}),'还原').click()
     await dialog.getByText('回收站为空',{exact:true}).waitFor()
     assert.deepEqual(await readFile(disk(n)),Buffer.from(edited(n)))

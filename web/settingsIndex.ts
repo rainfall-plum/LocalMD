@@ -12,7 +12,9 @@ export type PolicyId = keyof typeof policyLabels
 export const settingsCategories = [
   {id:'appearance', label:'外观', preferences:['theme','width','documentLinks'], policies:[]},
   {id:'editor', label:'编辑与保存', preferences:['toolbar','markdownConversion'], policies:['mode','size','original','draft','history']},
+  {id:'workspace', label:'工作区', preferences:[], policies:[]},
   {id:'documents', label:'文档目录', preferences:[], policies:['roots','scan','excludes']},
+  {id:'storage', label:'存储与维护', preferences:[], policies:[]},
   {id:'service', label:'局域网与服务', hostControl:'lanAccess', preferences:[], policies:['access','config']},
 ] as const satisfies readonly {id:string; label:string; hostControl?:'lanAccess'; preferences:readonly PreferenceId[]; policies:readonly PolicyId[]}[]
 export type CategoryId = typeof settingsCategories[number]['id']

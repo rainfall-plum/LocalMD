@@ -13,7 +13,7 @@ const labels = { create:'新建文档', copy:'复制文档', move:'移动文档'
 const actionIcons = { create:FilePlus2, folder:FolderPlus, copy:CopyPlus, move:FolderInput, rename:FilePenLine, trash:Trash2 }
 const fileApi = '/library/files'
 
-export function FileTools({view,done}:{view:View;done:()=>void}) {
+export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;onComplete?:()=>void}) {
   const writableRoots = ws.catalog.roots.filter(r=>r.access==='edit')
   const [root,setRoot] = useState(view.root ?? writableRoots[0]?.id ?? '')
   const source = view.path ?? ''
@@ -96,7 +96,7 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
           const folder = tree.querySelector<HTMLButtonElement>(`[data-menu-folder="${CSS.escape(parent)}"]`)
           if (folder?.getClientRects().length) folder.focus({preventScroll:true})
         }
-      } else done()
+      } else onComplete()
       await ws.refresh()
       if(res?.file && (action==='create'||action==='copy'))void ws.open(res.file)
       ws.notify(labels[action]+'成功')
@@ -108,7 +108,7 @@ export function FileTools({view,done}:{view:View;done:()=>void}) {
     '用 / 分隔已有目录；同名文件不会被覆盖。'
   return <Panel title={labels[action]} variant={trash?'confirm':'form'} lightDismiss subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
     <div className="dialog-content file-action-content">
-      {trash ? <><p className="file-trash-path">{root}/{source}</p><p>本页已打开的文档会先保存再关闭。可在「文库与工作区 → 回收站」还原。</p></> :
+      {trash ? <><p className="file-trash-path">{root}/{source}</p><p>本页已打开的文档会先保存再关闭。可在「设置 → 存储与维护 → 回收站」还原。</p></> :
         <form id={formId} className="file-action-form" onSubmit={e=>{e.preventDefault();void submit()}}>
           <div className="file-field">
             <label htmlFor={id}>目标相对路径</label>

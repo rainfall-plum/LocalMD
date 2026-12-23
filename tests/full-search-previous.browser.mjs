@@ -62,7 +62,7 @@ try {
   assert.equal(result.viewport.theme,'dark')
 
   const panel=page.getByRole('dialog',{name:'全文搜索'}), input=panel.getByRole('textbox',{name:'搜索正文'})
-  const opener=page.getByRole('button',{name:'文库',exact:true})
+  const opener=page.locator('footer.side-bottom').getByRole('button',{name:'设置',exact:true})
   const list=panel.locator('.full-search-results'), hit=panel.locator('[data-hit]')
   const provenance=panel.locator('.search-result-origin')
   const focus=l=>l.evaluate(el=>el===document.activeElement)

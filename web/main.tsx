@@ -392,7 +392,7 @@ function App(){
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>
-    <Dialogs preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference}}/>
+    <Dialogs onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}} preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference}}/>
     {ws.notice&&<Toast notice={ws.notice}/>}
   </div>
 }

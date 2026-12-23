@@ -14,7 +14,7 @@ const notes=path.join(tmp,'notes'), file=path.join(notes,'synthetic.md'), fixtur
 const policy='version: 1\nenabled: false\nfiles: []\nfolders: []\nexcludeFiles: []\n'
 const usage='/api/library/usage', audit='/api/library/audit', recycle='/api/library/recycle', lan='/api/lan/status'
 const plans={
-  [usage]:['error','wait-error','wait-error','wait-real','error','wait-error','real','real'],
+  [usage]:['error','wait-error','wait-error','wait-real','error','wait-error','real','real','real'],
   [audit]:['wait-error','wait-real','wait-real','wait-error','real'],
   [recycle]:['error','wait-real'],
   [lan]:['error','wait-error','wait-error','wait-real','status-error','wait-error','real']
@@ -76,11 +76,11 @@ try{
   await page.locator('.breadcrumb [aria-current=page]').waitFor()
   const dialog=page.getByRole('dialog')
   const button=(name,scope=dialog)=>scope.getByRole('button',{name,exact:true})
-  const library=button('文库',page.locator('footer.side-bottom'))
   const settings=button('设置',page.locator('footer.side-bottom'))
-  const back=button('返回文库与工作区'), closeButton=button('关闭对话框')
+  const back=button('返回存储与维护')
   const retry=button('重试'), reread=button('重新读取')
-  const maintenance=button('存储与维护'), trash=button('回收站')
+  const category=name=>dialog.getByRole('tab',{name,exact:true})
+  const maintenance=category('存储与维护'), maintenancePane=dialog.getByRole('tabpanel',{name:'存储与维护',exact:true}), trash=button('回收站')
   const policySwitch=dialog.locator('[data-setting=lanAccess]').getByRole('switch')
   const sharingHeading=dialog.locator('.settings-lan h3')
   const usageText=dialog.getByText('Markdown 文档',{exact:true})
@@ -92,40 +92,44 @@ try{
     for(let i=0;i<18;i++){if(await focus(locator))return;await tab()}
     await isFocused(locator,'target is reachable by Tab')
   }
-  async function openLibrary(view){
-    await library.click()
-    await tabTo(view);await key()
+  async function openSection(name){
+    await settings.click();const appearance=category('外观')
+    assert.equal(await appearance.getAttribute('aria-selected'),'true');await tabTo(appearance)
+    if(name==='局域网与服务')await page.keyboard.press('End')
+    else for(let i=0;i<4;i++)await page.keyboard.press('ArrowDown')
+    const active=category(name);await isFocused(active,'arrow keys reach the requested settings category')
+    assert.equal(await active.getAttribute('aria-selected'),'true')
   }
 
-  await openLibrary(maintenance);await error(1).waitFor();await tabTo(retry)
+  await openSection('存储与维护');await error(1).waitFor();await tabTo(retry)
   await key();let release=await pending(usage,2);await retry.waitFor({state:'hidden'})
-  await isFocused(back,'maintenance keeps focus on Back while read is pending')
+  await isFocused(maintenance,'maintenance retry parks on the active category while the read is pending')
   release();await error(2).waitFor()
   await isFocused(retry,'maintenance returns untouched focus to Retry on error')
   await key();release=await pending(usage,3);await retry.waitFor({state:'hidden'})
-  await tab();await isFocused(closeButton,'maintenance remains keyboard navigable while waiting')
+  await tab();await isFocused(maintenancePane,'Tab moves from the active category to its panel while the read is pending')
   release();await error(3).waitFor()
-  await isFocused(closeButton,'maintenance does not take the focus back once it moved')
+  await isFocused(maintenancePane,'maintenance does not take the focus back once it moved')
   await tabTo(retry);await key();release=await pending(usage,4);await retry.waitFor({state:'hidden'})
   const usageResponse=page.waitForResponse(r=>r.url()===origin+usage&&r.status()===200)
   release();await usageText.waitFor()
   const result=await (await usageResponse).json()
   assert.equal(result.documents,1);assert.equal(result.bytes,fixture.length)
-  await isFocused(back,'real storage recovery leaves focus on Back')
-  await key();await isFocused(maintenance,'Back restores the opener in Library')
-  await key();await error(5).waitFor();await tabTo(retry);await key()
+  await isFocused(maintenance,'real storage recovery leaves focus on the active category')
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});await isFocused(settings,'closing returns to Settings launcher')
+  await openSection('存储与维护');await error(5).waitFor();await tabTo(retry);await key()
   release=await pending(usage,6);await retry.waitFor({state:'hidden'})
-  await isFocused(back,'Back holds focus before closing pending maintenance')
+  await isFocused(maintenance,'the active category holds focus before closing pending maintenance')
   const aborted=page.waitForEvent('requestfailed',{predicate:r=>r.url()===origin+usage})
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
   assert.match((await aborted).failure()?.errorText??'',/ABORT/i);release()
-  await isFocused(library,'closing maintenance restores the Library opener')
+  await isFocused(settings,'closing maintenance restores the Settings opener')
 
   // Unlike the usage/recycle retry, audit stays mounted. Preserve the actual
   // button as keyboard focus, including on a read failure, without stealing
   // focus from a user who deliberately tabs to another action or dismisses.
   const inspect=button('检查文档和图片'), busy=button('检查中…'), report=button('导出诊断摘要')
-  await openLibrary(maintenance);await inspect.waitFor();await tabTo(inspect)
+  await openSection('存储与维护');await inspect.waitFor();await tabTo(inspect)
   await key();release=await pending(audit,1)
   await busy.and(page.locator('[aria-disabled=true][aria-busy=true]')).waitFor()
   await isFocused(busy,'audit is focusable and exposes its pending state')
@@ -147,22 +151,23 @@ try{
   const abortedAudit=page.waitForEvent('requestfailed',{predicate:r=>r.url()===origin+audit})
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
   assert.match((await abortedAudit).failure()?.errorText??'',/ABORT/i)
-  await isFocused(library,'Escape restores the opener')
-  await openLibrary(maintenance);await inspect.waitFor()
+  await isFocused(settings,'Escape restores the opener')
+  await openSection('存储与维护');await inspect.waitFor()
   release();await tabTo(inspect);await key()
   await dialog.locator('details.lh-detail summary').filter({hasText:'0 份不可读'}).waitFor()
   await isFocused(inspect,'stale response after close does not affect the next inspection')
   assert.equal(await dialog.getByRole('alert').count(),0)
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
 
-  await openLibrary(trash);await error(1).waitFor();await tabTo(retry);await key()
+  await openSection('存储与维护');await usageText.waitFor();await tabTo(trash);await key();await error(1).waitFor();await tabTo(retry);await key()
   release=await pending(recycle,2);await retry.waitFor({state:'hidden'})
   await isFocused(back,'recycle retry still parks keyboard focus on Back')
   release();await dialog.getByText('回收站为空',{exact:true}).waitFor()
   await isFocused(back,'empty recycle result still leaves Back focused')
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
 
-  await settings.click();await error(1).waitFor();await tabTo(reread);await key()
+  assert.equal(count[lan],0,'non-LAN categories must never prefetch LAN status')
+  await openSection('局域网与服务');await error(1).waitFor();await tabTo(reread);await key()
   release=await pending(lan,2);await reread.waitFor({state:'hidden'})
   await isFocused(sharingHeading,'LAN reread parks on the stable section heading')
   release();await error(2).waitFor()
@@ -181,7 +186,7 @@ try{
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
   await isFocused(settings,'close restores the Settings opener')
 
-  await settings.click()
+  await openSection('局域网与服务')
   await dialog.getByRole('alert').filter({hasText:'Synthetic saved policy warning'}).waitFor()
   await tabTo(reread);await key();release=await pending(lan,6)
   await reread.and(page.locator(':disabled')).waitFor()
@@ -192,18 +197,18 @@ try{
   const late=page.waitForResponse(r=>r.url()===origin+lan&&r.status()===503)
   release();await late
   await isFocused(settings,'late read failure must not move focus after close')
-  await settings.click()
+  await openSection('局域网与服务')
   await policySwitch.and(page.locator('[aria-busy=false][aria-checked=false]')).waitFor()
   assert.equal(await dialog.getByRole('alert').count(),0,'reopen does not show an earlier read failure')
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
 
   assert.deepEqual(unexpected,[]);assert.deepEqual(pageErrors,[])
-  assert.deepEqual(count,{[usage]:8,[audit]:5,[recycle]:2,[lan]:7})
-  assert.deepEqual(statuses,{[usage]:[503,503,503,200,503,200,200],[audit]:[503,200,200,200],[recycle]:[503,200],[lan]:[503,503,503,200,200,503,200]})
+  assert.deepEqual(count,{[usage]:9,[audit]:5,[recycle]:2,[lan]:7})
+  assert.deepEqual(statuses,{[usage]:[503,503,503,200,503,200,200,200],[audit]:[503,200,200,200],[recycle]:[503,200],[lan]:[503,503,503,200,200,503,200]})
   assert.deepEqual(await readdir(notes),['synthetic.md'])
   assert.deepEqual(await readFile(file),fixture);assert.equal((await lstat(file)).mtimeMs,initialMtime)
   assert.equal(await readFile(cfg.lan.sharesFile,'utf8'),policy)
-  console.log('PASS maintenance/recycle/LAN read retries and audit focus: native Chrome '+browser.version()+', 22 GET, 0 writes, no stale focus, no unexpected requests or page errors; original note bytes and policy unchanged')
+  console.log('PASS maintenance/recycle/LAN read retries and audit focus: native Chrome '+browser.version()+', 23 GET, 0 writes, no stale focus, no unexpected requests or page errors; original note bytes and policy unchanged')
 }finally{
   for(const release of gate.values())release()
   try{await ctx?.close()}finally{

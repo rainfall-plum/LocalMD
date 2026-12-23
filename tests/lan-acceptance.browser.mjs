@@ -144,7 +144,7 @@ async function uiCases(docs,empty,granted) {
       const opposite=theme==='light'?'深色':'浅色',radio=dialog.getByRole('radio',{name:opposite,exact:true})
       await dialog.getByText(opposite,{exact:true}).click();check('theme-actually-selected',await radio.isChecked(),true)
       const before=await sw.isChecked();await sw.click();check('width-switch-changed',await sw.isChecked(),!before)
-      check('guest-settings-omit-owner-controls',await dialog.getByText(/本机配置|局域网与服务|文档目录|编辑与保存|允许局域网访问|使用配置默认值|编辑工具栏|浏览器地址/).count(),0)
+      check('guest-settings-omit-owner-controls',await dialog.getByText(/本机配置|局域网与服务|文档目录|编辑与保存|允许局域网访问|使用配置默认值|编辑工具栏|浏览器地址|工作区|存储与维护|回收站|新建文档|打开日志|导出诊断摘要/).count(),0)
       await capture(page,width+'x'+height+'-'+(await page.evaluate(()=>document.documentElement.dataset.theme))+'-settings')
       await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
       check('escape-restores-trigger-focus',await settings.evaluate(e=>e===document.activeElement),true)

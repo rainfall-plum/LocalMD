@@ -43,7 +43,11 @@ try{
   await page.goto(service.ticket())
   const modes=[['所见即所得','.vditor-wysiwyg'],['即时渲染','.vditor-ir'],['分屏预览','.vditor-preview']]
   const pane=cls=>f.locator(cls+' > .vditor-reset:visible')
-  const choose=async name=>{await button('文库').click();const dlg=page.getByRole('dialog',{name:'文库与工作区'});await dlg.getByRole('radio',{name,exact:true}).click();await page.keyboard.press('Escape');await dlg.waitFor({state:'hidden'})}
+  const choose=async name=>{
+    await button('设置').click();const dlg=page.getByRole('dialog',{name:'设置',exact:true})
+    await dlg.getByRole('tab',{name:'编辑与保存',exact:true}).click();await dlg.getByRole('radio',{name,exact:true}).click()
+    await page.keyboard.press('Escape');await dlg.waitFor({state:'hidden'})
+  }
   const geometry=async mode=>{
     const box=pane(mode),expected=['solo','between','double-a','double-b','emphasis','formula','alongside-link','linked','solo-two']
     await box.locator('img[alt=solo-two][src^="blob:"]').waitFor({state:'attached'})

@@ -8,16 +8,16 @@ const dismiss = () => ws.dialog()
 
 type PanelProps = {
   title: ReactNode; children: ReactNode; subtitle?: string; copySubtitle?: string; subtitleAction?: string; context?: string; wide?: boolean; variant?: 'settings' | 'confirm' | 'form' | 'search'
-  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string; motionKey?: string; initialFocus?: RefObject<HTMLElement | null>
+  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string; motionKey?: string; initialFocus?: RefObject<HTMLElement | null>; returnFocus?: RefObject<HTMLElement | null>
 }
-export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey, motionKey = focusKey, initialFocus }: PanelProps) {
+export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey, motionKey = focusKey, initialFocus, returnFocus }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const pointerOutside = useRef(false)
   const id = useId()
   useLayoutEffect(() => {
     const el = ref.current!
-    const opener = document.activeElement
+    const opener = returnFocus?.current ?? document.activeElement
     el.showModal()
     const first = initialFocus?.current ?? heading.current
     first?.focus({ preventScroll: true })

@@ -36,6 +36,7 @@ export function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
     }
   },[url])
   useEffect(()=>{
+    if(!url)return
     void refresh()
     const focus=()=>{if(!writes.has(url))void refresh()}
     const channel=openChannel()
@@ -78,7 +79,7 @@ export function useOwnerSetting<T>(url: string, field: 'enabled'|'shared') {
   }
   return { ...state, refresh, change }
 }
-export function useLanStatus(){return useOwnerSetting<LanStatus>('/lan/status','enabled')}
+export function useLanStatus(enabled=true){return useOwnerSetting<LanStatus>(enabled?'/lan/status':'','enabled')}
 
 export function LanSettings({state}:{state:ReturnType<typeof useLanStatus>}) {
   const id=useId()

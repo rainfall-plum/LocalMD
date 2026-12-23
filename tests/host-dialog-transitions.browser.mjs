@@ -59,6 +59,8 @@ for(const [theme,zoom,motion] of combos){
     const h=(title)=>d.getByRole('heading',{name:title,exact:true}).first().waitFor()
     const opened=async n=>{await b(n).click();await d.waitFor()}
     const close=async()=>{await page.keyboard.press('Escape');await d.waitFor({state:'hidden'})}
+    const category=async name=>{const tab=d.getByRole('tab',{name,exact:true});await tab.click();await d.getByRole('tabpanel',{name,exact:true}).waitFor()}
+    const settingsAt=async name=>{await opened('设置');await category(name)}
     const geo=()=>d.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,height:r.height,width:r.width,inside:r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1}})
     const request=(m,suffix)=>page.waitForResponse(r=>r.request().method()===m&&new URL(r.url()).pathname.endsWith(suffix))
     const count=(m,s)=>log.actions.filter(r=>r.m===m&&r.url.endsWith(s)).length
@@ -73,18 +75,18 @@ for(const [theme,zoom,motion] of combos){
     await d.getByRole('tab',{name:'文档目录',exact:true}).click();await d.getByRole('tabpanel',{name:'文档目录'}).waitFor();assert.deepEqual(await geo(),ca)
     await d.getByRole('tab',{name:'外观',exact:true}).click();await d.getByRole('tabpanel',{name:'外观'}).waitFor();await snap('preferences')
     const outgoing=await sample('settings-to-page',async()=>{await close();assert.ok(await b('设置').evaluate(e=>e===document.activeElement))
-      assert.ok(await b('文库').evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}))})
+      assert.ok(await b('设置').evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}))})
     assert.equal(outgoing.at(-1).dialogs,0);assert.equal((await veil())[1],0)
     assert.equal(await area.inputValue(),draft);assert.equal(await area.evaluate(e=>e.dataset.testIdentity),'same-editor');assert.equal(await area.evaluate(e=>e.selectionStart),marker)
-    await opened('文库');await h('文库与工作区');const home=await geo();const route='**/api/library/usage';const received=gate(),hold=gate();release=hold.open
+    await settingsAt('工作区');const home=await geo();const route='**/api/library/usage';const received=gate(),hold=gate();release=hold.open
     await page.route(route,async r=>{const res=await r.fetch();received.open();await hold.promise;try{await r.fulfill({response:res})}finally{await res.dispose()}},{times:1})
-    const switchFrames=await sample('library-to-maintenance',async()=>{await b('存储与维护',d).click();await h('存储与维护');await received.promise})
+    const switchFrames=await sample('library-to-maintenance',async()=>{await category('存储与维护');await h('存储与维护');await received.promise;await d.getByRole('status').filter({hasText:'正在读取'}).waitFor()})
     assert.ok(switchFrames.every((x,i)=>x.dialogs===1&&(!i||x.opacity>=switchFrames[i-1].opacity-.001))&&switchFrames.at(-1).opacity===1,'backdrop stays single and stable within one panel')
     const loading=await geo();assert.ok(Math.abs(home.height-loading.height)<1);assert.ok(loading.inside)
     await snap('maintenance-pending');hold.open();release=undefined;await b('检查文档和图片',d).waitFor();const ready=await geo();log.library={home,loading,ready}
-    await b('返回文库与工作区',d).click();assert.ok(await b('存储与维护',d).evaluate(e=>e===document.activeElement))
+    await category('工作区');await category('存储与维护');assert.ok(await d.getByRole('tab',{name:'存储与维护',exact:true}).evaluate(e=>e===document.activeElement))
     await b('回收站',d).click();await d.getByText('回收站为空',{exact:true}).waitFor();assert.equal(await d.locator('[data-loading]').count(),0)
-    await b('返回文库与工作区',d).click()
+    await b('返回存储与维护',d).click();assert.ok(await b('回收站',d).evaluate(e=>e===document.activeElement));await category('文档目录')
     const changed=await sample('library-to-search',async()=>{await b('全文搜索',d).click();await h('全文搜索');assert.ok(await d.getByRole('textbox',{name:'搜索正文'}).evaluate(e=>e===document.activeElement))})
     assert.ok(changed.every(x=>x.dialogs===1&&x.opacity===1),'native panel replacement never uncovers page')
     const s=d.getByRole('textbox',{name:'搜索正文'});await s.fill('Target Word');const searchDone=request('POST','/library/search');await s.press('Enter');assert.equal((await searchDone).status(),200)
@@ -92,6 +94,13 @@ for(const [theme,zoom,motion] of combos){
     await crumb.filter({hasText:'B.md'}).waitFor();const secondId=new URL(page.url()).searchParams.get('doc');assert.notEqual(firstId,secondId)
     await wait(()=>area.evaluate(e=>e.value.slice(e.selectionStart,e.selectionEnd)==='Target Word'),'search selected correct text')
     assert.ok(log.reads.some(r=>r.s===200&&r.url==='/api/docs/'+secondId));assert.equal(count('POST','/library/search'),1)
+    // These are workspace actions, not a browser-history shortcut. Follow the
+    // actual buttons both ways and verify the previous unsaved editor survives.
+    await settingsAt('工作区');await b('后退',d).click();await d.waitFor({state:'hidden'})
+    await crumb.filter({hasText:'A.md'}).waitFor();assert.equal(await area.inputValue(),draft)
+    await settingsAt('工作区');await b('前进',d).click();await d.waitFor({state:'hidden'})
+    await crumb.filter({hasText:'B.md'}).waitFor()
+    assert.equal(new URL(page.url()).searchParams.get('doc'),secondId);assert.equal(await readFile(fileA,'utf8'),A)
     const row=page.locator('button.file-row[data-menu-doc="'+secondId+'"]').filter({visible:true}).first()
     await row.click({button:'right'});const add=item('添加收藏');const layout=await add.boundingBox()
     const paint=e=>{const svg=e.querySelector('svg'),button=getComputedStyle(e),menu=getComputedStyle(e.closest('[role=menu]')),icon=getComputedStyle(svg)
@@ -106,8 +115,9 @@ for(const [theme,zoom,motion] of combos){
     const fileOps=count('POST','/library/files');await item('复制文档').click();await h('复制文档')
     const pathField=d.getByRole('textbox',{name:'目标相对路径'});await pathField.fill('copy');const copied=request('POST','/library/files');await pathField.press('Enter')
     assert.equal((await copied).status(),200);await crumb.filter({hasText:'copy.md'}).waitFor();assert.equal(await readFile(path.join(notes,'copy.md'),'utf8'),B);assert.equal(count('POST','/library/files'),fileOps+1)
-    await opened('文库');await b('新建文件夹',d).click();await h('新建文件夹');await close();assert.equal(count('POST','/library/files'),fileOps+1)
-    await opened('文库');await b('新建文档',d).click();await h('新建文档');await pathField.fill('copy');const conflict=request('POST','/library/files');await pathField.press('Enter')
+    await settingsAt('文档目录');await b('新建文件夹',d).click();await h('新建文件夹');await page.keyboard.press('Escape');await h('设置');
+    assert.ok(await b('新建文件夹',d).evaluate(e=>e===document.activeElement),'cancelled child returns to its action');await close();assert.equal(count('POST','/library/files'),fileOps+1)
+    await settingsAt('文档目录');await b('新建文档',d).click();await h('新建文档');await pathField.fill('copy');const conflict=request('POST','/library/files');await pathField.press('Enter')
     assert.equal((await conflict).status(),409);assert.equal(await pathField.inputValue(),'copy')
     await pathField.fill('created');const created=request('POST','/library/files');await pathField.press('Enter')
     assert.equal((await created).status(),200);await crumb.filter({hasText:'created.md'}).waitFor();assert.equal(count('POST','/library/files'),fileOps+3);assert.notEqual(new URL(page.url()).searchParams.get('doc'),secondId)
@@ -119,25 +129,25 @@ for(const [theme,zoom,motion] of combos){
     if(theme==='light'&&motion==='normal'){
       // Resizing during a slow read must not push the close button outside, or
       // leave the next view fixed at a stale size. A late response must not navigate.
-      await opened('文库');const arrived=gate(),late=gate();release=late.open
+      await settingsAt('工作区');const arrived=gate(),late=gate();release=late.open
       await page.route('**/api/library/usage',async r=>{const res=await r.fetch();arrived.open();await late.promise
         try{await r.fulfill({response:res})}catch(e){if(!r.request().failure()&&!/closed|cancel|abort/i.test(String(e)))throw e}finally{await res.dispose()}},{times:1})
-      await b('存储与维护',d).click();await arrived.promise
+      await category('存储与维护');await arrived.promise
       await page.setViewportSize({width:1024,height:600});assert.ok((await geo()).inside)
-      await b('返回文库与工作区',d).click();late.open();release=undefined;await h('文库与工作区')
-      assert.equal(await d.locator('[data-loading]').count(),0);await page.setViewportSize({width:1440,height:900})
+      await category('工作区');late.open();release=undefined;await h('工作区')
+      assert.equal(await d.locator('[data-loading]').count(),0);assert.equal(await d.getByRole('status').filter({hasText:'正在读取'}).count(),0);await page.setViewportSize({width:1440,height:900})
       // Re-dispatch a real unrelated page command immediately after keyboard
       // dismissal; the exit shade may still be visible but must not intercept.
       const homeBtn=await b('设置').boundingBox();await page.keyboard.press('Escape')
       await page.mouse.click(homeBtn.x+homeBtn.width/2,homeBtn.y+homeBtn.height/2);await h('设置')
       await page.mouse.click(2,2);await d.waitFor({state:'hidden'});await b('设置').click();await h('设置')
       await b('关闭对话框',d).click();await d.waitFor({state:'hidden'})
-      // A terminal read failure is a real compact error state, not a frozen
+      // A terminal read failure replaces the loading state inside the same
       // loading shell. Retrying is a read; no file content is touched.
-      await opened('文库');const full=await geo()
+      await settingsAt('工作区');const full=await geo()
       await page.route('**/api/library/usage',r=>r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'R093 synthetic read failure'})}),{times:1})
-      await b('存储与维护',d).click();await b('重试',d).waitFor()
-      assert.equal(await d.locator('[data-loading]').count(),0);assert.ok((await geo()).height<full.height)
+      await category('存储与维护');await b('重试',d).waitFor()
+      assert.equal(await d.locator('[data-loading]').count(),0);assert.equal(await d.getByRole('status').filter({hasText:'正在读取'}).count(),0);assert.deepEqual(await geo(),full,'terminal error replaces loading but does not resize shared settings frame')
       await b('重试',d).press('Enter');await b('检查文档和图片',d).waitFor();await close()
     }
     assert.deepEqual(log.errors,[]);assert.equal(ctx.pages().length,1)

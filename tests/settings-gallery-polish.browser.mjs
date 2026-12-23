@@ -55,7 +55,7 @@ try {
       if (await settings.isVisible()) await settings.click()
       else await menu('设置')
       await dialog.getByRole('heading', { name: '设置',exact:true }).waitFor()
-      assert.equal(await dialog.getByRole('tab').count(),4,'all four settings categories are available')
+      assert.equal(await dialog.getByRole('tab').count(),6,'all six settings categories are available')
       assert.equal(await dialog.getByRole('textbox').count(),0,'settings no longer duplicates a search box')
       assert.equal(await dialog.locator('select').count(),0)
       const theme = dialog.getByRole('radiogroup', { name: '主题', exact: true })
