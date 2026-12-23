@@ -56,28 +56,31 @@ async function caseAlias(from:string,to:string) {
 }
 // Never treat a spawned process as a confirmed foreground window. The
 // short-lived helper checks the exact Shell folder, selection and HWND.
-let pendingReveal:{target:string;select:boolean;result:Promise<void>}|undefined
-function openExplorer(target:string,select=false):Promise<void> {
+type RevealResult={opened:true;shown:true;foreground:boolean}
+let pendingReveal:{target:string;select:boolean;result:Promise<RevealResult>}|undefined
+function openExplorer(target:string,select:boolean,requestedAt:number):Promise<RevealResult> {
   // One short-lived Windows helper at a time. Double clicks share their result;
   // never let a second launch steal focus from a still-pending request.
   if(pendingReveal){
     if(pendingReveal.target===target && pendingReveal.select===select)return pendingReveal.result
     fail(429,'EXPLORER_BUSY','资源管理器正在定位上一个目标，请稍后再试。')
   }
-  const result=requestExplorer(target,select).finally(()=>{pendingReveal=undefined})
+  const result=requestExplorer(target,select,requestedAt).finally(()=>{pendingReveal=undefined})
   pendingReveal={target,select,result}
   return result
 }
-async function requestExplorer(target:string,select:boolean) {
+async function requestExplorer(target:string,select:boolean,requestedAt:number):Promise<RevealResult> {
   if(process.platform!=='win32')fail(400,'SYSTEM','请复制路径后在本机文件管理器中打开。')
   if(!process.env.SystemRoot)fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
   const exe=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
   const code=await new Promise<number|null>(resolve=>{
     const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-STA','-File',
-      path.resolve('scripts/reveal-in-explorer.ps1'),'-Target',target,'-Mode',select?'select':'folder'],
+      path.resolve('scripts/reveal-in-explorer.ps1'),'-Target',target,'-Mode',select?'select':'folder','-RequestUtcMs',String(requestedAt)],
       {windowsHide:true,shell:false,stdio:'ignore',timeout:8000})
     child.once('error',()=>resolve(-1)).once('exit',n=>resolve(n))
   })
+  if(code===0||code===10)return {opened:true,shown:true,foreground:code===0}
+  if(code===14)fail(503,'EXPLORER_WINDOW_STATE','未能确认资源管理器已恢复普通窗口状态，请检查该窗口。')
   if(code===11)fail(409,'EXPLORER_BACKGROUND','已定位目标，但 Windows 未将资源管理器切到前台。请从任务栏打开。')
   if(code===-1 || code===1 || code===13){
     // Preserve the original open operation if the optional Windows activation
@@ -90,7 +93,7 @@ async function requestExplorer(target:string,select:boolean) {
     if(opened)fail(503,'EXPLORER_UNCONFIRMED','已请求打开资源管理器，尚未确认目标窗口。请查看任务栏。')
   }
   if(code===12 || code===null)fail(503,'EXPLORER_UNCONFIRMED','已请求打开资源管理器，尚未确认目标窗口。请查看任务栏。')
-  if(code!==0)fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
+  fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
 }
 export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string) {
   let cache:SearchCache|undefined
@@ -183,10 +186,10 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       offline:roots.filter(r=>!r.online).map(r=>r.id)}
   })
   app.post('/api/library/logs',async()=>{
+    const requestedAt=Date.now()
     if(!logDir||!cfg.logging?.enabled||process.platform!=='win32')fail(404,'LOGS','日志未启用')
     try{await checkRoot(logDir)}catch{fail(403,'LOG_DIR','无法安全打开日志目录。')}
-    await openExplorer(logDir)
-    return {opened:true}
+    return openExplorer(logDir,false,requestedAt)
   })
   app.get('/api/library/audit',async(req,reply)=>{
     const candidates=await optionalInventory(images)
@@ -243,6 +246,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     const {action}=data
     const root=cfg.roots.find(r=>r.id===data.root)
     if(!root)fail(404,'ROOT','找不到文档根目录')
+    const requestedAt=action==='reveal'?Date.now():0
     let reveal:{target:string;select:boolean}|undefined
     const result=await files.libraryTask(async(index,journal)=>{
       await index.requireOnlineRoot(root.id)
@@ -470,7 +474,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
     }).catch(e=>{if(e.statusCode)throw e;fileError(e)})
     // Waiting for the desktop must not hold the document write queue.
-    if(reveal)await openExplorer(reveal.target,reveal.select)
+    if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt)
     return result
   })
 }

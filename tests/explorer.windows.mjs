@@ -18,6 +18,9 @@ const powershell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell'
 const tmp=await mkdtemp(path.join(tmpdir(),'LocalMD-explorer-'))
 const root=path.join(tmp,'notes'), folder=path.join(root,'资料, June (示例)'), file=path.join(folder,'甲, 01.md')
 const missing=path.join(tmp,'offline'), logs=path.join(tmp,'运行 logs')
+const twin=path.join(root,'其他',path.basename(folder)), twinFile=path.join(twin,path.basename(file))
+const nativeHelper=await readFile(new URL('../scripts/reveal-in-explorer.ps1',import.meta.url),'utf8')
+const helperType=nativeHelper.match(/Add-Type @'\r?\n([\s\S]*?)\r?\n'@/)?.[1];assert.ok(helperType)
 // One lightweight shell observer for all cases. Match native folder and actual selection,
 // never print unrelated folder names, and never dismiss a pre-existing window.
 const probe=`
@@ -31,6 +34,31 @@ public static class WindowProbe {
  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w);
  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr w, int n);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder o,int max);
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint cmd);
+ [StructLayout(LayoutKind.Sequential)] struct Point{public int x,y;public Point(int a,int b){x=a;y=b;}}
+ [StructLayout(LayoutKind.Sequential)] struct Rect{public int l,t,r,b;}
+ [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect r);
+ [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+ [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
+ [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetStyle(IntPtr h,int index);
+ [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
+ public static bool Pinned(IntPtr h){return (GetStyle(h,-20)&8)!=0;}
+ public static bool PinTest(IntPtr h,bool pin){return SetWindowPos(h,new IntPtr(pin?-1:-2),0,0,0,0,0x213);}
+ public static string Box(IntPtr h){Rect r;GetWindowRect(h,out r);return r.l+":"+r.t+":"+r.r+":"+r.b;}
+ public static bool IsChrome(IntPtr h){var s=new StringBuilder(80);GetClassName(h,s,s.Capacity);return s.ToString()=="Chrome_WidgetWin_1";}
+ public static bool Shown(IntPtr target,IntPtr browser){
+    if(IsIconic(target)||browser==IntPtr.Zero||!IsChrome(browser)||GetForegroundWindow()!=browser)return false;
+    var h=browser;bool above=false;for(int i=0;i<512;i++){h=GetWindow(h,3);if(h==IntPtr.Zero)break;if(h==target){above=true;break;}}
+    if(!above)return false;
+    Rect a,b;GetWindowRect(target,out a);GetWindowRect(browser,out b);
+    var l=Math.Max(a.l,b.l);var t=Math.Max(a.t,b.t);var r=Math.Min(a.r,b.r);var d=Math.Min(a.b,b.b);
+    if(r<=l||d<=t)return false;
+    var hits=0;for(int i=1;i<=3;i++)for(int j=1;j<=3;j++){
+     var fg=GetAncestor(WindowFromPoint(new Point(l+(r-l)*i/4,t+(d-t)*j/4)),2);if(fg==target)hits++;
+    }
+    return hits>=5;
+ }
  public static bool TestChrome(string title) {
    var s=new StringBuilder(512); GetWindowText(GetForegroundWindow(),s,s.Capacity);
    return s.ToString().IndexOf(title, StringComparison.Ordinal)>=0;
@@ -38,12 +66,28 @@ public static class WindowProbe {
 
 }
 '@
+Add-Type @'
+${helperType}
+'@
+$browser=[IntPtr]::Zero
 $before=@($shell.Windows() | ForEach-Object {[string]$_.HWND})
 [Console]::WriteLine('ready')
 while($line=[Console]::ReadLine()){
   try {
     $q=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) | ConvertFrom-Json
-    if($q.chrome){if([WindowProbe]::TestChrome($q.chrome)){[Console]::WriteLine('chrome')}else{[Console]::WriteLine('other')};continue}
+    # If a preceding case actually received keyboard focus, let just that known
+    # disposable window relinquish it. Never activate or minimize a user window.
+    if($q.ambient -and $q.yieldKnown){
+      $current=[WindowProbe]::GetForegroundWindow()
+      foreach($v in @($shell.Windows())){try{
+        $vh=[IntPtr][long]$v.HWND
+        if($vh -ne $current -or $before -contains [string]$v.HWND -or $q.yieldKnown -notcontains $v.Document.Folder.Self.Path){continue}
+        [void][WindowProbe]::ShowWindowAsync($vh,6);Start-Sleep -Milliseconds 100
+        if([WindowProbe]::IsChrome([WindowProbe]::GetForegroundWindow())){[void][WindowProbe]::ShowWindowAsync($vh,4);Start-Sleep -Milliseconds 100}
+        break
+      }catch{}}
+    }
+    if($q.chrome){$browser=[WindowProbe]::GetForegroundWindow();if(($q.ambient -and [WindowProbe]::IsChrome($browser)) -or (!$q.ambient -and [WindowProbe]::TestChrome($q.chrome))){[Console]::WriteLine('chrome')}else{[Console]::WriteLine('other')};continue}
     $result='not-visible-or-not-selected'; $until=[DateTime]::UtcNow.AddSeconds(6)
     do {
       $found=$false
@@ -54,22 +98,37 @@ while($line=[Console]::ReadLine()){
           if($q.cleanup){$w.Quit();continue}
           if(-not $w.Visible){continue}
           if($q.file -and @($w.Document.SelectedItems() | ForEach-Object {$_.Path}) -notcontains $q.file){continue}
+          $h=[IntPtr][long]$w.HWND
+          if($q.state){$result=('{0}|{1}|{2}' -f $h,[int][WindowProbe]::Pinned($h),[WindowProbe]::Box($h));break}
+          if($q.guard){
+            $box=[WindowProbe]::Box($h);$pin=[WindowProbe]::Pinned($h)
+            $fg=[LocalMDReveal]::GetForegroundWindow();$tick=[LocalMDReveal]::InputTick()
+            $wrongFront=[LocalMDReveal]::ShowAboveOnce($h,[IntPtr]::Zero,$tick)
+            $newerInput=[LocalMDReveal]::ShowAboveOnce($h,$fg,[uint32]($tick -bxor 1))
+            $at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            if([LocalMDReveal]::RecentIntent($tick,$at-6000) -or [LocalMDReveal]::RecentIntent($tick,$at+1000)){throw 'expired or future intent admitted'}
+            $unchanged=($box -eq [WindowProbe]::Box($h) -and $pin -eq [WindowProbe]::Pinned($h) -and $fg -eq [LocalMDReveal]::GetForegroundWindow())
+            $result=("guards={0},{1},{2}" -f $wrongFront,$newerInput,[int]$unchanged);break
+          }
+          if($null -ne $q.pin){if(![WindowProbe]::PinTest($h,[bool]$q.pin)){throw 'pin test failed'};$result=('pin='+[int][WindowProbe]::Pinned($h));break}
           if($q.minimize){
             [void][WindowProbe]::ShowWindowAsync([IntPtr][long]$w.HWND,6)
             Start-Sleep -Milliseconds 160
             if([WindowProbe]::IsIconic([IntPtr][long]$w.HWND)){$result='minimized';break}
           } elseif([WindowProbe]::GetForegroundWindow().ToInt64() -eq [long]$w.HWND -and ![WindowProbe]::IsIconic([IntPtr][long]$w.HWND)) {
             $result='foreground';break
-          } else {$result='visible-but-not-foreground'}
+          } elseif([WindowProbe]::Shown($h,$browser)){$result='shown-no-activation';break} else {$result='visible-but-not-foreground'}
         } catch {}
       }
       if($q.cleanup -and -not $found){$result='closed';break}
-      if($result -in @('foreground','minimized')){break}
+      if((($q.state -or $q.guard) -and $found) -or ($null -ne $q.pin -and $found) -or $result -in @('foreground','minimized','shown-no-activation')){break}
       Start-Sleep -Milliseconds 120
     } while([DateTime]::UtcNow -lt $until)
     [Console]::WriteLine($result)
   } catch {[Console]::WriteLine('observer-error')}
 }`
+const ambient=process.env.LOCALMD_EXPLORER_DESKTOP_PROBE==='1'
+assert.ok(!ambient||!process.env.LOCALMD_EXPLORER_BASELINE,'compare old/new only via a real dedicated Chrome')
 const observer=spawn(powershell,['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(probe,'utf16le').toString('base64')],{windowsHide:true,stdio:['pipe','pipe','inherit']})
 const replies=createInterface({input:observer.stdout})[Symbol.asyncIterator]()
 async function reply(){const line=await replies.next();assert.ok(!line.done,'Windows shell observer stopped');return line.value.trim()}
@@ -81,7 +140,7 @@ async function observe(dir,file,cleanup=false,extra={}){
 }
 let service,browser,legacy
 try {
-  assert.equal(await reply(),'ready');await mkdir(logs);await mkdir(folder,{recursive:true});await writeFile(file,'# 合成测试\r\n')
+  assert.equal(await reply(),'ready');await mkdir(logs);await mkdir(folder,{recursive:true});await writeFile(file,'# 合成测试\r\n');await mkdir(twin,{recursive:true});await writeFile(twinFile,'# twin\r\n')
   const cfg=loadConfig('localmd.example.yaml')
   cfg.roots=[{id:'qa',path:root,access:'read'},{id:'missing',path:missing,access:'read'}]
   Object.assign(cfg.storage,{stateDir:path.join(tmp,'state'),imageDir:path.join(tmp,'images')})
@@ -93,7 +152,7 @@ try {
   const authHeaders={'content-type':'application/json',origin:service.origin}
   const unauth=await fetch(endpoint,{method:'POST',headers:authHeaders,body:JSON.stringify(payload)})
   assert.equal(unauth.status,401)
-  browser=await chromium.launch({channel:'chrome',headless:false})
+  browser=await chromium.launch({channel:'chrome',headless:ambient})
   const page=await browser.newPage({viewport:{width:1340,height:840}})
   const errors=[];page.on('pageerror',e=>errors.push(e.message))
   await page.goto(service.ticket())
@@ -109,12 +168,12 @@ try {
   let humanWaitAnnounced=false
   async function checkChromeForeground(){
     await page.evaluate(title=>{document.title=title},chromeTitle)
-    await page.bringToFront()
+    if(!ambient)await page.bringToFront()
     const manual=process.env.LOCALMD_EXPLORER_WAIT_FOR_USER==='1'
     const until=Date.now()+(manual?5*60_000:2_000)
     for(let i=0;Date.now()<until;i++){
       if(i===12&&manual&&!humanWaitAnnounced){humanWaitAnnounced=true;console.log('WAIT (up to five minutes): select the dedicated Chrome window titled '+chromeTitle+'; no other window will be touched.')}
-      if(await observe(null,null,false,{chrome:chromeTitle})==='chrome'){console.log('PRECONDITION: dedicated test Chrome is Windows foreground');return}
+      if(await observe(null,null,false,{chrome:chromeTitle,ambient,yieldKnown:i===0?[root,folder,twin,logs]:[]})==='chrome'){console.log(ambient?'PRECONDITION: real ambient Chrome foreground; isolated headless Chrome drives UI (not a physical gesture)':'PRECONDITION: dedicated test Chrome is Windows foreground');return}
       await page.waitForTimeout(100)
     }
     throw Error('inconclusive: test Chrome is not the Windows foreground window before the command')
@@ -124,6 +183,15 @@ try {
     await row.click({button:'right'})
     const [res]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/library/files') && r.request().method()==='POST'),menu.click()])
     return {status:res.status(),body:await res.json()}
+  }
+  async function assertShown(dir,file,receipt){
+    assert.equal(receipt.status,200,JSON.stringify(receipt.body))
+    assert.equal(receipt.body.opened,true);assert.equal(receipt.body.shown,true)
+    assert.equal(typeof receipt.body.foreground,'boolean')
+    const expected=receipt.body.foreground?'foreground':'shown-no-activation'
+    assert.equal(await observe(dir,file),expected,'actual focus or independently measured on-screen overlap')
+    await page.waitForTimeout(375);assert.equal(await observe(dir,file),expected,'presentation must persist')
+    console.log('Verified display:',expected)
   }
   // Optional A/B on one visible Chrome: allow a previously built QA server
   // entrypoint, not the running profile, with its own port, state and images.
@@ -140,25 +208,45 @@ try {
     await observe(root,null,true);await legacy.close();legacy=undefined
     await page.goto(service.ticket());await rootRow.waitFor()
   }
-  assert.equal((await click(rootRow)).status,200)
-  assert.equal(await observe(root),'foreground','root directory should appear in Explorer')
+  await assertShown(root,null,await click(rootRow))
+  assert.equal((await observe(root,null,false,{state:true})).split('|')[1],'0','new window stays ordinary')
   console.log('PASS root directory (native window)')
   await observe(root,null,true)
   if(await rootRow.getAttribute('aria-expanded')!=='true')await rootRow.click()
-  assert.equal((await click(childRow)).status,200)
-  assert.equal(await observe(folder),'foreground','nested directory should appear in Explorer')
+  await assertShown(folder,null,await click(childRow))
+  const initial=await observe(folder,null,false,{state:true});assert.equal(initial.split('|')[1],'0')
   console.log('PASS nested/Unicode/comma/space directory (native window)')
-  assert.equal((await click(childRow)).status,200)
-  assert.equal(await observe(folder),'foreground','reused folder should be brought back to front')
+  await assertShown(folder,null,await click(childRow))
+  assert.equal(await observe(folder,null,false,{state:true}),initial,'existing HWND, pin and bounds unchanged')
+  assert.equal(await observe(folder,null,false,{pin:true}),'pin=1')
+  try{
+    await assertShown(folder,null,await click(childRow))
+    assert.equal((await observe(folder,null,false,{state:true})).split('|')[1],'1','never remove a pre-existing pin')
+  }finally{assert.equal(await observe(folder,null,false,{pin:false}),'pin=0')}
+  assert.equal(await observe(folder,null,false,{guard:true}),'guards=11,11,1','changed foreground/input token must cause immediate opt-out; bounds, pin and active window preserved')
+  console.log('PASS existing normal and pre-pinned Explorer + stale gesture guards (controlled tokens)')
   assert.equal(await observe(folder,null,false,{minimize:true}),'minimized')
-  assert.equal((await click(childRow)).status,200)
-  assert.equal(await observe(folder),'foreground','minimized folder should be restored and brought to front')
+  await assertShown(folder,null,await click(childRow))
+  assert.equal(await observe(folder,null,false,{state:true}),initial,'restoring minimized window retains bounds and pin')
   await observe(folder,null,true)
   if(await childRow.getAttribute('aria-expanded')!=='true')await childRow.click()
-  const doc=tree.locator('[data-menu-doc]').filter({hasText:path.basename(file)})
-  assert.equal((await click(doc)).status,200)
-  assert.equal(await observe(folder,file),'foreground','reveal should actually select requested file')
+  const doc=tree.locator('[data-menu-doc]:not([title*="其他"])').filter({hasText:path.basename(file)})
+  await assertShown(folder,file,await click(doc))
   console.log('PASS document selected in native Explorer')
+  // Same visible folder/file names, different Unicode path; leave the decoy's
+  // real Explorer open and check receipt/native selection against the other.
+  const originalState=await observe(folder,file,false,{state:true})
+  const parentTwin=tree.locator('[data-menu-folder="qa/其他"]')
+  if(await parentTwin.getAttribute('aria-expanded')!=='true')await parentTwin.click()
+  const twinRow=tree.locator('[data-menu-folder="qa/其他/资料, June (示例)"]')
+  if(await twinRow.getAttribute('aria-expanded')!=='true')await twinRow.click()
+  await assertShown(twin,null,await click(twinRow))
+  assert.notEqual((await observe(twin,null,false,{state:true})).split('|')[0],originalState.split('|')[0])
+  const twinDoc=tree.locator('[data-menu-doc][title*="其他"]').filter({hasText:path.basename(twinFile)})
+  assert.equal(await twinDoc.count(),1,'target folder disambiguates same-name files')
+  await assertShown(twin,twinFile,await click(twinDoc))
+  assert.equal(await observe(folder,file,false,{state:true}),originalState,'the original same-name window is untouched')
+  console.log('PASS two real same-name folders/files have distinct HWND and exactly selected file')
   const systemRoot=process.env.SystemRoot
   try {
     // Fault only this Node server's child executable; the OS, browser and monitor are unaffected.
@@ -175,14 +263,14 @@ try {
   const dialog=page.getByRole('dialog')
   await dialog.getByRole('button',{name:'存储与维护',exact:true}).click()
   await checkChromeForeground()
-  await dialog.getByRole('button',{name:'打开日志',exact:true}).click()
-  assert.equal(await observe(logs),'foreground','log directory should appear in Explorer')
+  const [logsRes]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/library/logs')&&r.request().method()==='POST'),dialog.getByRole('button',{name:'打开日志',exact:true}).click()])
+  await assertShown(logs,null,{status:logsRes.status(),body:await logsRes.json()})
   console.log('PASS maintenance log directory (native window)')
   assert.equal(await readFile(file,'utf8'),'# 合成测试\r\n')
   assert.deepEqual(errors,[])
 } finally {
   await browser?.close();await legacy?.close();await service?.close()
-  try {for(const dir of [logs,folder,root])await observe(dir,null,true)}finally{observer.stdin.end()}
+  try {for(const dir of [logs,twin,folder,root])await observe(dir,null,true)}finally{observer.stdin.end()}
   assert.equal(path.dirname(tmp),tmpdir())
   assert.ok(path.basename(tmp).startsWith('LocalMD-explorer-'))
   await rm(tmp,{recursive:true,force:true,maxRetries:3})
