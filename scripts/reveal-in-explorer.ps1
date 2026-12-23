@@ -70,6 +70,29 @@ public static class LocalMDReveal {
    if(!up||!GetWindowRect(h,out after)||!before.Equals(after))return 11;
    return PositionedAhead(h,browser)?10:11;
  }
+ [ComImport,Guid("6d5140c1-7436-11ce-8034-00aa006009fa"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+ interface ShellServices { [PreserveSig] int QueryService(ref Guid service,ref Guid iid,out IntPtr item); }
+ [ComImport,Guid("00000114-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+ interface OleWindow { [PreserveSig] int GetWindow(out IntPtr hwnd); [PreserveSig] int ContextSensitiveHelp(bool enter); }
+ [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h,ref Point p);
+ [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr h,Point p,uint flags);
+ // Visible flags alone are insufficient: Windows 11 keeps background Explorer
+ // tab hosts "visible" at the very same coordinates. Only use a shared HWND
+ // if this specific COM view wins a local child-window hit test.
+ public static bool CurrentTab(object view,IntPtr top) {
+   var sid=new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
+   var iid=new Guid("000214E2-0000-0000-C000-000000000046");IntPtr ptr=IntPtr.Zero;
+   try{
+     if(((ShellServices)view).QueryService(ref sid,ref iid,out ptr)<0||ptr==IntPtr.Zero)return false;
+     var win=(OleWindow)Marshal.GetObjectForIUnknown(ptr);IntPtr tab;Rect r;
+     if(win.GetWindow(out tab)<0||tab==IntPtr.Zero||tab==top||GetAncestor(tab,2)!=top||!GetWindowRect(tab,out r)||r.Right-r.Left<8||r.Bottom-r.Top<8)return false;
+     for(int i=1;i<=3;i++){
+       var p=new Point(r.Left+(r.Right-r.Left)*i/4,r.Top+(r.Bottom-r.Top)/2);
+       if(!ScreenToClient(top,ref p)||ChildWindowFromPointEx(top,p,7)!=tab)return false;
+     }
+     return true;
+   }catch{return false;}finally{if(ptr!=IntPtr.Zero)Marshal.Release(ptr);}
+ }
  public static bool Browser(IntPtr hwnd) {
    uint pid; GetWindowThreadProcessId(hwnd,out pid);
    try{using(var p=System.Diagnostics.Process.GetProcessById((int)pid)){
@@ -83,25 +106,51 @@ public static class LocalMDReveal {
     $lastInput=[LocalMDReveal]::InputTick()
     $browser=[LocalMDReveal]::Browser($first) -and [LocalMDReveal]::RecentIntent($lastInput,$RequestUtcMs)
     $shell=New-Object -ComObject Shell.Application
-    function Match-Target {
+    function Find-View([bool]$requireSelection) {
         $windows=@($shell.Windows())
-        $best=$null
+        $candidates=@()
         foreach($w in $windows) {
             try {
                 if(!$w.Visible -or $w.Document.Folder.Self.Path -ine $directory){continue}
-                if($Mode -eq 'select' -and @($w.Document.SelectedItems() | ForEach-Object {$_.Path}) -notcontains $Target){continue}
                 $h=[IntPtr][long]$w.HWND
                 if($h -eq [IntPtr]::Zero){continue}
-                # Other tabs can share the same top-level HWND. Do not activate
-                # an ambiguous match by guessing which tab is on screen.
-                if(@($windows | Where-Object {$_.HWND -eq $w.HWND}).Count -ne 1){continue}
-                if([LocalMDReveal]::GetForegroundWindow() -eq $h){return $h}
-                if($null -eq $best){$best=$h}
+                if(@($windows | Where-Object {$_.HWND -eq $w.HWND}).Count -gt 1 -and ![LocalMDReveal]::CurrentTab($w,$h)){continue}
+                if($requireSelection -and $Mode -eq 'select'){
+                    $items=@($w.Document.SelectedItems() | ForEach-Object {$_.Path})
+                    if($items.Count -ne 1 -or $items[0] -ine $Target){continue}
+                }
+                $v=[pscustomobject]@{Handle=$h;Window=$w}
+                if([LocalMDReveal]::GetForegroundWindow() -eq $h){return $v}
+                $candidates+=$v
             } catch {}
         }
-        return $best
+        # For a new selection do not overwrite an arbitrary duplicate view.
+        if($candidates.Count -eq 1 -or ($requireSelection -and $candidates.Count -gt 1)){return $candidates[0]}
+        return $null
     }
+    function Match-Target {$v=Find-View $true;if($null -ne $v){return $v.Handle};return $null}
     $hw=Match-Target
+    if($null -eq $hw -and $Mode -eq 'select'){
+        $parent=Find-View $false
+        # Selecting the expressly requested file in an identified *background*
+        # view does not present or activate it. Cursor drift in the browser is
+        # not a reason to launch a duplicate Explorer for the same folder.
+        $inactiveTarget=$null -ne $parent -and $parent.Handle -ne [LocalMDReveal]::GetForegroundWindow()
+        $alreadyTarget=$null -ne $parent -and $parent.Handle -eq $first -and [LocalMDReveal]::RecentIntent($lastInput,$RequestUtcMs) -and [LocalMDReveal]::SameGesture($first,$lastInput)
+        if($null -ne $parent -and ($inactiveTarget -or $alreadyTarget)){
+            try{
+                $item=$parent.Window.Document.Folder.ParseName([IO.Path]::GetFileName($Target))
+                if($null -ne $item -and $item.Path -ieq $Target){
+                    # SELECT | DESELECTOTHERS | ENSUREVISIBLE. No implicit focus.
+                    $parent.Window.Document.SelectItem($item,13)
+                    $handedOff=$true
+                    $timer=[Diagnostics.Stopwatch]::StartNew()
+                    do{$hw=Match-Target;if($null -ne $hw){break};Start-Sleep -Milliseconds 40}while($timer.ElapsedMilliseconds -lt 1200)
+                    if($null -eq $hw){exit 12} # no duplicate after a confirmed handoff
+                }
+            }catch{if($handedOff){exit 12}}
+        }
+    }
     if($null -eq $hw){
         $exe=Join-Path $env:SystemRoot 'explorer.exe'
         $arg=if($Mode -eq 'select'){'/select,"'+$Target+'"'}else{'"'+$Target+'"'}
@@ -117,14 +166,24 @@ public static class LocalMDReveal {
         } while($timer.ElapsedMilliseconds -lt 3200)
     }
     if($null -eq $hw){exit 12}
-    if([LocalMDReveal]::GetForegroundWindow() -eq $hw -and ![LocalMDReveal]::IsIconic($hw)){exit 0}
+    # Observe existing success first, even if input changed. This path does
+    # not perform activation or mutate Z order. Recheck the exact tab/selection
+    # before returning -- the shell can finish a /select request asynchronously.
+    function Presentation {
+        if((Match-Target) -ne $hw -or [LocalMDReveal]::IsIconic($hw)){return -1}
+        $fg=[LocalMDReveal]::GetForegroundWindow()
+        if($fg -eq $hw){return 0}
+        if($fg -eq $first -and [LocalMDReveal]::Browser($fg) -and [LocalMDReveal]::PositionedAhead($hw,$fg)){return 10}
+        return -1
+    }
+    $current=Presentation;if($current -ge 0){exit $current}
     # Never interrupt a later click or switch to a different app. A Windows
     # foreground lock is respected: just one ordinary request, no forced focus.
     if(!$browser -or ![LocalMDReveal]::SameGesture($first,$lastInput)){exit 11}
     if([LocalMDReveal]::IsIconic($hw)){[void][LocalMDReveal]::ShowWindowAsync($hw,4)}
     [void][LocalMDReveal]::SetForegroundWindow($hw)
     for($i=0;$i -lt 8;$i++){
-        if([LocalMDReveal]::GetForegroundWindow() -eq $hw -and ![LocalMDReveal]::IsIconic($hw)){exit 0}
+        $current=Presentation;if($current -ge 0){exit $current}
         Start-Sleep -Milliseconds 40
     }
     # The shell can reuse an HWND or change its active folder. Recheck it

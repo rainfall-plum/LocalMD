@@ -17,6 +17,7 @@ assert.equal(process.platform,'win32','Windows Explorer integration requires Win
 const powershell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
 const tmp=await mkdtemp(path.join(tmpdir(),'LocalMD-explorer-'))
 const root=path.join(tmp,'notes'), folder=path.join(root,'资料, June (示例)'), file=path.join(folder,'甲, 01.md')
+const otherFile=path.join(folder,'乙, (复查) 02.md'),tabFolder=path.join(tmp,'tab-fixture'),tabFile=path.join(tabFolder,'other.md')
 const missing=path.join(tmp,'offline'), logs=path.join(tmp,'运行 logs')
 const twin=path.join(root,'其他',path.basename(folder)), twinFile=path.join(twin,path.basename(file))
 const nativeHelper=await readFile(new URL('../scripts/reveal-in-explorer.ps1',import.meta.url),'utf8')
@@ -87,7 +88,8 @@ while($line=[Console]::ReadLine()){
         break
       }catch{}}
     }
-    if($q.chrome){$browser=[WindowProbe]::GetForegroundWindow();if(($q.ambient -and [WindowProbe]::IsChrome($browser)) -or (!$q.ambient -and [WindowProbe]::TestChrome($q.chrome))){[Console]::WriteLine('chrome')}else{[Console]::WriteLine('other')};continue}
+    if($q.capture){$browser=[WindowProbe]::GetForegroundWindow();[Console]::WriteLine('captured');continue}
+    if($q.chrome){$browser=[WindowProbe]::GetForegroundWindow();if(($q.ambient -and [WindowProbe]::IsChrome($browser) -and [LocalMDReveal]::RecentIntent([LocalMDReveal]::InputTick(),[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-850)) -or (!$q.ambient -and [WindowProbe]::TestChrome($q.chrome))){[Console]::WriteLine('chrome')}else{[Console]::WriteLine('other')};continue}
     $result='not-visible-or-not-selected'; $until=[DateTime]::UtcNow.AddSeconds(6)
     do {
       $found=$false
@@ -95,10 +97,61 @@ while($line=[Console]::ReadLine()){
         try {
           if($before -contains [string]$w.HWND -or $w.Document.Folder.Self.Path -ne $q.dir){continue}
           $found=$true
-          if($q.cleanup){$w.Quit();continue}
+          if($q.setupTabs){
+            Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
+            $win=[IntPtr][long]$w.HWND
+            $old=@($shell.Windows()|Where-Object{[long]$_.HWND -eq $win.ToInt64()});if($old.Count -ne 1){throw 'fixture already contains tabs'}
+            $el=[Windows.Automation.AutomationElement]::FromHandle($win)
+            $cond=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty,'AddButton')
+            $add=$el.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond)
+            if(!$add){throw 'no fixture new tab button'}
+            $add.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $untilTab=[DateTime]::UtcNow.AddSeconds(4)
+            do{Start-Sleep -Milliseconds 55;$views=@($shell.Windows()|Where-Object{[long]$_.HWND -eq $win.ToInt64()})}while($views.Count -lt 2 -and [DateTime]::UtcNow -lt $untilTab)
+            $new=@($views|Where-Object{$_.Document.Folder.Self.Path -ine $q.dir})
+            if($new.Count -ne 1){throw 'missing unique new test tab'}
+            $new[0].Navigate2($q.tabFolder)
+            do{Start-Sleep -Milliseconds 45}while($new[0].Document.Folder.Self.Path -ine $q.tabFolder -and [DateTime]::UtcNow -lt $untilTab)
+            if($new[0].Document.Folder.Self.Path -ine $q.tabFolder){throw 'test tab did not navigate'}
+            $cond=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TabItem)
+            $tabs=@($el.FindAll([Windows.Automation.TreeScope]::Descendants,$cond))
+            $desired=@($tabs|Where-Object{$_.Current.Name -like ('*'+[IO.Path]::GetFileName($q.dir)+'*')})
+            if($desired.Count -ne 1){throw 'cannot select synthetic tab by unique name'}
+            $pattern=$desired[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+            $pattern.Select();Start-Sleep -Milliseconds 160
+            if(!$pattern.Current.IsSelected){throw 'new active-tab UI state unconfirmed'}
+            $result='tabs-ready';break
+          }
+          if($q.tabCheck){
+            Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
+            $win=[IntPtr][long]$w.HWND;$el=[Windows.Automation.AutomationElement]::FromHandle($win)
+            $cond=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TabItem)
+            $tabs=@($el.FindAll([Windows.Automation.TreeScope]::Descendants,$cond))
+            $chosen=@($tabs|Where-Object{$_.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected})
+            $result=if($chosen.Count -eq 1 -and $chosen[0].Current.Name -like ('*'+[IO.Path]::GetFileName($q.dir)+'*')){'right-tab'}else{'wrong-tab'};break
+          }
+          if($q.cleanup){
+            $win=[IntPtr][long]$w.HWND
+            $views=@($shell.Windows()|Where-Object{[long]$_.HWND -eq $win.ToInt64()})
+            $prefix=[string]$q.ownedRoot+[IO.Path]::DirectorySeparatorChar
+            if(@($views|Where-Object{!$_.Document.Folder.Self.Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)}).Count){throw 'not exclusively owned'}
+            if($views.Count -gt 1){
+              Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
+              $el=[Windows.Automation.AutomationElement]::FromHandle($win)
+              $cond=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty,'CloseButton')
+              $b=$el.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond);if(!$b){throw 'missing owned tab close'}
+              $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            }else{$w.Quit()}
+            break
+          }
           if(-not $w.Visible){continue}
-          if($q.file -and @($w.Document.SelectedItems() | ForEach-Object {$_.Path}) -notcontains $q.file){continue}
+          if($q.file){$items=@($w.Document.SelectedItems() | ForEach-Object {$_.Path});if($items.Count -ne 1 -or $items[0] -ine $q.file){continue}}
           $h=[IntPtr][long]$w.HWND
+          if($q.multi){
+            $fa=$w.Document.Folder.ParseName($q.first);$fb=$w.Document.Folder.ParseName($q.second)
+            $w.Document.SelectItem($fa,13);$w.Document.SelectItem($fb,1)
+            $result='multi='+@($w.Document.SelectedItems()).Count;break
+          }
           if($q.state){$result=('{0}|{1}|{2}' -f $h,[int][WindowProbe]::Pinned($h),[WindowProbe]::Box($h));break}
           if($q.guard){
             $box=[WindowProbe]::Box($h);$pin=[WindowProbe]::Pinned($h)
@@ -121,26 +174,28 @@ while($line=[Console]::ReadLine()){
         } catch {}
       }
       if($q.cleanup -and -not $found){$result='closed';break}
-      if((($q.state -or $q.guard) -and $found) -or ($null -ne $q.pin -and $found) -or $result -in @('foreground','minimized','shown-no-activation')){break}
+      if($q.once -or (($q.state -or $q.multi -or $q.guard -or $q.setupTabs -or $q.tabCheck) -and $found) -or ($null -ne $q.pin -and $found) -or $result -in @('foreground','minimized','shown-no-activation')){break}
       Start-Sleep -Milliseconds 120
     } while([DateTime]::UtcNow -lt $until)
     [Console]::WriteLine($result)
   } catch {[Console]::WriteLine('observer-error')}
 }`
-const ambient=process.env.LOCALMD_EXPLORER_DESKTOP_PROBE==='1'
+const selectionOnly=process.env.LOCALMD_EXPLORER_SELECTION_ONLY==='1'
+const ambient=selectionOnly||process.env.LOCALMD_EXPLORER_DESKTOP_PROBE==='1'
 assert.ok(!ambient||!process.env.LOCALMD_EXPLORER_BASELINE,'compare old/new only via a real dedicated Chrome')
-const observer=spawn(powershell,['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(probe,'utf16le').toString('base64')],{windowsHide:true,stdio:['pipe','pipe','inherit']})
+const observerScript=path.join(tmp,'observer.ps1');await writeFile(observerScript,'\uFEFF'+probe,'utf8')
+const observer=spawn(powershell,['-NoLogo','-NoProfile','-NonInteractive','-STA','-File',observerScript],{windowsHide:true,stdio:['pipe','pipe','inherit']})
 const replies=createInterface({input:observer.stdout})[Symbol.asyncIterator]()
 async function reply(){const line=await replies.next();assert.ok(!line.done,'Windows shell observer stopped');return line.value.trim()}
 async function observe(dir,file,cleanup=false,extra={}){
-  observer.stdin.write(Buffer.from(JSON.stringify({dir,file,cleanup,...extra})).toString('base64')+'\n')
+  observer.stdin.write(Buffer.from(JSON.stringify({dir,file,cleanup,ownedRoot:tmp,...extra})).toString('base64')+'\n')
   const result=await reply()
   if(cleanup)assert.equal(result,'closed','close only this test’s own Explorer windows')
   return result
 }
 let service,browser,legacy
 try {
-  assert.equal(await reply(),'ready');await mkdir(logs);await mkdir(folder,{recursive:true});await writeFile(file,'# 合成测试\r\n');await mkdir(twin,{recursive:true});await writeFile(twinFile,'# twin\r\n')
+  assert.equal(await reply(),'ready');await mkdir(logs);await mkdir(folder,{recursive:true});await writeFile(file,'# 合成测试\r\n');await writeFile(otherFile,'# 合成乙\r\n');await mkdir(tabFolder);await writeFile(tabFile,'# tab\r\n');await mkdir(twin,{recursive:true});await writeFile(twinFile,'# twin\r\n')
   const cfg=loadConfig('localmd.example.yaml')
   cfg.roots=[{id:'qa',path:root,access:'read'},{id:'missing',path:missing,access:'read'}]
   Object.assign(cfg.storage,{stateDir:path.join(tmp,'state'),imageDir:path.join(tmp,'images')})
@@ -167,10 +222,11 @@ try {
   const chromeTitle='LocalMD-Reveal-QA-'+path.basename(tmp)
   let humanWaitAnnounced=false
   async function checkChromeForeground(){
+    if(selectionOnly){assert.equal(await observe(null,null,false,{capture:true}),'captured');return}
     await page.evaluate(title=>{document.title=title},chromeTitle)
     if(!ambient)await page.bringToFront()
     const manual=process.env.LOCALMD_EXPLORER_WAIT_FOR_USER==='1'
-    const until=Date.now()+(manual?5*60_000:2_000)
+    const until=Date.now()+(manual?5*60_000:ambient?15_000:2_000)
     for(let i=0;Date.now()<until;i++){
       if(i===12&&manual&&!humanWaitAnnounced){humanWaitAnnounced=true;console.log('WAIT (up to five minutes): select the dedicated Chrome window titled '+chromeTitle+'; no other window will be touched.')}
       if(await observe(null,null,false,{chrome:chromeTitle,ambient,yieldKnown:i===0?[root,folder,twin,logs]:[]})==='chrome'){console.log(ambient?'PRECONDITION: real ambient Chrome foreground; isolated headless Chrome drives UI (not a physical gesture)':'PRECONDITION: dedicated test Chrome is Windows foreground');return}
@@ -189,8 +245,8 @@ try {
     assert.equal(receipt.body.opened,true);assert.equal(receipt.body.shown,true)
     assert.equal(typeof receipt.body.foreground,'boolean')
     const expected=receipt.body.foreground?'foreground':'shown-no-activation'
-    assert.equal(await observe(dir,file),expected,'actual focus or independently measured on-screen overlap')
-    await page.waitForTimeout(375);assert.equal(await observe(dir,file),expected,'presentation must persist')
+    assert.equal(await observe(dir,file,false,{once:true}),expected,'first observation after response, without polling')
+    await page.waitForTimeout(375);assert.equal(await observe(dir,file,false,{once:true}),expected,'presentation must persist')
     console.log('Verified display:',expected)
   }
   // Optional A/B on one visible Chrome: allow a previously built QA server
@@ -208,6 +264,53 @@ try {
     await observe(root,null,true);await legacy.close();legacy=undefined
     await page.goto(service.ticket());await rootRow.waitFor()
   }
+  if(selectionOnly){
+    // Real isolated browser actions + native Shell/selection checks. A Windows
+    // refusal to raise an exact match is recorded separately, never a visual pass.
+    const outcomes={foreground:0,shown:0,cancelled:0};let checked=0
+    async function verifySelection(dir,file,response){
+      const state=await observe(dir,file,false,{state:true,once:true})
+      assert.match(state,/^\d+\|[01]\|-?\d+:/,'exact match at response, with no retry window: '+state)
+      if(response.status===200){
+        assert.equal(response.body.opened,true);assert.equal(response.body.shown,true)
+        const expected=response.body.foreground?'foreground':'shown-no-activation'
+        assert.equal(await observe(dir,file,false,{once:true}),expected,'verified presentation independent of receipt')
+        outcomes[response.body.foreground?'foreground':'shown']++
+      }else{assert.equal(response.body.code,'EXPLORER_BACKGROUND',JSON.stringify(response));outcomes.cancelled++}
+      checked++
+      return state.split('|')[0]
+    }
+    await verifySelection(root,null,await click(rootRow));await observe(root,null,true)
+    if(await rootRow.getAttribute('aria-expanded')!=='true')await rootRow.click()
+    if(await childRow.getAttribute('aria-expanded')!=='true')await childRow.click()
+    const a=tree.locator('[data-menu-doc]:not([title*="其他"])').filter({hasText:path.basename(file)})
+    const b=tree.locator('[data-menu-doc]').filter({hasText:path.basename(otherFile)})
+    const handle=await verifySelection(folder,file,await click(a))
+    assert.equal(await verifySelection(folder,otherFile,await click(b)),handle)
+    assert.equal(await verifySelection(folder,file,await click(a)),handle)
+    assert.equal(await verifySelection(folder,file,await click(a)),handle)
+    assert.equal(await observe(folder,null,false,{multi:true,first:path.basename(file),second:path.basename(otherFile)}),'multi=2')
+    assert.equal(await verifySelection(folder,file,await click(a)),handle,'multiple selections reduced to exactly one')
+    assert.equal(await observe(folder,null,false,{setupTabs:true,tabFolder}),'tabs-ready')
+    assert.equal(await verifySelection(folder,otherFile,await click(b)),handle,'no second Explorer for active tab')
+    assert.equal(await observe(folder,null,false,{tabCheck:true}),'right-tab')
+    assert.equal(await verifySelection(folder,file,await click(a)),handle)
+    const parentTwin=tree.locator('[data-menu-folder="qa/其他"]')
+    if(await parentTwin.getAttribute('aria-expanded')!=='true')await parentTwin.click()
+    const twinRow=tree.locator('[data-menu-folder="qa/其他/资料, June (示例)"]')
+    if(await twinRow.getAttribute('aria-expanded')!=='true')await twinRow.click()
+    const twinDoc=tree.locator('[data-menu-doc][title*="其他"]').filter({hasText:path.basename(twinFile)})
+    const otherHandle=await verifySelection(twin,twinFile,await click(twinDoc));assert.notEqual(otherHandle,handle)
+    assert.equal(await observe(folder,file,false,{tabCheck:true}),'right-tab')
+    assert.equal(await observe(folder,null,false,{guard:true}),'guards=11,11,1')
+    const offline=tree.locator('[data-menu-folder="missing"]');assert.equal((await click(offline)).status,404)
+    await page.getByRole('button',{name:'文库',exact:true}).click()
+    const dialog=page.getByRole('dialog');await dialog.getByRole('button',{name:'存储与维护',exact:true}).click()
+    await checkChromeForeground()
+    const [res]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/library/logs')),dialog.getByRole('button',{name:'打开日志',exact:true}).click()])
+    await verifySelection(logs,null,{status:res.status(),body:await res.json()})
+    console.log('SELECT-ONLY exact native target checks='+checked+'; actually observed outcomes='+JSON.stringify(outcomes))
+  }else {
   await assertShown(root,null,await click(rootRow))
   assert.equal((await observe(root,null,false,{state:true})).split('|')[1],'0','new window stays ordinary')
   console.log('PASS root directory (native window)')
@@ -233,6 +336,27 @@ try {
   const doc=tree.locator('[data-menu-doc]:not([title*="其他"])').filter({hasText:path.basename(file)})
   await assertShown(folder,file,await click(doc))
   console.log('PASS document selected in native Explorer')
+  const otherRow=tree.locator('[data-menu-doc]').filter({hasText:path.basename(otherFile)})
+  const sameNameBefore=(await observe(folder,file,false,{state:true})).split('|')[0]
+  for(const [row,target,label] of [[otherRow,otherFile,'select different file in already open parent'],[doc,file,'reselect original file'],[doc,file,'repeat same file']]){
+    const response=await click(row)
+    console.log('CASE',label,JSON.stringify(response))
+    await assertShown(folder,target,response)
+    const now=(await observe(folder,target,false,{state:true})).split('|')[0]
+    assert.equal(now,sameNameBefore,'switching files should reuse exactly the same real Explorer')
+    console.log('Verified same native HWND and exact single selection')
+  }
+  assert.equal(await observe(folder,file,false,{minimize:true}),'minimized')
+  await assertShown(folder,otherFile,await click(otherRow))
+  await assertShown(folder,file,await click(doc))
+  console.log('PASS file from minimized window and second selection')
+  assert.equal(await observe(folder,null,false,{setupTabs:true,tabFolder}),'tabs-ready')
+  await assertShown(folder,otherFile,await click(otherRow))
+  assert.equal((await observe(folder,otherFile,false,{state:true})).split('|')[0],sameNameBefore)
+  assert.equal(await observe(folder,null,false,{tabCheck:true}),'right-tab','target is the actual user-visible tab')
+  await assertShown(folder,file,await click(doc))
+  console.log('PASS actual Win11 dual tabs; known visible tab selected via UI Automation; another file reused it')
+
   // Same visible folder/file names, different Unicode path; leave the decoy's
   // real Explorer open and check receipt/native selection against the other.
   const originalState=await observe(folder,file,false,{state:true})
@@ -266,11 +390,12 @@ try {
   const [logsRes]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/library/logs')&&r.request().method()==='POST'),dialog.getByRole('button',{name:'打开日志',exact:true}).click()])
   await assertShown(logs,null,{status:logsRes.status(),body:await logsRes.json()})
   console.log('PASS maintenance log directory (native window)')
+  }
   assert.equal(await readFile(file,'utf8'),'# 合成测试\r\n')
   assert.deepEqual(errors,[])
 } finally {
   await browser?.close();await legacy?.close();await service?.close()
-  try {for(const dir of [logs,twin,folder,root])await observe(dir,null,true)}finally{observer.stdin.end()}
+  try {for(const dir of [logs,twin,folder,tabFolder,root])await observe(dir,null,true)}finally{observer.stdin.end()}
   assert.equal(path.dirname(tmp),tmpdir())
   assert.ok(path.basename(tmp).startsWith('LocalMD-explorer-'))
   await rm(tmp,{recursive:true,force:true,maxRetries:3})
