@@ -97,6 +97,7 @@ test('opt-in, direct host redirect, visitor/owner boundaries, persistence and ma
   expect((await request(guestURL+'/api/catalog')).status).toBe(404)
   expect((await request(guestURL+'/api/lan/status')).status).toBe(404)
   expect((await request(guestURL+'/api/visitor/docs/'+did,{method:'PUT'})).status).toBe(405)
+  expect((await request(guestURL+'/api/library/files',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'reveal',root:'notes',source:''})})).status).toBe(405)
   const samePC=await request(guestURL+'/?doc='+did,{localAddress:'127.0.0.2'})
   expect(samePC.status).toBe(302);expect(samePC.headers.location).toBe(ownerURL+'/?doc='+did)
   expect(samePC.headers['set-cookie']).toBeUndefined()

@@ -54,6 +54,21 @@ async function caseAlias(from:string,to:string) {
   })
   if(other && !other.isSymbolicLink() && identity(other)===identity(current))return identity(current)
 }
+// Request a visible Explorer surface. A successful process handoff is not a promise
+// that a desktop window has painted yet. Explorer's comma grammar needs a quoted
+// path even when the path contains no spaces; all callers supply validated paths.
+async function openExplorer(target:string, select=false) {
+  if(process.platform!=='win32')fail(400,'SYSTEM','请复制路径，在本机文件管理器中打开。')
+  try {
+    if(!process.env.SystemRoot)throw Error('Windows directory unavailable')
+    await new Promise<void>((resolve,reject)=>{
+      const child=spawn(path.join(process.env.SystemRoot!,'explorer.exe'),[(select?'/select,':'')+'"'+target+'"'],{
+        windowsVerbatimArguments:true, windowsHide:false, stdio:'ignore', shell:false
+      })
+      child.once('error',reject).once('spawn',()=>{child.unref();resolve()})
+    })
+  } catch {fail(503,'EXPLORER_UNAVAILABLE','无法启动资源管理器。请复制路径后在本机打开。')}
+}
 export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string) {
   let cache:SearchCache|undefined
   app.addHook('onClose',async()=>cache?.close())
@@ -147,10 +162,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   app.post('/api/library/logs',async()=>{
     if(!logDir||!cfg.logging?.enabled||process.platform!=='win32')fail(404,'LOGS','日志未启用')
     try{await checkRoot(logDir)}catch{fail(403,'LOG_DIR','无法安全打开日志目录。')}
-    await new Promise<void>((resolve,reject)=>{
-      const p=spawn('explorer.exe',[logDir],{windowsHide:true,stdio:'ignore'})
-      p.once('error',reject).once('spawn',()=>{p.unref();resolve()})
-    })
+    await openExplorer(logDir)
     return {opened:true}
   })
   app.get('/api/library/audit',async(req,reply)=>{
@@ -228,11 +240,11 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       if(action==='reveal'){
         const dir=doc?path.dirname(from):from
         await checkDir(dir)
-        if(process.platform!=='win32')fail(400,'SYSTEM','请复制目录路径打开')
-        await new Promise<void>((resolve,reject)=>{
-          const child=spawn('explorer.exe',[dir],{windowsHide:true,stdio:'ignore'})
-          child.once('error',reject).once('spawn',()=>{child.unref();resolve()})
-        })
+        if(doc){
+          const item=index.get(doc.docId)
+          await checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument)
+        }
+        await openExplorer(doc?from:dir,!!doc)
         return {}
       }
       const recycled=journal.recycled()
