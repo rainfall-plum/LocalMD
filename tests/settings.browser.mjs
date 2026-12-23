@@ -32,6 +32,8 @@ try{
   const cfg=loadConfig(path.join(root,'localmd.example.yaml'))
   cfg.server.port=port
   cfg.roots=[{id:'测试笔记',path:notes,access:'edit'},{id:'归档',path:readOnly,access:'read'},{id:'备用目录',path:offline,access:'read'}]
+  cfg.roots.push(...Array.from({length:6},(_,i)=>({id:'归档'+i,path:path.join(dir,'归档'+i),access:'read'})))
+  if(cfg.lan)cfg.lan.sharesFile=path.join(dir,'shares.yaml')
   cfg.storage.stateDir=path.join(dir,'state')
   cfg.storage.imageDir=path.join(dir,'images')
   cfg.plantuml.enabled=false
@@ -78,7 +80,19 @@ try{
       const opener=(await sidebarSettings.isVisible())?sidebarSettings:page.getByRole('button',{name:'更多',exact:true})
       const originalOpener=await opener.elementHandle()
       const dialog=await open(page)
-      assert.equal(await dialog.getByRole('tab').count(),0,'settings has no category tabs')
+      const names=['外观','编辑与保存','文档目录','局域网与服务']
+      const nav=dialog.getByRole('tablist',{name:'设置分类',exact:true})
+      const tab=name=>nav.getByRole('tab',{name,exact:true})
+      const panel=name=>dialog.getByRole('tabpanel',{name,exact:true})
+      assert.deepEqual(await nav.getByRole('tab').allTextContents(),names)
+      const select=async name=>{
+        await tab(name).click()
+        await panel(name).waitFor()
+        assert.equal(await nav.getByRole('tab',{selected:true}).textContent(),name)
+        assert.equal(await tab(name).getAttribute('aria-controls'),await panel(name).getAttribute('id'))
+        assert.equal(await panel(name).getAttribute('aria-labelledby'),await tab(name).getAttribute('id'))
+        assert.equal(await dialog.getByRole('tabpanel').count(),1,'only the selected panel is accessible')
+      }
       assert.equal(await dialog.getByRole('textbox').count(),0,'settings has no search box')
       assert.equal(await dialog.getByRole('button',{name:'完成',exact:true}).count(),0)
       const box=await dialog.boundingBox()
@@ -98,9 +112,11 @@ try{
       const labelBoxes=await dialog.locator('.settings-option').evaluateAll(labels=>labels.map(el=>el.getBoundingClientRect().height))
       assert.ok(labelBoxes.length>0 && labelBoxes.every(h=>h>=(width<570 ? 44 : 36)),'radio option minimum height')
       for(const name of ['全宽显示','允许局域网访问']){
+        if(name==='允许局域网访问')await select('局域网与服务')
         const sw=dialog.getByRole('switch',{name,exact:true})
         assert.ok((await sw.boundingBox()).height>=(width<570 ? 44 : 36),name+' switch minimum height')
       }
+      await select('外观')
       await address.getByRole('radio',{name:'工作区首页',exact:true}).click()
       await dialog.getByRole('button',{name:'使用配置默认值',exact:true}).waitFor()
       assert.ok(Math.abs((await dialog.boundingBox()).height-heightBefore)<.5,'address mode keeps the dialog height')
@@ -110,39 +126,60 @@ try{
       assert.ok(Math.abs((await dialog.boundingBox()).height-heightBefore)<.5,'restoring inherited address keeps the dialog height')
       assert.ok(await documentRadio.evaluate(el=>el===document.activeElement),'reset returns focus to the selected address mode')
 
-      await dialog.getByRole('button',{name:/^本机配置/}).click()
-      const local=page.getByRole('dialog',{name:'本机配置',exact:true})
-      await local.getByRole('heading',{name:'本机配置',exact:true}).waitFor()
-      assert.ok(await local.getByRole('heading',{name:'本机配置',exact:true}).evaluate(el=>el===document.activeElement),'local view heading receives focus')
-      assert.equal(await local.locator('.panel-header .settings-badge').innerText(),'只读','local policy badge is visible')
-      const policy=local.getByRole('region',{name:'本机配置详情',exact:true})
-      assert.equal(await policy.locator(':is(button:not(.path-copy-button),input,textarea,select,[contenteditable=true],[role=switch])').count(),0,'server policy is read-only')
+      const shell=await dialog.elementHandle()
+      const pristine=await dialog.boundingBox()
+      for(const source of names)for(const dest of names){
+        await select(source); await select(dest)
+        assert.ok(await shell.evaluate(el=>el.isConnected && el===document.querySelector('dialog[open]')),'switches reuse the original dialog')
+        assert.deepEqual(await dialog.boundingBox(),pristine,'category transition must not resize or move the shell')
+        assert.ok(await tab(dest).evaluate(el=>el===document.activeElement && el.tabIndex===0))
+        assert.equal(await nav.locator('[role=tab][tabindex="0"]').count(),1)
+        const readonly=panel(dest).getByRole('region',{name:'本机配置（只读）'})
+        assert.equal(await readonly.count(),dest==='外观'?0:1)
+        assert.equal(await readonly.locator('button:not(.path-copy-button),input,select,textarea,[contenteditable=true],[role=switch]').count(),0)
+      }
+      await select('编辑与保存')
+      await panel('编辑与保存').getByText(/每篇 73 个版本/).waitFor()
+      await select('文档目录')
+      const local=panel('文档目录'), policy=local.getByRole('region',{name:'本机配置（只读）'})
+      await policy.getByText(notes,{exact:true}).waitFor()
+      await policy.getByText('离线',{exact:true}).first().waitFor()
       assert.equal(await local.getByRole('radio').count(),0,'hidden preferences are excluded from the accessibility tree')
-      await local.getByText(notes,{exact:true}).waitFor()
-      await local.getByText('离线',{exact:true}).waitFor()
-      await local.getByText(/每篇 73 个版本/).waitFor()
-      if(out)await page.screenshot({path:path.join(out,`${width}x${height}-${colorScheme}-local.png`),animations:'disabled'})
-      const frame=await local.boundingBox()
-      assert.deepEqual(frame,box,'switching to local policies does not resize or move settings')
-      assert.ok(await policy.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'long paths do not overflow horizontally')
-      // Reach the final fact using the native scroll region, not a scripted scroll.
-      const header=local.locator('.panel-header')
-      const before=await header.boundingBox()
-      await local.getByRole('button',{name:'关闭对话框'}).focus()
+      assert.ok(await local.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'long paths do not overflow horizontally')
+      // Real navigation, scrolling and copying with the keyboard. Home/End belong to
+      // the tablist only while a tab holds focus; inside the panel they scroll it.
+      await page.keyboard.press('Home'); await panel('外观').waitFor()
+      await page.keyboard.press('End'); await panel('局域网与服务').waitFor()
+      const forward=width<=640?'ArrowRight':'ArrowDown', backward=width<=640?'ArrowLeft':'ArrowUp'
+      await page.keyboard.press(forward); await panel('外观').waitFor()
+      await page.keyboard.press(backward); await panel('局域网与服务').waitFor()
+      await page.keyboard.press(backward); await local.waitFor()
+      assert.ok(await tab('文档目录').evaluate(e=>e===document.activeElement&&e.matches(':focus-visible')))
       await page.keyboard.press('Tab')
-      assert.ok(await policy.evaluate(e=>e===document.activeElement),'tab can enter read-only facts')
+      assert.ok(await local.evaluate(e=>e===document.activeElement),'Tab can enter read-only facts')
+      const header=dialog.locator('.panel-header'), before=await header.boundingBox()
+      assert.ok(await local.evaluate(e=>e.scrollHeight>e.clientHeight),'fixture must exercise real panel overflow')
       await page.keyboard.press('End')
-      await page.waitForFunction(()=>{
-        const e=document.querySelector('.settings-policy')
-        return e.scrollTop>0 && e.scrollHeight-e.clientHeight-e.scrollTop<=1
-      })
-      const last=await local.locator('[data-setting=config]').boundingBox()
-      const after=await header.boundingBox()
+      await page.waitForFunction(()=>{const e=document.querySelector('[role=tabpanel]:not([hidden])');return e.scrollTop>0&&e.scrollHeight-e.clientHeight-e.scrollTop<=2})
+      const last=await local.locator('[data-setting=excludes]').boundingBox(), after=await header.boundingBox()
       assert.equal(after.y,before.y,'header stays pinned while reading policies')
-      assert.ok(last.y>=after.y+after.height-1 && last.y+last.height<=frame.y+frame.height+1,'final policy row is visible')
-      const back=local.getByRole('button',{name:'返回设置',exact:true})
-      const rootPaths=[notes,readOnly,offline]
-      const pathButton=value=>policy.getByRole('button',{name:'复制目录路径：'+value,exact:true})
+      assert.ok(last.y>=after.y+after.height-1&&last.y+last.height<=box.y+box.height+1,'final policy row is visible')
+      const retained=await local.evaluate(async e=>{
+        // Native End scrolling is animated. Wait for its final frames, not its
+        // first entry into the two-pixel end tolerance above.
+        let last=e.scrollTop,stable=0
+        for(let i=0;i<100;i++){
+          await new Promise(requestAnimationFrame)
+          stable=e.scrollTop===last?stable+1:0;last=e.scrollTop
+          if(stable>=3&&e.scrollHeight-e.clientHeight-e.scrollTop<=1)return last
+        }
+        throw Error('Native End scrolling did not settle')
+      })
+      await select('文档目录'); assert.equal(await local.evaluate(e=>e.scrollTop),retained,'clicking the active category retains its scroll position')
+      await select('外观'); await select('文档目录')
+      assert.equal(await local.evaluate(e=>e.scrollTop),0,'returning starts at the beginning of the category')
+      await page.keyboard.press('Tab')
+      const rootPaths=cfg.roots.map(r=>r.path), pathButton=value=>policy.getByRole('button',{name:'复制目录路径：'+value,exact:true})
       assert.equal(await policy.locator('.path-copy-button').count(),rootPaths.length)
       for(const value of rootPaths){
         await page.keyboard.press('Tab')
@@ -150,32 +187,45 @@ try{
         if(value===notes){
           await page.keyboard.press('Space')
           await policy.locator('[data-copy-state=success]').waitFor()
-          assert.deepEqual(await page.evaluate(()=>settingsCopiedPaths),[notes],'keyboard copies the exact root path once, without editing or replacing system clipboard')
-          assert.deepEqual(await local.boundingBox(),box,'copy feedback does not change the modal size')
+          assert.deepEqual(await page.evaluate(()=>settingsCopiedPaths),[notes],'keyboard copies the exact root path once without touching the system clipboard')
+          assert.deepEqual(await dialog.boundingBox(),box,'copy feedback does not resize the dialog')
         }
       }
       await page.keyboard.press('Tab')
-      assert.ok(await back.evaluate(e=>e===document.activeElement),'Tab wraps from the last path to the first visible control')
+      assert.ok(await dialog.getByRole('button',{name:'关闭对话框'}).evaluate(e=>e===document.activeElement),'focus wraps inside the dialog')
       await page.keyboard.press('Shift+Tab')
-      assert.ok(await pathButton(offline).evaluate(e=>e===document.activeElement),'Shift+Tab wraps to the last path without reaching hidden preferences')
+      assert.ok(await pathButton(rootPaths.at(-1)).evaluate(e=>e===document.activeElement),'reverse wrap excludes hidden controls')
       if(width===1440 && colorScheme==='light'){
         for(const viewport of [{width:1024,height:280},{width:390,height:844},{width:320,height:360}]){
           await page.setViewportSize(viewport)
-          const resized=await local.boundingBox()
-          assert.ok(resized.y>=0 && resized.y+resized.height<=viewport.height && resized.height>=200,'resized policy fits window')
-          assert.ok(await policy.evaluate(e=>e.scrollWidth<=e.clientWidth+1 && e.scrollHeight>e.clientHeight))
-          await back.click()
-          assert.deepEqual(await dialog.boundingBox(),resized,'resize while in policies matches preferences')
-          await dialog.getByRole('button',{name:/^本机配置/}).click()
-          assert.deepEqual(await local.boundingBox(),resized,'reopening policies after resize preserves size')
+          const resized=await dialog.boundingBox()
+          assert.ok(resized.y>=0&&resized.y+resized.height<=viewport.height&&resized.height>=200,'resized policy fits window')
+          assert.ok(await local.evaluate(e=>e.scrollWidth<=e.clientWidth+1&&e.scrollHeight>e.clientHeight))
+          for(const name of names){await select(name);assert.deepEqual(await dialog.boundingBox(),resized,'all categories preserve bounds after viewport changes')}
+          await select('文档目录')
         }
-        await page.setViewportSize({width,height})
-        assert.deepEqual(await local.boundingBox(),box,'restoring viewport restores original policy geometry')
+        // In a shallow desktop window the rail itself scrolls. Moving to End/Home
+        // must reveal the focused tab without scrolling the document behind the dialog.
+        await page.setViewportSize({width:1024,height:210})
+        await select('外观')
+        const pageY=await page.evaluate(()=>scrollY)
+        assert.ok(await nav.evaluate(el=>el.scrollHeight>el.clientHeight),'short viewport must exercise rail overflow')
+        for(const [key,name] of [['End','局域网与服务'],['Home','外观']]){
+          await page.keyboard.press(key); await panel(name).waitFor()
+          assert.ok(await tab(name).evaluate(el=>{
+            const nav=el.parentElement,r=el.getBoundingClientRect(),n=nav.getBoundingClientRect()
+            return el===document.activeElement&&r.top>=n.top-1&&r.bottom<=n.bottom+1
+          }),'keyboard selected category is visible in a scrolled rail')
+          assert.equal(await page.evaluate(()=>scrollY),pageY)
+        }
+        for(const [w,orientation,arrow] of [[640,'horizontal','ArrowRight'],[641,'vertical','ArrowDown']]){
+          await page.setViewportSize({width:w,height:650}); await select('外观')
+          assert.equal(await nav.getAttribute('aria-orientation'),orientation)
+          await page.keyboard.press(arrow); await panel('编辑与保存').waitFor()
+        }
+        await page.setViewportSize({width,height}); assert.deepEqual(await dialog.boundingBox(),box)
       }
-      await local.getByRole('button',{name:'返回设置',exact:true}).click()
-      assert.deepEqual(await dialog.boundingBox(),box,'return restores preference sheet geometry')
-      await dialog.getByRole('heading',{name:'设置',exact:true}).waitFor()
-      assert.ok(await dialog.getByRole('heading',{name:'设置',exact:true}).evaluate(el=>el===document.activeElement),'returning to settings focuses its title')
+      await select('外观')
       await page.keyboard.press('Escape')
       await dialog.waitFor({state:'hidden'})
       const restore=(await originalOpener.evaluate(el=>el.isConnected))?opener:page.getByRole('button',{name:'更多',exact:true})
@@ -196,6 +246,7 @@ try{
     await frame.locator('html[data-width="full"]').waitFor({state:'attached'})
     await dialog.getByRole('radio',{name:'工作区首页',exact:true}).click()
     await page.waitForFunction(()=>!new URL(location.href).searchParams.has('doc'))
+    await dialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()
     await dialog.getByRole('radio',{name:'隐藏',exact:true}).click()
     await frame.locator('html[data-toolbar="hidden"]').waitFor({state:'attached'})
     await page.keyboard.press('Escape')
@@ -208,6 +259,7 @@ try{
     assert.equal(await dialog.getByRole('radio',{name:'深色',exact:true}).isChecked(),true)
     assert.equal(await dialog.getByRole('switch',{name:'全宽显示'}).getAttribute('aria-checked'),'true')
     assert.equal(await dialog.getByRole('radio',{name:'工作区首页',exact:true}).isChecked(),true)
+    await dialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()
     assert.equal(await dialog.getByRole('radio',{name:'隐藏',exact:true}).isChecked(),true)
     await page.keyboard.press('Escape')
     await dialog.waitFor({state:'hidden'})
@@ -215,7 +267,7 @@ try{
     await page.addInitScript(()=>{
       const set=Storage.prototype.setItem
       Storage.prototype.setItem=function(key,value){
-        if(key==='localmd.theme'||key.startsWith('localmd.ui.'))throw new DOMException('Storage unavailable','QuotaExceededError')
+        if(key==='localmd.theme'&&!window.allowTestThemeWrite)throw new DOMException('Storage unavailable','QuotaExceededError')
         return set.call(this,key,value)
       }
     })
@@ -227,20 +279,28 @@ try{
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
     await dialog.getByText(/浏览器未保存/).waitFor()
     assert.equal(await dialog.getByText(/界面偏好只保存在此浏览器/).count(),0,'failed storage replaces the default note')
+    await dialog.getByRole('switch',{name:'全宽显示'}).click()
+    await dialog.getByText(/主题：浅色.*浏览器未保存/).waitFor()
     if(out)await page.screenshot({path:path.join(out,'storage-failed.png'),animations:'disabled'})
     await page.setViewportSize({width:320,height:568})
     const warningBox=await dialog.boundingBox()
-    await dialog.getByRole('button',{name:/^本机配置/}).click()
-    const local=page.getByRole('dialog',{name:'本机配置',exact:true})
-    assert.deepEqual(await local.boundingBox(),warningBox,'narrow dialog matches even when preferences show a storage warning')
-    await local.getByRole('button',{name:'返回设置',exact:true}).click()
-    assert.deepEqual(await dialog.boundingBox(),warningBox,'returning retains warning geometry')
+    for(const name of ['文档目录','局域网与服务','编辑与保存','外观']){
+      await dialog.getByRole('tab',{name,exact:true}).click()
+      assert.deepEqual(await dialog.boundingBox(),warningBox,'storage warning does not resize the modal')
+      if(name==='外观')await dialog.getByText(/浏览器未保存/).waitFor()
+      else assert.equal(await dialog.getByText(/浏览器未保存/).count(),0,'unrelated category does not inherit another preference’s error')
+    }
     await dialog.getByText(/浏览器未保存/).waitFor()
     await page.reload()
     await page.locator('iframe').waitFor()
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark')
     dialog=await open(page)
     assert.equal(await dialog.getByRole('radio',{name:'深色',exact:true}).isChecked(),true,'denied write is not read back as saved')
+    await dialog.getByRole('radio',{name:'浅色',exact:true}).click()
+    await dialog.getByText(/浏览器未保存/).waitFor()
+    await page.evaluate(()=>{window.allowTestThemeWrite=true})
+    await dialog.getByRole('radio',{name:'跟随系统',exact:true}).click()
+    await dialog.getByText(/浏览器未保存/).waitFor({state:'hidden'})
   }finally{await context.close()}
 
   assert.equal(await readFile(file,'utf8'),sample,'settings must not write Markdown')

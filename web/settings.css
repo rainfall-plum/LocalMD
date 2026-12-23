@@ -1,58 +1,56 @@
-/* LocalMD settings.
-   Browser preferences are the first view; server policy is a read-only second view.
-   Desktop uses the same proportion for both views; only the inner body scrolls. */
+/* Owner settings: a single native dialog with an independently scrollable active panel.
+   The guest reading preferences have their own UI; no host settings are exposed there. */
 dialog.md-panel-settings {
-  --settings-width: min(680px, calc(100vw - 32px));
-  width: var(--settings-width);
-  max-height: min(720px, calc(100dvh - 32px));
+  width: min(840px, calc(100vw - 32px));
+  height: min(540px, calc(100dvh - 32px));
+  max-height: calc(100dvh - 32px);
   font: 13px/1.5 var(--font-ui);
 }
-/* The title and close button remain the shared dialog chrome. */
-.md-panel-settings .panel-back {
-  width: 32px; height: 32px; flex: none;
-  color: var(--text-secondary);
-}
-.md-panel-settings .settings-badge {
-  display: inline-flex; align-items: center; min-height: 20px;
-  padding: 0 6px; border: 1px solid var(--border-divider); border-radius: 4px;
-  color: var(--text-muted); font-size: 11px; line-height: 1; font-weight: 500;
-  white-space: nowrap;
-}
+.md-panel-settings > .panel-header { padding: 13px 22px; align-items: center; }
 .md-panel-settings .settings-surface {
-  flex: 0 1 auto; min-height: 0;
-  position: relative;
-  display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 0; display: grid;
+  grid-template-columns: 152px minmax(0,1fr); grid-template-rows: minmax(0,1fr);
 }
-.md-panel-settings .settings-surface > [inert] { visibility: hidden; }
+.md-panel-settings .settings-categories {
+  display:flex; flex-direction:column; gap:3px; min-width:0;
+  padding:17px 9px; overflow-y:auto; overscroll-behavior:contain;
+  background:var(--bg-sidebar); border-inline-end:1px solid var(--border-subtle);
+}
+.md-panel-settings .settings-categories > button {
+  display:flex; align-items:center; flex:none; justify-content:flex-start; gap:9px;
+  min-width:0; min-height:37px; padding:6px 12px; text-align:start;
+  border:0; border-radius:5px; color:var(--text-secondary); font-size:13px;
+  white-space:normal; line-height:1.45; background:transparent;
+}
+.md-panel-settings .settings-categories svg { flex:none; }
+.md-panel-settings .settings-categories > button:hover { background:var(--bg-hover); color:var(--text-primary); }
+.md-panel-settings .settings-categories > button[aria-selected="true"] {
+  background:var(--bg-active); color:var(--text-primary); font-weight:600;
+}
+.md-panel-settings .settings-categories > button:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .md-panel-settings .settings-content {
-  flex: 0 1 auto; min-height: 0; overflow: auto;
-  padding: 4px 20px 16px;
-  overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: var(--border-divider) transparent;
-  overflow-wrap: anywhere;
+  min-width:0; min-height:0; padding:20px 26px 24px; overflow:auto;
+  overscroll-behavior:contain; scrollbar-gutter:stable; scrollbar-width:thin;
+  scrollbar-color:var(--border-divider) transparent; overflow-wrap:anywhere;
 }
-.md-panel-settings .settings-footer {
-  flex: none;
-  padding: 0 8px;
-  border-top: 1px solid var(--border-subtle);
+.md-panel-settings .settings-content[hidden] { display:none; }
+.md-panel-settings .settings-category-title {
+  margin:0 0 13px; color:var(--text-primary); font-size:17px; font-weight:620; line-height:1.4;
+}
+.md-panel-settings .settings-section-label {
+  margin:0 0 4px; color:var(--text-muted); font-size:12px; line-height:1.5; font-weight:600;
 }
 
-.md-panel-settings .settings-section-label {
-  margin: 14px 0 2px;
-  color: var(--text-muted); font-size: 12px; line-height: 1.5; font-weight: 600;
-}
-.md-panel-settings .settings-section:first-child .settings-section-label { margin-top: 8px; }
-.md-panel-settings .settings-section + .settings-section { margin-top: 4px; }
 .md-panel-settings .settings-row {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
-  min-height: 52px; padding: 6px 0;
+  min-height: 48px; padding: 4px 0;
 }
 .md-panel-settings .settings-row + .settings-row,
 .md-panel-settings .settings-row + .settings-block .settings-row {
   border-top: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
 }
 .md-panel-settings .settings-row-label {
-  flex: none; color: var(--text-primary); font-size: 13px; font-weight: 500;
+  min-width: 0; color: var(--text-primary); font-size: 13px; font-weight: 500;
 }
 .md-panel-settings label.settings-row-label { cursor: pointer; }
 .md-panel-settings .settings-conversion-label { display: flex; flex-direction: column; min-width: 0; }
@@ -69,16 +67,14 @@ dialog.md-panel-settings {
   text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
 }
 .md-panel-settings .settings-reset-link:hover { color: var(--text-primary); }
-/* Reserved layout: the reset action rows out the same space while hidden. */
+/* Keep the help row stable when the inherited value hides its reset action. */
 .md-panel-settings .settings-reset-link.is-hidden { visibility: hidden; pointer-events: none; }
-.md-panel-settings .settings-status-block { display: flex; flex-direction: column; }
-.md-panel-settings .settings-footnote {
-  margin: 14px 0 0;
-  color: var(--text-muted); font-size: 12px; line-height: 1.6;
-}
-.md-panel-settings .settings-footnote[data-error] { order: -1; color: var(--danger); }
 
-.md-panel-settings .settings-lan { margin-top: 16px; }
+.md-panel-settings .settings-footnote, .md-panel-settings .settings-config-note {
+  margin:12px 0 0; color:var(--text-muted); font-size:12px; line-height:1.55;
+}
+.md-panel-settings .settings-footnote[data-error] { color:var(--danger); }
+.md-panel-settings .settings-lan { margin:0; }
 .md-panel-settings .settings-lan-action { display: inline-flex; align-items: center; gap: 8px; }
 .md-panel-settings .settings-lan-pending { color: var(--text-secondary); font-size: 12px; order: -1; }
 .md-panel-settings .settings-lan-address {
@@ -151,39 +147,17 @@ dialog.md-panel-settings {
 }
 :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
-/* The footer entry is navigation, not another preference. */
-.md-panel-settings .settings-navigation {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  width: 100%; min-height: 48px; padding: 0 12px;
-  border-radius: 5px; color: var(--text-primary); font-size: 13px; text-align: left;
-}
-@media (min-width: 561px) {
-  dialog.md-panel-settings { height: min(calc(var(--settings-width) * 0.71875), calc(100dvh - 32px)); }
-  .md-panel-settings .settings-surface, .md-panel-settings .settings-content { flex: 1 1 auto; }
-  .md-panel-settings > .panel-header { padding-block: 12px; }
-  .md-panel-settings .settings-row { min-height: 43px; padding-block: 1px; }
-  .md-panel-settings .settings-section-label { margin-top: 8px; }
-  .md-panel-settings .settings-support { margin-block: -1px 1px; }
-  .md-panel-settings .settings-footnote { margin-top: 8px; }
-  /* The LAN heading already provides the desktop group gap. */
-  .md-panel-settings .settings-lan { margin-top: 0; }
-}
-.md-panel-settings .settings-navigation > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.md-panel-settings .settings-navigation:hover { background: var(--bg-hover); }
-.md-panel-settings .settings-navigation svg { flex: none; color: var(--text-muted); }
 
-/* The preference sheet sets the dialog geometry in both views.
-   Overlay the independently scrollable policy region without contributing height. */
-.md-panel-settings .settings-policy { position: absolute; inset: 0; }
-.md-panel-settings .settings-config-note {
-  margin: 4px 0 0;
-  color: var(--text-muted); font-size: 12px; line-height: 1.65;
+.md-panel-settings .settings-policy { margin-block-start:20px; }
+.md-panel-settings .settings-category-title + .settings-policy { margin-block-start:0; }
+.md-panel-settings .settings-policy-title {
+  display:flex; align-items:baseline; gap:7px; margin:0; padding:7px 0 4px;
+  color:var(--text-secondary); font-size:12px; line-height:1.5; font-weight:600;
 }
-.md-panel-settings .settings-fact-section { margin-top: 18px; }
-.md-panel-settings .settings-fact-section .settings-section-label { margin: 0 0 4px; }
+.md-panel-settings .settings-policy-title span { color:var(--text-muted); font-size:11px; font-weight:400; }
 .md-panel-settings .settings-facts { margin: 0; padding: 0; }
 .md-panel-settings .settings-fact {
-  display: grid; grid-template-columns: minmax(96px, 32%) minmax(0, 1fr);
+  display: grid; grid-template-columns: minmax(96px, 30%) minmax(0, 1fr);
   gap: 16px; padding: 9px 0;
 }
 .md-panel-settings .settings-fact + .settings-fact { border-top: 1px solid var(--border-subtle); }
@@ -202,36 +176,36 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-root code { display: block; margin-top: 1px; color: var(--text-muted); font-size: 12px; }
 .md-panel-settings .root-access { color: var(--text-muted); font-size: 12px; }
 .md-panel-settings .root-access[data-offline] { color: var(--danger); }
-.md-panel-settings .settings-subfact {
-  display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 4px 12px;
-  margin: 4px 0 0;
-}
-.md-panel-settings .settings-subfact :is(dt, dd) { margin: 0; }
-.md-panel-settings .settings-subfact dt { color: var(--text-muted); font-size: 12px; }
-.md-panel-settings .settings-subfact dd { color: var(--text-primary); }
 
-@media (max-width: 560px) {
-  dialog.md-panel-settings { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
-  /* Match the close button's 40px footprint without reducing the back hit area. */
-  .md-panel-settings .panel-back { width: 44px; height: 44px; margin-block: -2px; }
-  .md-panel-settings .settings-content { padding: 4px 16px 12px; }
-  .md-panel-settings .settings-row {
-    flex-direction: column; align-items: flex-start; justify-content: flex-start;
-    gap: 7px; min-height: 0; padding: 10px 0;
+@media (max-width: 640px) {
+  dialog.md-panel-settings {
+    width:calc(100vw - 16px); height:min(620px, calc(100dvh - 16px)); max-height:calc(100dvh - 16px);
   }
-  .md-panel-settings .settings-row-label { width: 100%; }
-  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch { align-self: flex-start; height: 44px; }
-  .md-panel-settings .settings-lan-pending { order: 1; }
-  .md-panel-settings .settings-option { min-height: 44px; }
-  .md-panel-settings .settings-support { min-height: 44px; }
-  .md-panel-settings .settings-reset-link { min-height: 44px; }
-  .md-panel-settings .settings-footnote { margin-top: 12px; }
-  .md-panel-settings .settings-footer { padding: 0 4px; }
-  .md-panel-settings .settings-navigation { padding: 0 8px; min-height: 48px; }
-  .md-panel-settings .settings-fact { grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 8px 0; }
+  .md-panel-settings > .panel-header { padding:10px 16px; }
+  .md-panel-settings .settings-surface { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  .md-panel-settings .settings-categories {
+    display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px;
+    padding:5px 7px; border-inline-end:0; border-bottom:1px solid var(--border-subtle); overflow:visible;
+  }
+  .md-panel-settings .settings-categories > button {
+    min-height:44px; padding:4px 2px; justify-content:center; text-align:center;
+    font-size:12px; line-height:1.35;
+  }
+  .md-panel-settings .settings-categories > button svg { display:none; }
+  .md-panel-settings .settings-content { padding:15px 16px 18px; }
+}
+@media (max-width: 560px) {
+  .md-panel-settings .settings-row { flex-wrap:wrap; gap:5px 12px; padding:7px 0; }
+  .md-panel-settings .settings-row-label { flex:1 1 auto; }
+  .md-panel-settings .settings-conversion-label { flex:1; }
+  :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch { height:44px; }
+  .md-panel-settings .settings-option { min-height:44px; }
+  .md-panel-settings .settings-support, .md-panel-settings .settings-reset-link { min-height:44px; }
+  .md-panel-settings .settings-fact { grid-template-columns:minmax(0,1fr); gap:3px; padding:8px 0; }
 }
 
 @media (forced-colors: active) {
+  .md-panel-settings .settings-categories > button[aria-selected="true"] { border-inline-start:3px solid Highlight; text-decoration:underline; }
   :is(.md-panel-settings, .md-panel:has(> .library-home)) .settings-switch-track {
     forced-color-adjust: none; border-color: ButtonText; background: ButtonFace;
   }

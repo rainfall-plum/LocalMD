@@ -80,6 +80,7 @@ const settings=async()=>{
   await page.getByRole('button',{name:'设置',exact:true}).first().click()
   const dialog=page.getByRole('dialog',{name:'设置',exact:true})
   await dialog.waitFor()
+  await dialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()
   const control=dialog.getByRole('switch',{name:'默认允许 Markdown 格式转换',exact:true})
   await control.waitFor()
   return {control,dialog}

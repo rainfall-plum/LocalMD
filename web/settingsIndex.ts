@@ -1,56 +1,18 @@
-// Labels and grouping shared by the settings dialog and its tests.
-// Editable browser preferences live in the main view; server policies stay read-only.
-export const preferenceGroups = [
-  {
-    id: 'appearance',
-    label: '外观',
-    items: [
-      { id: 'theme', label: '主题' },
-      { id: 'width', label: '全宽显示' },
-      { id: 'documentLinks', label: '浏览器地址' },
-    ],
-  },
-  {
-    id: 'editor',
-    label: '编辑器',
-    items: [
-      { id: 'toolbar', label: '编辑工具栏' },
-      { id: 'markdownConversion', label: '默认允许 Markdown 格式转换' },
-    ],
-  },
-] as const
-
-export type PreferenceId = typeof preferenceGroups[number]['items'][number]['id']
-
-export const policyGroups = [
-  {
-    id: 'documents',
-    label: '文档',
-    items: [
-      { id: 'roots', label: '监听目录' },
-      { id: 'scan', label: '扫描范围' },
-      { id: 'excludes', label: '排除规则' },
-      { id: 'size', label: '编辑大小上限' },
-      { id: 'mode', label: '默认编辑模式' },
-    ],
-  },
-  {
-    id: 'saving',
-    label: '保存',
-    items: [
-      { id: 'original', label: '保存方式' },
-      { id: 'draft', label: '恢复草稿' },
-      { id: 'history', label: '版本保留' },
-    ],
-  },
-  {
-    id: 'service',
-    label: '服务',
-    items: [
-      { id: 'access', label: '访问范围' },
-      { id: 'config', label: '配置文件' },
-    ],
-  },
-] as const
-
-export type PolicyId = typeof policyGroups[number]['items'][number]['id']
+// One index for the owner settings dialog. Each setting belongs to one category.
+export const preferenceLabels = {
+  theme:'主题', width:'全宽显示', documentLinks:'浏览器地址',
+  toolbar:'编辑工具栏', markdownConversion:'默认允许 Markdown 格式转换',
+} as const
+export const policyLabels = {
+  roots:'监听目录', scan:'扫描范围', excludes:'排除规则', size:'编辑大小上限', mode:'默认编辑模式',
+  original:'保存方式', draft:'恢复草稿', history:'版本保留', access:'访问范围', config:'配置文件',
+} as const
+export type PreferenceId = keyof typeof preferenceLabels
+export type PolicyId = keyof typeof policyLabels
+export const settingsCategories = [
+  {id:'appearance', label:'外观', preferences:['theme','width','documentLinks'], policies:[]},
+  {id:'editor', label:'编辑与保存', preferences:['toolbar','markdownConversion'], policies:['mode','size','original','draft','history']},
+  {id:'documents', label:'文档目录', preferences:[], policies:['roots','scan','excludes']},
+  {id:'service', label:'局域网与服务', hostControl:'lanAccess', preferences:[], policies:['access','config']},
+] as const satisfies readonly {id:string; label:string; hostControl?:'lanAccess'; preferences:readonly PreferenceId[]; policies:readonly PolicyId[]}[]
+export type CategoryId = typeof settingsCategories[number]['id']

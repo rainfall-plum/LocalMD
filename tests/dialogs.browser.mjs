@@ -60,7 +60,7 @@ try {
       if(el.classList.contains('md-panel-settings')){
         // Settings may have more preferences than fit in its independently scrollable body.
         // An invisible reset still reserves height, but is not a currently available action.
-        const body=el.querySelector('.settings-content:not([inert])')
+        const body=el.querySelector('[role=tabpanel]:not([hidden])')
         const header=el.querySelector(':scope > .panel-header')
         const close=header?.querySelector('.panel-close')
         const controls=[...el.querySelectorAll('button,select,input:not([type=hidden])')].filter(control=>
@@ -108,7 +108,7 @@ try {
   await panelLayout(dlg,'desktop settings')
   await shot('settings-light')
   await page.keyboard.press('Shift+Tab')
-  const lastControl = dlg.getByRole('button', { name:/^本机配置/ })
+  const lastControl = dlg.getByRole('radiogroup',{name:'浏览器地址'}).getByRole('radio',{checked:true})
   assert.equal(await lastControl.evaluate(el => el === document.activeElement), true, 'reverse wraps to the last visible control')
   await page.keyboard.press('Tab')
   assert.equal(await dlg.getByRole('button', { name:'关闭对话框' }).evaluate(el => el === document.activeElement), true, 'forward wraps to first control')
@@ -252,6 +252,7 @@ try {
     await panelLayout(dlg,'dark settings 390px')
     await shot('settings-dark-narrow')
     if(screenshots&&phase!=='before'){
+      await dlg.getByRole('tab',{name:'局域网与服务',exact:true}).click()
       await dlg.getByRole('switch',{name:'允许局域网访问',exact:true}).scrollIntoViewIfNeeded()
       await shot('settings-dark-narrow-lan')
     }

@@ -28,11 +28,12 @@ try {
   for(const [width,height,theme] of [[1440,900,'light'],[1280,800,'dark'],[1024,768,'light'],[390,844,'dark']]){
     const ctx=await browser.newContext({viewport:{width,height},colorScheme:theme})
     try{
-      let enabled=false,shared=true,failNext=false,hold=null,holdRead=null, writes=0
+      let enabled=false,shared=true,failNext=false,hold=null,holdRead=null, reads=0, writes=0
       const p=await ctx.newPage();p.setDefaultTimeout(5500)
       const errors=[];p.on('pageerror',e=>errors.push(e.message))
       await ctx.route('**/api/lan/**',async route=>{
         const r=route.request(),global=new URL(r.url()).pathname.endsWith('/status')
+        if(global&&r.method()==='GET')reads++
         if(r.method()==='PUT'){
           assert.ok(r.headers()['x-csrf-token'],'authenticated owner write')
           writes++
@@ -52,6 +53,7 @@ try {
         const direct=p.getByRole('button',{name:'设置',exact:true})
         if(await direct.isVisible())await direct.click()
         else{await more.click();await p.getByRole('menuitem',{name:'设置',exact:true}).click()}
+        await p.getByRole('dialog').getByRole('tab',{name:'局域网与服务',exact:true}).click()
       }
       const menu=p.getByRole('menu',{name:'文档操作'}),share=menu.getByRole('menuitemcheckbox',{name:'允许局域网查看此文档'})
       const sw=p.getByRole('switch',{name:'允许局域网访问',exact:true}), d=p.getByRole('dialog')
@@ -59,13 +61,16 @@ try {
       const active=(loc,on)=>loc.and(p.locator('[aria-busy=false][aria-checked='+on+']')).waitFor()
       await openSettings();await active(sw,false)
       await d.getByText(service.origin,{exact:true}).waitFor();await shot('off')
-      const box=await d.boundingBox()
-      await d.getByRole('button',{name:/^本机配置/}).click()
-      const policy=d.getByRole('region',{name:'本机配置详情'});await policy.locator('[data-setting=access]').filter({hasText:'仅限本机'}).waitFor()
+      const box=await d.boundingBox(),initialReads=reads,initialWrites=writes
+      const policy=d.locator('.settings-policy');await policy.locator('[data-setting=access]').filter({hasText:'仅限本机'}).waitFor()
+      await d.getByRole('tab',{name:'文档目录',exact:true}).click()
       assert.deepEqual(await d.boundingBox(),box,'scrolling policy does not resize the frame')
       assert.equal(await policy.locator('input, select, textarea, [contenteditable]:not([contenteditable=false]), [role=switch], [role=checkbox], [role=combobox], [role=radio], [role=textbox]').count(),0,'policy has no editable controls')
       await policy.locator('[data-setting=roots]').getByRole('button',{name:'复制目录路径：'+noteDir,exact:true}).waitFor()
       assert.equal(await policy.locator('button, [role=button]').count(),1,'copying the fixture root path is the only policy action')
+      await d.getByRole('tab',{name:'局域网与服务',exact:true}).click()
+      await active(sw,false)
+      assert.deepEqual([reads,writes],[initialReads,initialWrites],'merely changing category must not reread or toggle the service')
       await p.keyboard.press('Escape')
       await more.click();await active(share,true)
       const right=share.locator('.lan-menu-state'), bounds=await share.boundingBox()
@@ -93,6 +98,7 @@ try {
         other=await ctx.newPage();await other.goto(service.ticket())
         await other.locator('.breadcrumb [aria-current=page]').getByText('example.md',{exact:true}).waitFor()
         await other.getByRole('button',{name:'设置',exact:true}).click()
+        await other.getByRole('tab',{name:'局域网与服务',exact:true}).click()
         otherSwitch=other.getByRole('switch',{name:'允许局域网访问',exact:true})
         await otherSwitch.and(other.locator('[aria-checked=false][aria-busy=false]')).waitFor()
       }
@@ -117,7 +123,11 @@ try {
       await sw.and(p.locator('[data-feedback-ms]')).waitFor()
       console.log('input -> pending frame / '+width+': '+Number(await sw.getAttribute('data-feedback-ms')).toFixed(1)+' ms (PUT intentionally held)')
       if(width===1440)await shot('pending-enable')
-      const n=writes;await p.keyboard.press('Enter');await p.keyboard.press('Escape')
+      const n=writes;await p.keyboard.press('Enter')
+      await d.getByRole('tab',{name:'文档目录',exact:true}).click()
+      await d.getByRole('tab',{name:'局域网与服务',exact:true}).click()
+      assert.equal(await sw.getAttribute('aria-busy'),'true','in-flight write survives a category switch')
+      assert.equal(writes,n);await p.keyboard.press('Escape')
       await openSettings();assert.equal(writes,n,'no duplicate write while request is outstanding')
       hold=null;release();await active(sw,true);await d.getByText('http://192.168.10.24:17681',{exact:true}).waitFor()
       if(other){await otherSwitch.and(other.locator('[aria-checked=true][aria-busy=false]')).waitFor();await other.close()}
@@ -128,6 +138,11 @@ try {
       await d.getByText('http://192.168.10.24:17681',{exact:true}).waitFor()
       hold=null;release()
       await d.getByRole('alert').getByText('缺少响应，请核对状态。',{exact:true}).waitFor()
+      await d.getByRole('tab',{name:'文档目录',exact:true}).click()
+      assert.equal(await d.getByRole('alert').count(),0,'LAN error does not appear in document policies')
+      await d.getByRole('tab',{name:'局域网与服务',exact:true}).click()
+      await d.getByRole('alert').getByText('缺少响应，请核对状态。',{exact:true}).waitFor()
+      assert.equal(writes,n+1,'switching category does not retry the failed write')
       await d.getByRole('button',{name:'重新读取'}).click()
       await active(sw,false);await d.getByText(service.origin,{exact:true}).waitFor()
       await p.keyboard.press('Escape')
@@ -169,7 +184,7 @@ try {
     await p.keyboard.press('Escape');await more.click();await active(share,false)
     if(out)await p.screenshot({path:path.join(out,'actual-http-owner-doc-off.png'),animations:'disabled'})
     await timedPut(()=>share.click(),'restore share');await active(share,true)
-    await p.keyboard.press('Escape');await settings.click();await active(sw,false)
+    await p.keyboard.press('Escape');await settings.click();await d.getByRole('tab',{name:'局域网与服务',exact:true}).click();await active(sw,false)
     await d.getByText(service.origin,{exact:true}).waitFor()
     if(out)await p.screenshot({path:path.join(out,'actual-http-owner-settings-off.png'),animations:'disabled'})
     await timedPut(()=>sw.click(),'attempt enable without a LAN adapter (rollback)');await d.getByRole('alert').getByText(/没有可用的本机私有/).waitFor()

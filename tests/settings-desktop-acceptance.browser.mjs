@@ -49,8 +49,8 @@ const browserOpts = { headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE
   ? { executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE } : { channel:process.env.BROWSER_CHANNEL || 'chrome' }) }
 let browser, service, profile
 const fields = {
-  main:['theme','width','documentLinks','toolbar','markdownConversion','lanAccess'],
-  local:['roots','scan','excludes','size','mode','original','draft','history','access','config'],
+  '外观':['theme','width','documentLinks'], '编辑与保存':['toolbar','markdownConversion','mode','size','original','draft','history'],
+  '文档目录':['roots','scan','excludes'], '局域网与服务':['lanAccess','access','config'],
 }
 
 async function startService() {
@@ -101,7 +101,7 @@ async function screenshot(p,name) {
 
 async function inspect(dialog,view) {
   const data = await dialog.evaluate(modal => {
-    const body = modal.querySelector('.settings-content:not([inert])')
+    const body = modal.querySelector('[role=tabpanel]:not([hidden])')
     const box = el => { const {x,y,width,height,right,bottom} = el.getBoundingClientRect(); return {x,y,width,height,right,bottom} }
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility==='visible'
     const controls = []
@@ -172,6 +172,7 @@ try {
   cfg.roots=[{id:'工作笔记',path:scratch,access:'edit'},{id:alias,path:longDir,access:'read'},
     ...Array.from({length:5},(_,i)=>({id:'归档-'+i,path:path.join(root,'离线归档-'+i),access:'read'}))]
   cfg.storage.stateDir=path.join(root,'state'); cfg.storage.imageDir=path.join(root,'images')
+  if(cfg.lan)cfg.lan.sharesFile=path.join(root,'share-list.yaml')
   cfg.scan.excludeFiles=['private-test.md']; cfg.plantuml.enabled=false
   service=await startService(); browser=await chromium.launch(browserOpts)
   for(const [width,height] of [[1440,900],[1280,800],[1024,768]])for(const theme of ['light','dark']){
@@ -181,67 +182,61 @@ try {
       await p.waitForFunction(t=>document.documentElement.dataset.theme===t,theme)
       await p.evaluate(()=>document.fonts.ready)
       await p.mouse.move(2,2)
-      assert.equal(await d.locator('select,[role=tablist],input[type=search]').count(),0)
-      const main=await inspect(d,'main')
-      assert.ok(Math.abs(main.frame.width-680)<1,JSON.stringify(main.frame))
-      assert.ok(Math.abs(main.frame.height-488.75)<1,JSON.stringify(main.frame))
-      const gutters=await d.evaluate(modal=>{
-        const shell=modal.getBoundingClientRect()
-        const row=modal.querySelector('[data-setting=theme]')
-        const label=row.querySelector('.settings-row-label').getBoundingClientRect()
-        const controls=row.querySelector('.settings-options').getBoundingClientRect()
-        const footer=modal.querySelector('.settings-navigation > span').getBoundingClientRect()
-        return {label:label.left-shell.left,options:shell.right-controls.right,footer:footer.left-shell.left,gap:controls.left-label.right}
-      })
-      assert.ok(Math.abs(gutters.label-21)<1,JSON.stringify(gutters))
-      assert.ok(gutters.options>=20 && gutters.options<=38,JSON.stringify(gutters))
-      assert.ok(Math.abs(gutters.footer-gutters.label)<1,JSON.stringify(gutters))
-      assert.ok(gutters.gap>420,JSON.stringify(gutters))
-      if(width===1440&&theme==='light')console.log('Settings horizontal alignment: '+JSON.stringify(gutters))
-      if(width===1440 && theme==='light'){
-        const density=await d.evaluate(modal=>{
-          const content=modal.querySelector('.settings-content')
-          const footer=modal.querySelector('.settings-footer')
-          const gap=()=>content.scrollHeight-content.clientHeight
-          const chosen=gap()
-          modal.style.height='425px'
-          const alternative=gap()
-          modal.style.removeProperty('height')
-          const footerVisible=footer.getBoundingClientRect().bottom<=modal.getBoundingClientRect().bottom
-          const clearance=field=>content.getBoundingClientRect().bottom-content.querySelector('[data-setting='+field+'] button').getBoundingClientRect().bottom
-          const lanClearance=clearance('lanAccess'),conversionClearance=clearance('markdownConversion')
-          return {chosen,alternative,footerVisible,lanVisible:lanClearance>=0,conversionVisible:conversionClearance>=0,lanClearance,conversionClearance}
+      assert.equal(await d.locator('select,input[type=search]').count(),0)
+      const nav=d.getByRole('tablist',{name:'设置分类'})
+      assert.equal(await nav.getAttribute('aria-orientation'),'vertical')
+      assert.deepEqual(await nav.getByRole('tab').allTextContents(),Object.keys(fields))
+      const shell=await d.boundingBox()
+      assert.ok(shell.width>=780&&shell.width<=900&&shell.height>=500&&shell.height<=590,'desktop two-column proportions: '+JSON.stringify(shell))
+      const measurements={}
+      for(const [name,slug] of [['外观','appearance'],['编辑与保存','editor'],['文档目录','documents'],['局域网与服务','service']]){
+        const trigger=nav.getByRole('tab',{name,exact:true})
+        await trigger.click()
+        const body=d.getByRole('tabpanel',{name,exact:true})
+        await body.getByRole('heading',{name,exact:true}).waitFor()
+        if(name==='局域网与服务')await body.getByText(service.origin,{exact:true}).waitFor()
+        await p.mouse.move(2,2)
+        const model=await inspect(d,name)
+        assert.deepEqual(await d.boundingBox(),shell,'one shared frame across category switches')
+        const design=await body.evaluate(body=>{
+          const nav=body.parentElement.querySelector('[role=tablist]'), title=body.querySelector('h3')
+          const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}}
+          return {nav:box(nav),content:box(body),title:box(title),buttons:[...nav.querySelectorAll('button')].map(box),
+            facts:[...body.querySelectorAll('.settings-fact')].map(row=>({row:box(row),label:box(row.querySelector('dt')),value:box(row.querySelector('dd'))})),
+            rows:[...body.querySelectorAll('.settings-row')].map(row=>({row:box(row),label:box(row.querySelector('.settings-row-label')),control:box(row.lastElementChild)}))}
         })
-        assert.ok(density.footerVisible && density.lanVisible && density.conversionVisible,JSON.stringify(density))
-        assert.ok(density.alternative>density.chosen,JSON.stringify(density))
-        console.log('Settings 680px: 11.5:16 vs 10:16 content scroll '+JSON.stringify(density))
+        assert.ok(Math.abs(design.nav.right-design.content.left)<1,'navigation rail must meet content at one seam')
+        assert.ok(design.title.left-design.content.left>=16&&design.content.right-design.title.right>=16)
+        assert.ok(design.buttons.every((r,i)=>Math.abs(r.left-design.buttons[0].left)<1&&Math.abs(r.right-design.buttons[0].right)<1&&(!i||r.top>=design.buttons[i-1].bottom)))
+        for(const r of design.rows){
+          assert.ok(Math.abs(r.label.left-design.title.left)<1&&r.label.right+12<=r.control.left&&Math.abs(r.control.right-r.row.right)<1,JSON.stringify(r))
+        }
+        for(const fact of design.facts){
+          assert.ok(Math.abs(fact.label.left-design.title.left)<1&&fact.value.left>=fact.label.right+8&&
+            Math.abs(fact.value.left-design.facts[0].value.left)<1&&Math.abs(fact.value.right-fact.row.right)<1,JSON.stringify(fact))
+        }
+        if(name==='外观')assert.equal(model.scroll,0,'short appearance prefs fit without scrolling on desktop')
+        if(name==='文档目录'){
+          await body.getByText(alias,{exact:true}).waitFor()
+          await body.getByText(longDir,{exact:true}).waitFor()
+          assert.ok(model.scroll>0,'long directory list actually scrolls')
+        }
+        if(name!=='外观'){
+          const policy=body.getByRole('region',{name:'本机配置（只读）'})
+          assert.equal(await policy.locator(':is(button:not(.path-copy-button),input,textarea,select,[contenteditable=true],[role=switch])').count(),0)
+          if(name!=='文档目录')assert.ok(await body.evaluate(e=>{
+            const ro=e.querySelector('.settings-policy'),controls=[...e.querySelectorAll('.settings-row')]
+            return controls.length>0&&controls.every(c=>c.getBoundingClientRect().bottom<=ro.getBoundingClientRect().top)
+          }),'editable controls are above policy rows')
+        }
+        await screenshot(p,prefix+'-'+slug)
+        if(model.scroll>0){
+          await body.locator('[data-setting]').last().scrollIntoViewIfNeeded()
+          await screenshot(p,prefix+'-'+slug+'-end')
+        }
+        measurements[slug]={...model,alignment:design}
       }
-      await screenshot(p,prefix+'-settings')
-      await d.getByRole('button',{name:/^本机配置/}).click()
-      const local=p.getByRole('dialog',{name:'本机配置',exact:true})
-      await local.locator('.panel-header .settings-badge').filter({hasText:'只读'}).waitFor()
-      await local.getByText(alias,{exact:true}).waitFor()
-      await local.getByText(longDir,{exact:true}).waitFor()
-      assert.equal(await local.locator('.settings-policy :is(button:not(.path-copy-button),input,textarea,select,[contenteditable=true],[role=switch])').count(),0)
-      const policy=await inspect(local,'local')
-      assert.deepEqual(policy.frame,main.frame,'preferences and policies use the same dialog dimensions')
-      assert.ok(policy.scroll>0,'long policy list really scrolls')
-      const columns=await local.locator('.settings-fact').evaluateAll(rows=>rows.map(row=>{
-        const rect=row.getBoundingClientRect()
-        const label=row.querySelector('.settings-fact-label').getBoundingClientRect()
-        const value=row.querySelector('.settings-fact-value').getBoundingClientRect()
-        return {label:label.left, value:value.left, right:value.right, width:rect.width, x:rect.left, end:rect.right}
-      }))
-      for(const col of columns){
-        const expected=col.x+col.width*.32+16
-        assert.ok(Math.abs(col.label-col.x)<1 && Math.abs(col.value-expected)<1 &&
-          Math.abs(col.right-col.end)<1 && Math.abs(col.value-columns[0].value)<1,JSON.stringify(col))
-      }
-      if(width===1440&&theme==='light')console.log('Read-only values shifted '+(columns[0].width*.04).toFixed(1)+' CSS px')
-      await screenshot(p,prefix+'-policy')
-      await local.locator('[data-setting=config]').scrollIntoViewIfNeeded()
-      await screenshot(p,prefix+'-policy-end')
-      geometry.push({width,height,theme,main,policy})
+      geometry.push({width,height,theme,categories:measurements})
     } finally { await ctx.close() }
   }
 
@@ -280,6 +275,7 @@ try {
   await d.getByRole('button',{name:'使用配置默认值'}).click()
   await p.waitForFunction(()=>new URL(location.href).searchParams.has('doc'))
   await radio('工作区首页').click()
+  await d.getByRole('tab',{name:'编辑与保存',exact:true}).click()
   for(const name of ['完整','隐藏','精简','完整']){ await radio(name).click(); assert.ok(await radio(name).isChecked()) }
   await p.frameLocator('iframe').locator('html[data-width="full"][data-toolbar="full"]').waitFor({state:'attached'})
   for(const exit of ['escape','backdrop','close']){
@@ -295,7 +291,7 @@ try {
   service=await startService(); profile=await makeProfile(); p=await app(profile); d=await open(p)
   assert.equal(processes.length,2); assert.notEqual(processes[0],processes[1])
   assert.ok(await radio('深色').isChecked()); assert.ok(await radio('工作区首页').isChecked())
-  assert.equal(await sw().getAttribute('aria-checked'),'true'); assert.ok(await radio('完整').isChecked())
+  assert.equal(await sw().getAttribute('aria-checked'),'true'); await d.getByRole('tab',{name:'编辑与保存',exact:true}).click(); assert.ok(await radio('完整').isChecked())
   await p.frameLocator('iframe').locator('html[data-width="full"][data-toolbar="full"]').waitFor({state:'attached'})
   await p.keyboard.press('Escape'); await d.waitFor({state:'hidden'})
   await p.getByRole('button',{name:'更多',exact:true}).click()
@@ -303,7 +299,7 @@ try {
   assert.ok(await p.locator('.file-row').filter({hasText:'工作记录'}).first().isVisible())
   assert.equal(await fs.readFile(note,'utf8'),content)
   assert.deepEqual(errors,[]); assert.deepEqual(network,[])
-  console.log('Settings desktop acceptance: 12 view/theme/size combinations, control states, keyboard, close/focus, long policy, same-profile browser + fixture-server process restart passed.')
+  console.log('Settings desktop acceptance: 24 category/theme/size combinations, control states, keyboard, close/focus, long policy, same-profile browser + fixture-server process restart passed.')
 } finally {
   try {
     if(out)await fs.writeFile(path.join(out,'acceptance.json'),JSON.stringify({geometry,interactions,processes,errors,network},null,2))

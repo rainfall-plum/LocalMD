@@ -158,7 +158,7 @@ try{
       const editor=page.frameLocator('iframe'), panel=editor.locator('#lmd-outline'), more=page.getByRole('button',{name:'更多',exact:true})
       await editor.locator('.vditor-wysiwyg > .vditor-reset[contenteditable=true]').waitFor()
       await more.click();await page.getByRole('menuitem',{name:'设置',exact:true}).click()
-      const editorTab=page.getByRole('dialog').getByRole('tab',{name:'编辑器',exact:true});if(await editorTab.count())await editorTab.click();const toolbar=page.getByRole('dialog').getByRole('radiogroup',{name:'编辑工具栏',exact:true});if(await toolbar.count())await toolbar.getByRole('radio',{name:'完整',exact:true}).click();else await page.getByRole('dialog').getByText('完整',{exact:true}).click();await page.keyboard.press('Escape')
+      const editorTab=page.getByRole('dialog').getByRole('tab',{name:'编辑与保存',exact:true});if(!baseline||await editorTab.count())await editorTab.click();const toolbar=page.getByRole('dialog').getByRole('radiogroup',{name:'编辑工具栏',exact:true});if(await toolbar.count())await toolbar.getByRole('radio',{name:'完整',exact:true}).click();else await page.getByRole('dialog').getByText('完整',{exact:true}).click();await page.keyboard.press('Escape')
       await editor.locator('html[data-toolbar=full]').waitFor({state:'attached'})
       for(const [index,mode] of ['wysiwyg','ir','sv'].entries()){
         await page.locator('.document-bar .selector button').nth(index).click()

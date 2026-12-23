@@ -1,24 +1,24 @@
 import { expect, it } from 'vitest'
-import { policyGroups, preferenceGroups } from '../web/settingsIndex'
+import { settingsCategories, preferenceLabels, policyLabels } from '../web/settingsIndex'
 
-const preferenceIds=preferenceGroups.flatMap(group=>group.items.map(item=>item.id))
-const policyIds=policyGroups.flatMap(group=>group.items.map(item=>item.id))
-
-it('lists every editable browser preference exactly once', () => {
-  expect(preferenceIds).toEqual(['theme','width','documentLinks','toolbar','markdownConversion'])
-  expect(new Set(preferenceIds).size).toBe(preferenceIds.length)
-  expect(preferenceGroups.map(group=>group.label)).toEqual(['外观','编辑器'])
-  expect(preferenceGroups.every(group=>group.items.every(item=>item.label.length>0))).toBe(true)
+it('exposes four uniquely named owner categories in navigation order',()=>{
+  expect(settingsCategories.map(g=>g.label)).toEqual(['外观','编辑与保存','文档目录','局域网与服务'])
+  expect(new Set(settingsCategories.map(g=>g.id)).size).toBe(4)
 })
-
-it('keeps every read-only server policy in the local view exactly once', () => {
-  expect(policyIds).toEqual(['roots','scan','excludes','size','mode','original','draft','history','access','config'])
-  expect(new Set(policyIds).size).toBe(policyIds.length)
-  expect(policyGroups.map(group=>group.label)).toEqual(['文档','保存','服务'])
-  expect(policyGroups.every(group=>group.items.every(item=>item.label.length>0))).toBe(true)
+it('keeps all five browser preferences and ten host policies exactly once',()=>{
+  const pref=Array.from(settingsCategories,g=>Array.from<string>(g.preferences)).flat()
+  const policy=Array.from(settingsCategories,g=>Array.from<string>(g.policies)).flat()
+  expect(pref.slice().sort()).toEqual(Object.keys(preferenceLabels).sort())
+  expect(policy.slice().sort()).toEqual(Object.keys(policyLabels).sort())
+  expect(pref).toHaveLength(5)
+  expect(policy).toHaveLength(10)
+  expect(new Set([...pref,...policy]).size).toBe(15)
 })
-
-it('does not mix an editable preference into the read-only policy list', () => {
-  const preferences=new Set<string>(preferenceIds)
-  expect(policyIds.filter(id=>preferences.has(id))).toEqual([])
+it('places controls next to the related policy rather than a second settings dialog',()=>{
+  expect(settingsCategories[1].preferences).toContain('markdownConversion')
+  expect(settingsCategories[1].policies).toContain('mode')
+  expect(settingsCategories[2].preferences).toEqual([])
+  expect(settingsCategories[2].policies).toContain('roots')
+  expect(settingsCategories.filter(g=>'hostControl' in g).map(g=>g.hostControl)).toEqual(['lanAccess'])
+  expect(settingsCategories[3].policies).toEqual(['access','config'])
 })

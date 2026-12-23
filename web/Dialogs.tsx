@@ -1,13 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { compareVersions } from './version-diff'
-import { AlertTriangle, ArchiveRestore, ArrowDown, ArrowLeft, Check, Copy as CopyIcon, FileClock, FileText, ImageOff, Images, LoaderCircle } from 'lucide-react'
+import { AlertTriangle, ArchiveRestore, ArrowDown, Check, Copy as CopyIcon, FileClock, FileText, ImageOff, Images, LoaderCircle } from 'lucide-react'
 import { api, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
 import { imageTargets, replaceImage } from './imageRefs'
 import { useGalleryImages } from './useGalleryImages'
 import { type BufferDoc, workspace as ws } from './workspace'
 import { CopyPath, copyValue, nativePath } from './filePaths'
 
-import SettingsPane, { type SettingsView, type WorkspacePreferences } from './SettingsPane'
+import SettingsPane, { type WorkspacePreferences } from './SettingsPane'
 import './dialogs.css'
 import './settings.css'
 
@@ -379,14 +379,8 @@ function CloseDocument({ doc }: { doc: BufferDoc }) {
 }
 
 function SettingsDialog({ preferences }: { preferences: WorkspacePreferences }) {
-  const [view, setView] = useState<SettingsView>('preferences')
-  return <Panel variant="settings" lightDismiss focusKey={view}
-    leading={view === 'local'
-      ? <button type="button" className="icon panel-back" title="返回设置" aria-label="返回设置" onClick={() => setView('preferences')}><ArrowLeft size={18} aria-hidden="true" /></button>
-      : undefined}
-    badge={view === 'local' ? <span className="settings-badge">只读</span> : undefined}
-    title={view === 'local' ? '本机配置' : '设置'}>
-    <SettingsPane preferences={preferences} view={view} onViewChange={setView} />
+  return <Panel variant="settings" lightDismiss title="设置">
+    <SettingsPane preferences={preferences} />
   </Panel>
 }
 

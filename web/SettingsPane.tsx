@@ -1,18 +1,25 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
-import { ChevronRight } from 'lucide-react'
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { FolderOpen, Network, PencilLine, SunMoon } from 'lucide-react'
 import type { ThemePreference } from './theme'
 import type { ToolbarMode } from './navPrefs'
 import { workspace as ws } from './workspace'
 import { CopyPath } from './filePaths'
 import { LanSettings, useLanStatus, type LanStatus } from './lanControls'
-import { policyGroups, preferenceGroups, type PolicyId } from './settingsIndex'
+import { policyLabels, preferenceLabels, settingsCategories, type CategoryId, type PolicyId, type PreferenceId } from './settingsIndex'
 
 export interface WorkspacePreferences {
   theme: ThemePreference; setTheme: (theme: ThemePreference) => boolean
   fullWidth: boolean; setFullWidth: (wide: boolean) => boolean
   toolbar: ToolbarMode; setToolbar: (mode: ToolbarMode) => boolean
 }
-export type SettingsView = 'preferences' | 'local'
+const categoryIcons = {appearance:SunMoon, editor:PencilLine, documents:FolderOpen, service:Network}
+const narrowQuery = '(max-width: 640px)'
+function readNarrow(){return window.matchMedia(narrowQuery).matches}
+function subscribeNarrow(listener:()=>void){
+  const media=window.matchMedia(narrowQuery)
+  media.addEventListener('change',listener)
+  return ()=>media.removeEventListener('change',listener)
+}
 const themes = [['system','跟随系统'],['light','浅色'],['dark','深色']] as const
 const addressModes = [['document','文档链接'],['workspace','工作区首页']] as const
 const toolbars = [['compact','精简'],['full','完整'],['hidden','隐藏']] as const
@@ -30,7 +37,7 @@ function Choice<T extends string>({id,value,options,set,describedBy,groupRef}: {
 }
 
 const number=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:3})
-type PolicyFact = {value:ReactNode; detail?:ReactNode; extra?:{label:string; value:ReactNode}}
+type PolicyFact = {value:ReactNode; detail?:ReactNode}
 function policyFor(id:PolicyId,lan?:LanStatus): PolicyFact | undefined {
   const {policy,ui,save}=ws.session
   switch(id) {
@@ -48,18 +55,22 @@ function policyFor(id:PolicyId,lan?:LanStatus): PolicyFact | undefined {
       : {value:'手动保存原文件',detail:<>按 <kbd>Ctrl&nbsp;+&nbsp;S</kbd> 或点击文档的保存按钮。</>}
     case 'draft': return {value:'停笔 '+number.format(save.draftDelayMs/1000)+' 秒后保存',detail:'草稿不会替换原文件。'}
     case 'history': return {value:<>每篇 {number.format(policy.history.maxVersions)} 个版本，保留 {number.format(policy.history.maxDays)} 天</>,detail:<>总量达 {number.format(policy.history.maxTotalMiB)}&nbsp;MiB 时也会清理旧版本。每篇最新版本始终保留。</>}
-    case 'access': return {value:lan?(lan.enabled?'本机可编辑，局域网只读':'仅限本机'):'状态未确认',extra:lan?{label:lan.enabled?'局域网地址':'本机地址',value:<code translate="no">{lan.enabled?lan.address:lan.localAddress}</code>}:undefined}
+    case 'access': return {value:lan?(lan.enabled?'本机可编辑，局域网只读':'仅限本机'):'状态未确认'}
     case 'config': return {value:<code translate="no">localmd.yaml</code>}
   }
 }
 
-export default function SettingsPane({preferences:p, view, onViewChange}: {
-  preferences: WorkspacePreferences; view: SettingsView; onViewChange: (view: SettingsView) => void
-}) {
+export default function SettingsPane({preferences:p}:{preferences:WorkspacePreferences}) {
   const uid=useId()
+  const [active,setActive]=useState<CategoryId>('appearance')
+  const content=useRef<HTMLDivElement>(null)
+  useLayoutEffect(()=>{if(content.current)content.current.scrollTop=0},[active])
+  const tabRefs=useRef<Partial<Record<CategoryId,HTMLButtonElement|null>>>({})
+  const narrow=useSyncExternalStore(subscribeNarrow,readNarrow,()=>false)
+  // A category switch must not restart a LAN request or discard its error or pending intent.
   const lan=useLanStatus()
   const linksRef=useRef<HTMLDivElement>(null)
-  const [storageError,setStorageError]=useState('')
+  const [storageErrors,setStorageErrors]=useState<Partial<Record<PreferenceId,string>>>({})
   const [resetFocus,setResetFocus]=useState(0)
 
   useLayoutEffect(()=>{
@@ -68,18 +79,25 @@ export default function SettingsPane({preferences:p, view, onViewChange}: {
   },[resetFocus])
 
   // Only failures are visible; successful preference writes are reflected by the controls themselves.
-  const change=(saved:boolean,label:string)=>setStorageError(saved?'':label+'，已生效；浏览器未保存')
+  const change=(key:PreferenceId,saved:boolean,label:string)=>setStorageErrors(prev=>{
+    if(saved&&!prev[key])return prev
+    const next={...prev}
+    if(saved)delete next[key]
+    else next[key]=label+'，已生效；浏览器未保存'
+    return next
+  })
   const resetLinks=()=>{
-    change(ws.setDocumentLinks(null),'已恢复配置文件中的地址模式')
+    change('documentLinks',ws.setDocumentLinks(null),'已恢复配置文件中的地址模式')
     setResetFocus(value=>value+1)
   }
 
-  function preferenceRow(item: typeof preferenceGroups[number]['items'][number]) {
+  function preferenceRow(key:PreferenceId) {
+    const item={id:key,label:preferenceLabels[key]}
     const id=uid+'-pref-'+item.id
     if(item.id==='width') return <div className="settings-row" key={item.id} data-setting={item.id}>
       <label className="settings-row-label" htmlFor={id}>{item.label}</label>
       <button type="button" id={id} className="settings-switch" role="switch" aria-checked={p.fullWidth}
-        onClick={()=>change(p.setFullWidth(!p.fullWidth),p.fullWidth?'已关闭全宽':'已开启全宽')}>
+        onClick={()=>change(key,p.setFullWidth(!p.fullWidth),p.fullWidth?'已关闭全宽':'已开启全宽')}>
         <span className="settings-switch-track" aria-hidden="true"/>
       </button>
     </div>
@@ -91,7 +109,7 @@ export default function SettingsPane({preferences:p, view, onViewChange}: {
           <span className="settings-conversion-help" id={helpId}>只影响新打开的文档，已打开的文档需重新打开。</span>
         </div>
         <button type="button" id={id} className="settings-switch" role="switch" aria-checked={ws.allowMarkdownConversion}
-          aria-describedby={helpId} onClick={()=>change(ws.setAllowMarkdownConversion(!ws.allowMarkdownConversion),'Markdown 格式转换设置')}>
+          aria-describedby={helpId} onClick={()=>change(key,ws.setAllowMarkdownConversion(!ws.allowMarkdownConversion),'Markdown 格式转换设置')}>
           <span className="settings-switch-track" aria-hidden="true"/>
         </button>
       </div>
@@ -99,10 +117,10 @@ export default function SettingsPane({preferences:p, view, onViewChange}: {
     const helpId=uid+'-links-help'
     const choice=item.id==='documentLinks'
       ? <Choice id={id} value={ws.documentLinks?'document':'workspace'} options={addressModes} describedBy={helpId} groupRef={linksRef}
-          set={(v,l)=>change(ws.setDocumentLinks(v==='document'),'浏览器地址：'+l)}/>
+          set={(v,l)=>change(key,ws.setDocumentLinks(v==='document'),'浏览器地址：'+l)}/>
       : item.id==='theme'
-        ? <Choice id={id} value={p.theme} options={themes} set={(v,l)=>change(p.setTheme(v),'主题：'+l)}/>
-        : <Choice id={id} value={p.toolbar} options={toolbars} set={(v,l)=>change(p.setToolbar(v),'工具栏：'+l)}/>
+        ? <Choice id={id} value={p.theme} options={themes} set={(v,l)=>change(key,p.setTheme(v),'主题：'+l)}/>
+        : <Choice id={id} value={p.toolbar} options={toolbars} set={(v,l)=>change(key,p.setToolbar(v),'工具栏：'+l)}/>
     const row=<div className="settings-row" key={item.id} data-setting={item.id}>
       <span className="settings-row-label" id={id}>{item.label}</span>
       {choice}
@@ -118,49 +136,63 @@ export default function SettingsPane({preferences:p, view, onViewChange}: {
     </div>
   }
 
+  function onTabKey(e:KeyboardEvent<HTMLButtonElement>,index:number) {
+    if(e.altKey||e.ctrlKey||e.metaKey||e.nativeEvent.isComposing)return
+    const last=settingsCategories.length-1
+    const next=e.key==='Home'?0:e.key==='End'?last:
+      e.key===(narrow?'ArrowRight':'ArrowDown')?(index+1)%(last+1):
+      e.key===(narrow?'ArrowLeft':'ArrowUp')?(index+last)%(last+1):undefined
+    if(next===undefined)return
+    e.preventDefault()
+    const id=settingsCategories[next]!.id
+    setActive(id)
+    const button=tabRefs.current[id], nav=button?.parentElement
+    button?.focus({preventScroll:true})
+    // A shallow desktop window may scroll the rail. Reveal the tab without moving the dialog or document.
+    if(button&&nav&&nav.scrollHeight>nav.clientHeight){
+      const tab=button.getBoundingClientRect(), top=nav.getBoundingClientRect().top+nav.clientTop
+      nav.scrollTop+=Math.min(0,tab.top-top)+Math.max(0,tab.bottom-(top+nav.clientHeight))
+    }
+  }
+
+  function policyRow(id:PolicyId) {
+    const fact=policyFor(id,lan.data)
+    return fact&&<div className="settings-fact" key={id} data-setting={id}>
+      <dt className="settings-fact-label">{policyLabels[id]}</dt>
+      <dd className="settings-fact-value">{fact.value}{fact.detail&&<p className="settings-detail">{fact.detail}</p>}</dd>
+    </div>
+  }
+
   return <div className="settings-surface">
-    <div className="settings-content" inert={view==='local'}>
-      {preferenceGroups.map(group=>{
-        const headingId=uid+'-group-'+group.id
-        return <section className="settings-section" key={group.id} aria-labelledby={headingId}>
-          <h3 className="settings-section-label" id={headingId}>{group.label}</h3>
-          {group.items.map(preferenceRow)}
-        </section>
+    <div role="tablist" aria-label="设置分类" aria-orientation={narrow?'horizontal':'vertical'} className="settings-categories">
+      {settingsCategories.map(({id,label},index)=>{
+        const Icon=categoryIcons[id]
+        return <button key={id} type="button" role="tab" id={uid+'-tab-'+id} aria-controls={uid+'-panel-'+id}
+          aria-selected={active===id} tabIndex={active===id?0:-1} ref={el=>{tabRefs.current[id]=el}}
+          onClick={()=>setActive(id)} onKeyDown={e=>onTabKey(e,index)}>
+          <Icon aria-hidden="true" size={16} strokeWidth={1.65}/><span>{label}</span>
+        </button>
       })}
-      <div className="settings-status-block">
-        <LanSettings state={lan}/>
-        <p className="settings-footnote" role="status" data-error={storageError?'':undefined}>
-          {storageError||<>界面偏好只保存在此浏览器，不会写入 <code translate="no">localmd.yaml</code>。</>}
-        </p>
+    </div>
+    {settingsCategories.map(category=>{
+      const selected=category.id===active
+      const storageError=category.preferences.map(key=>storageErrors[key]).filter(Boolean).join('；')
+      return <div key={category.id} role="tabpanel" className="settings-content" ref={selected?content:undefined} hidden={!selected} tabIndex={selected?0:-1}
+        id={uid+'-panel-'+category.id} aria-labelledby={uid+'-tab-'+category.id}>
+        {selected&&<>
+          <h3 className="settings-category-title">{category.label}</h3>
+          {category.preferences.map(preferenceRow)}
+          {'hostControl' in category&&category.hostControl==='lanAccess'&&<LanSettings state={lan}/>}
+          {category.preferences.length>0&&<p className="settings-footnote" role="status" data-error={storageError?'':undefined}>
+            {storageError||<>界面偏好只保存在此浏览器，不会写入 <code translate="no">localmd.yaml</code>。</>}
+          </p>}
+          {category.policies.length>0&&<section className="settings-policy" aria-label="本机配置（只读）">
+            <h4 className="settings-policy-title">本机配置 <span>只读</span></h4>
+            <dl className="settings-facts">{category.policies.map(policyRow)}</dl>
+            {category.id==='service'&&<p className="settings-config-note">手动修改 <code translate="no">localmd.yaml</code> 后，请重启服务。</p>}
+          </section>}
+        </>}
       </div>
-    </div>
-    <div className="settings-footer" inert={view==='local'}>
-      <button type="button" className="settings-navigation" onClick={()=>onViewChange('local')}>
-        <span>本机配置 <span className="settings-badge">只读</span></span>
-        <ChevronRight size={16} aria-hidden="true"/>
-      </button>
-    </div>
-    {view==='local' && <div className="settings-content settings-policy" tabIndex={0} role="region" aria-label="本机配置详情">
-      <p className="settings-config-note">这里显示当前生效的配置。局域网访问可在设置主页切换；手动修改 <code translate="no">localmd.yaml</code> 后请重启服务。</p>
-      {policyGroups.map(group=>{
-        const headingId=uid+'-policy-'+group.id
-        return <section className="settings-fact-section" key={group.id} aria-labelledby={headingId}>
-          <h3 className="settings-section-label" id={headingId}>{group.label}</h3>
-          <dl className="settings-facts">
-            {group.items.map(item=>{
-              const fact=policyFor(item.id,lan.data)
-              return fact&&<div className="settings-fact" key={item.id} data-setting={item.id}>
-                <dt className="settings-fact-label">{item.label}</dt>
-                <dd className="settings-fact-value">
-                  {fact.value}
-                  {fact.detail&&<p className="settings-detail">{fact.detail}</p>}
-                  {fact.extra&&<dl className="settings-subfact"><dt>{fact.extra.label}</dt><dd>{fact.extra.value}</dd></dl>}
-                </dd>
-              </div>
-            })}
-          </dl>
-        </section>
-      })}
-    </div>}
+    })}
   </div>
 }
