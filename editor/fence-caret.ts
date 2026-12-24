@@ -30,25 +30,67 @@ export function sourceFencePoint(preview:Element,point:Range) {
   range.setStart(source,0);range.collapse(true);return {pre,source,range}
 }
 
+// A range spanning part of a rendered fence and a different block cannot be
+// round-tripped by rich editing: the preview and the hidden source duplicate
+// the code. Never feed such a replacement to the engine's whole-block parser.
+export function mixedFenceSelection(root:HTMLElement, previewsOnly=false) {
+  const s=root.ownerDocument.getSelection()
+  if(!s||s.isCollapsed||!s.anchorNode||!s.focusNode||!root.contains(s.anchorNode)||!root.contains(s.focusNode))return null
+  const pre=previewsOnly
+    ? 'pre.vditor-wysiwyg__preview,pre.vditor-ir__preview'
+    : 'pre.vditor-wysiwyg__preview,pre.vditor-ir__preview,pre.vditor-wysiwyg__pre,pre.vditor-ir__marker--pre'
+  const fence=(n:Node)=>{
+    const code=(n instanceof Element?n:n.parentElement)?.closest('code'),box=code?.parentElement
+    return box?.matches(pre)&&box.parentElement?.matches('[data-type="code-block"]')?box.parentElement:null
+  }
+  return fence(s.anchorNode)!==fence(s.focusNode)?s:null
+}
+
+// Preserve both ends and the direction of a native drag when Vditor switches
+// from a highlighted preview to its editable source on click (after mouseup).
 export function bindFenceClick(root:HTMLElement,editable:()=>boolean) {
-  // Capture the hit before Vditor hides its preview. Let its own click handler
-  // open the source, update the toolbar and focus first; only repair the caret.
-  const points=new WeakMap<MouseEvent,NonNullable<ReturnType<typeof sourceFencePoint>>>()
+  type Hit=NonNullable<ReturnType<typeof sourceFencePoint>>
+  const points=new WeakMap<MouseEvent,{anchor:Hit,focus:Hit}>()
+  const doc=root.ownerDocument, previewSelector='.vditor-wysiwyg__preview,.vditor-ir__preview'
+  // Markdown serializers can drop the selected preview entirely or include
+  // its full hidden source. For partial-preview copies use the visible range.
+  root.addEventListener('copy',e=>{
+    if(!e.clipboardData||(e.target instanceof Element&&e.target.closest('input,textarea')))return
+    const s=mixedFenceSelection(root,true)
+    if(!s)return
+    e.clipboardData.setData('text/plain',s.toString())
+    e.preventDefault();e.stopPropagation()
+  },true)
   root.addEventListener('click',e=>{
     if(e.button!==0||e.detail!==1||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||
        !(e.target instanceof Element)||!editable())return
-    const preview=e.target.closest('.vditor-wysiwyg__preview,.vditor-ir__preview')
-    if(!preview||!preview.closest('[contenteditable="true"]')||
-       !root.ownerDocument.getSelection()?.isCollapsed)return
-    const point=caretAtPoint(root.ownerDocument,e.clientX,e.clientY)
-    const mapped=point&&sourceFencePoint(preview,point)
-    if(mapped)points.set(e,mapped)
+    const selection=doc.getSelection()
+    if(!selection?.rangeCount)return
+    const range=selection.getRangeAt(0)
+    const preview=e.target.closest(previewSelector)||range.startContainer.parentElement?.closest(previewSelector)
+    if(!preview?.closest('[contenteditable="true"]')||!preview.parentElement?.matches('[data-type="code-block"]'))return
+    if(selection.isCollapsed){
+      const point=caretAtPoint(doc,e.clientX,e.clientY),hit=point&&sourceFencePoint(preview,point)
+      if(hit)points.set(e,{anchor:hit,focus:hit})
+      return
+    }
+    const at=(node:Node|null,offset:number)=>{
+      if(!node||!preview.contains(node))return null
+      const point=doc.createRange();point.setStart(node,offset);point.collapse(true)
+      return sourceFencePoint(preview,point)
+    }
+    const anchor=at(selection.anchorNode,selection.anchorOffset),focus=at(selection.focusNode,selection.focusOffset)
+    if(anchor&&focus)points.set(e,{anchor,focus})
+    // Mixed/source-unmappable selections must remain native. Activating a
+    // single preview would invalidate the other endpoint or invent a position.
+    else if(preview.querySelector(':scope > code'))e.stopPropagation()
   },true)
   root.addEventListener('click',e=>{
-    const target=points.get(e)
-    if(!target||!target.source.isConnected||!target.source.contains(target.range.startContainer))return
-    const selection=root.ownerDocument.getSelection()
-    if(!selection?.isCollapsed||!target.source.contains(selection.focusNode))return
-    selection.removeAllRanges();selection.addRange(target.range)
+    const pair=points.get(e),s=doc.getSelection()
+    if(!pair||!s?.isCollapsed)return
+    const {anchor,focus}=pair,source=anchor.source
+    if(!source.isConnected||!source.contains(s.focusNode)||
+       !source.contains(anchor.range.startContainer)||!source.contains(focus.range.startContainer))return
+    s.setBaseAndExtent(anchor.range.startContainer,anchor.range.startOffset,focus.range.startContainer,focus.range.startOffset)
   })
 }

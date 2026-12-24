@@ -2,6 +2,48 @@
 // Skip fenced/indented code and inline code spans, which often contain examples.
 type ImageTarget = { path: string; start: number; end: number }
 const labelKey = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
+// Keep source coordinates while matching balanced/escaped brackets (including in alt text).
+function bracketPairs(line: string) {
+  const pairs = new Map<number,number>(), stack: number[] = []
+  for (let i=0; i<line.length; i++) {
+    if (line[i] === '\\') { i++; continue }
+    if (line[i] === '[') stack.push(i)
+    else if (line[i] === ']' && stack.length) pairs.set(stack.pop()!,i)
+  }
+  return pairs
+}
+// Markdown backslashes only escape ASCII punctuation, never ordinary letters.
+const decodeDestination = (s: string) => s.replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
+
+export const imageReadPath = (path: string) => path.replace(/%(?![0-9a-f]{2})/gi, '%25')
+// The iframe preserves raw editor markup in data-lmd-src: normalize only the
+// resource request. Never rewrite the Markdown, the DOM attribute or labels.
+export const renderedImageReadPath = (path: string) => imageReadPath(decodeDestination(path))
+
+// Match exact-length backtick runs, including across soft line breaks. Preserve
+// every offset/newline so replacement never reserializes surrounding Markdown.
+function maskCode(s: string) {
+  if (!s.includes('`')) return s
+  const runs: {at:number; size:number; next:number}[] = []
+  const next = new Map<number,number>()
+  for (const m of s.matchAll(/`+/g)) runs.push({at:m.index!,size:m[0].length,next:-1})
+  for (let i=runs.length-1;i>=0;i--) {
+    const r=runs[i]; r.next=next.get(r.size)??-1; next.set(r.size,i)
+  }
+  let start=0
+  const parts: string[]=[]
+  for (let i=0;i<runs.length;i++) {
+    const r=runs[i]
+    let j=r.at
+    while(j>0 && s[j-1]==='\\') j--
+    if ((r.at-j)%2 || r.next<0) continue
+    const end=runs[r.next].at+r.size
+    parts.push(s.slice(start,r.at),s.slice(r.at,end).replace(/[^\r\n]+/g,m=>' '.repeat(m.length)))
+    start=end; i=r.next
+  }
+  return parts.length ? parts.join('')+s.slice(start) : s
+}
+
 // A plain Markdown destination can contain balanced nested parentheses.  Track
 // its original span separately from the decoded path used for blob lookup.
 function inlineTarget(line: string, open: number): (ImageTarget & { after: number }) | undefined {
@@ -31,15 +73,21 @@ function inlineTarget(line: string, open: number): (ImageTarget & { after: numbe
     while (i < line.length && /\s/.test(line[i])) i++
   }
   if (line[i] !== ')') return
-  return { path: line.slice(start,end).replace(/\\([()<>\\])/g,'$1'), start, end, after: i+1 }
+  return { path: decodeDestination(line.slice(start,end)), start, end, after: i+1 }
 }
 export function imageTargets(source: string) {
+  if (!source.includes('![')) return []
   const targets: ImageTarget[] = []
   const definitions = new Map<string, ImageTarget>()
   const references = new Set<string>()
   let fence = ''
   let offset = 0
-  for (const original of source.split('\n')) {
+  const hasTicks=source.includes('`')
+  const lines=source.split('\n')
+  let paragraphStart=0, paragraphEnd=0, masked: string[]=[]
+  const standalone=/^ {0,3}(?:#{1,6}(?:\s|$)|>|[-*+]\s|\d{1,9}[.)]\s|\[[^\]]+\]:|(?:`{3,}|~{3,})|[=-]{2,}\s*$|<)/
+  for (let n=0;n<lines.length;n++) {
+    const original=lines[n]
     const start = offset
     offset += original.length + 1
     const marker = original.match(/^ {0,3}(`{3,}|~{3,})/)
@@ -49,29 +97,51 @@ export function imageTargets(source: string) {
     }
     if (marker) { fence = marker[1]; continue }
     if (/^(?: {4}|\t)/.test(original)) continue
-    const line = original.replace(/(`+).*?\1/g, value => ' '.repeat(value.length))
+    if (!original.trim()) continue
+    let line: string
+    if (!hasTicks) line=original
+    else if (n<paragraphEnd) line=masked[n-paragraphStart]
+    else {
+      paragraphStart=n
+      paragraphEnd=n+1
+      // Only join ordinary continuation lines. Never carry a delimiter across
+      // a blank line, fenced block, heading, list item, or reference definition.
+      if (!standalone.test(original)) {
+        while (paragraphEnd<lines.length && lines[paragraphEnd].trim() &&
+          !/^(?: {4}|\t)/.test(lines[paragraphEnd]) && !standalone.test(lines[paragraphEnd]))
+          paragraphEnd++
+      }
+      const chunk=lines.slice(n,paragraphEnd)
+      masked=chunk.length===1 ? [maskCode(original)] : chunk.some(row=>row.includes('`')) ? maskCode(chunk.join('\n')).split('\n') : chunk
+      line=masked[0]
+    }
     const def = line.match(/^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/)
     if (def) {
       const path = def[2] ?? def[3]
       const position = start + def[0].lastIndexOf(path)
       const key = labelKey(def[1])
-      if (!definitions.has(key)) definitions.set(key, { path, start: position, end: position + path.length })
+      if (!definitions.has(key)) definitions.set(key, { path:decodeDestination(path), start: position, end: position + path.length })
       continue
     }
-    const image = /(?<!\\)!\[([^\]]*)\]/g
-    let match: RegExpExecArray | null
-    while ((match = image.exec(line))) {
-      const at = image.lastIndex
+    if (!line.includes('![')) continue
+    const pairs=bracketPairs(line)
+    for (let i=0;i<line.length;i++) {
+      if (line[i]==='\\') {i++; continue}
+      if (line[i]!=='!' || line[i+1]!=='[') continue
+      const close=pairs.get(i+1)
+      if (close===undefined) continue
+      const at=close+1
       if (line[at] === '(') {
         const target = inlineTarget(line, at)
         if (target) {
           targets.push({ path: target.path, start: start+target.start, end: start+target.end })
-          image.lastIndex = target.after
+          i=target.after-1
         }
       } else {
-        const ref = line[at] === '[' ? /^\[([^\]]*)\]/.exec(line.slice(at)) : null
-        references.add(labelKey(ref?.[1] || match[1]))
-        if (ref) image.lastIndex += ref[0].length
+        const refEnd=line[at]==='[' ? pairs.get(at) : undefined
+        const id=refEnd===undefined ? '' : original.slice(at+1,refEnd)
+        references.add(labelKey(id || original.slice(i+2,close)))
+        i=refEnd??close
       }
     }
   }

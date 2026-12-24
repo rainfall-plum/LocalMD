@@ -9,3 +9,10 @@
 .choice-option:hover {background-color:var(--bg-hover)}
 .choice-option > svg {color:var(--accent)}
 @media(max-width:560px){.choice-select .choice-trigger {min-height:40px}}
+
+/* In system contrast themes a forced Canvas fill can otherwise paint the
+   active and inactive rows identically. Keep the saved choice's check separate. */
+@media (forced-colors: active) {
+  .choice-option {border-block-style:none}
+  .choice-option.current {outline:2px solid Highlight;outline-offset:-2px}
+}

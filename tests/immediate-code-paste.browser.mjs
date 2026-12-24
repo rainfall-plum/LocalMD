@@ -52,7 +52,20 @@ const cases = [];
 for (const ent of entries)
     for (const mode of ent.onlyIR ? ['ir'] : ['wysiwyg', 'ir'])
         cases.push({ ...ent, mode, id: ent.kind + '-' + (mode === 'ir' ? 'ir' : 'wy') });
-const chosen = process.argv[2] === '--all' ? [] : process.argv.length > 2 ? process.argv.slice(2) : ['fence-ir', 'fold-inline-ir', 'inline-paragraph-ir', 'inline-quote-ir', 'inline-list-ir', 'inline-table-ir', 'fence-collision-ir', 'fence-tilde-ir', 'inline-literal-ir'];
+// A preview and its editable PRE contain the same literal but different DOM
+// nodes. A trusted drag must survive the click emitted after mouseup, without
+// falling back to Shift+Arrow. The emoji and numeric literal cross highlighted token spans.
+const fenceDrag = [];
+for (const mode of ['wysiwyg','ir']) for (const direction of ['forward','reverse'])
+    for (const state of ['preview','source','adjacent','leading']) {
+        const id = ['pointer-fence',mode,direction,state].join('-');
+        const c = { kind:'fence-pointer', id, mode, direction, state,
+            block:F+'js\nCODE_BEFORE\nKEEP_L MASK_A + 42 + "\u{1F9E9}"\nMASK_B KEEP_R\nNEXT_CODE_LINE\n'+F,
+            checks:['CODE_BEFORE','NEXT_CODE_LINE'], multiline:'NEW_ONE\nNEW_TWO',
+            start:state==='leading'?'UPSTREAM_PARAGRAPH':'MASK_A', end:state==='adjacent'?'Downstream section':'MASK_B' };
+        cases.push(c);fenceDrag.push(id);
+    }
+const chosen = process.argv[2] === '--all' ? [] : process.argv.length > 2 ? process.argv.slice(2) : ['fence-ir', 'fold-inline-ir', 'inline-paragraph-ir', 'inline-quote-ir', 'inline-list-ir', 'inline-table-ir', 'fence-collision-ir', 'fence-tilde-ir', 'inline-literal-ir', ...fenceDrag];
 const report = { title: 'R1 additional cross-structure editing', releaseEditor: createHash('sha256').update(await fs.readFile(path.join(build, 'dist/web/editor.html'))).digest('hex'), cases: [], external: 0, pageErrors: [], started: new Date().toISOString() };
 let service, browser, ctx;
 const checkDisk = (rec, data, raw, expected, stage) => { assert.deepEqual(data.subarray(0, 3), Buffer.from([239, 187, 191]), stage + ' no BOM'); assert.ok(!/(^|[^\r])\n/.test(data.toString('utf8')), stage + ' changed CRLF'); const value = decode(data); assert.ok(value.includes(head) && value.endsWith(tail), stage + ' changed exterior original paragraphs'); for (const v of expected)
@@ -124,7 +137,7 @@ try {
                     await fin().getByRole('button', { name: '折叠：' + label, exact: true }).waitFor();
                 }
             }
-            if (c.kind.startsWith('fence')) {
+            if (c.kind.startsWith('fence') && !c.state) {
                 const codeBlock = pane().locator('[data-type=code-block]').first();
                 const source = codeBlock.locator('pre:not([data-render]) code:visible').first();
                 if (!await source.isVisible()) {
@@ -133,9 +146,16 @@ try {
                 }
                 await source.waitFor({ state: 'visible' });
             }
+            if (c.state) {
+                const block = pane().locator('[data-type=code-block]').first();
+                const preview = block.locator('.vditor-wysiwyg__preview,.vditor-ir__preview').first();
+                await preview.waitFor();
+                await preview.locator('code span').first().waitFor({state:'attached'});
+                if (c.state === 'source') await preview.locator('code').click();
+            }
             const glyph = async (needle, right) => {
                 const active = pane(), host = await p.locator('iframe.lmd-editor').boundingBox();
-                const pos = await active.evaluate((el, { needle, right }) => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while (n = w.nextNode()) {
+                const pos = await active.evaluate((el, { needle, right, hitTest }) => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while (n = w.nextNode()) {
                     const i = n.data.indexOf(needle);
                     if (i < 0 || !n.parentElement?.closest('[contenteditable=true]'))
                         continue;
@@ -144,17 +164,18 @@ try {
                     r.setStart(n, j);
                     r.setEnd(n, j + 1);
                     const b = r.getBoundingClientRect();
-                    if (!b.width || !b.height || b.x < 0 || b.y < 0 || b.y >= innerHeight)
+                    if (!b.width || !b.height || b.x < 0 || b.y < 0 || b.y >= innerHeight || (hitTest && !n.parentElement.contains(document.elementFromPoint(b.x+b.width*.5,b.y+b.height*.5))))
                         continue;
-                    return [b.x + b.width * (right ? .8 : .2), b.y + b.height * .5, n.parentElement.outerHTML.slice(0, 130)];
-                } throw Error('no visible text point: ' + needle); }, { needle, right });
-                return [host.x + pos[0], host.y + pos[1], pos[2]];
+                    return [b.x + b.width * (right ? .8 : .2), b.y + b.height * .5, n.parentElement.outerHTML.slice(0, 130), !!n.parentElement.closest('.vditor-wysiwyg__preview,.vditor-ir__preview')];
+                } throw Error('no visible text point: ' + needle); }, { needle, right, hitTest: !!c.state });
+                return [host.x + pos[0], host.y + pos[1], pos[2], pos[3]];
             };
             const start = c.start || 'MASK_A', end = c.end || 'MASK_B';
             const a = await glyph(start, false), b = await glyph(end, true);
             rec.points = [a, b];
+            if(c.state) assert.equal((c.state==='leading'?b:a)[3],c.state !== 'source','drag starts on the intended preview/source surface');
             // Exercise reverse-drag in IR as well as normal forward-drag.
-            const points = c.mode === 'ir' ? [b, a] : [a, b];
+            const points = (c.direction ? c.direction === 'reverse' : c.mode === 'ir') ? [b, a] : [a, b];
             await p.mouse.move(...points[0].slice(0, 2));
             await p.mouse.down();
             try {
@@ -163,7 +184,7 @@ try {
             finally {
                 await p.mouse.up();
             }
-            if (c.kind.startsWith('fence') && c.mode === 'ir' && !await frame().evaluate(() => getSelection().toString())) {
+            if (!c.state && c.kind.startsWith('fence') && c.mode === 'ir' && !await frame().evaluate(() => getSelection().toString())) {
                 // IR reveals a native source PRE after focusing the rendered preview.
                 // Place the real mouse on its first selected glyph, then extend with
                 // the actual keyboard rather than injecting a Range into the editor.
@@ -176,9 +197,35 @@ try {
             }
             rec.selection = await frame().evaluate(() => { const s = getSelection(); return { text: s.toString(), start: s.getRangeAt(0).startContainer.parentElement?.outerHTML.slice(0, 200), end: s.getRangeAt(0).endContainer.parentElement?.outerHTML.slice(0, 200) }; });
             assert.ok(rec.selection.text.startsWith(start) && rec.selection.text.endsWith(end), 'mouse drag did not select exact endpoints ' + JSON.stringify(rec.selection));
+            if(c.state) {
+                const reversed = await frame().evaluate(()=>{const s=getSelection(),r=document.createRange();r.setStart(s.anchorNode,s.anchorOffset);r.setEnd(s.focusNode,s.focusOffset);return r.collapsed});
+                assert.equal(reversed,c.direction==='reverse','selection direction changed on mouseup');
+            }
+            if(c.state==='adjacent'||c.state==='leading'){
+                // Native block boundaries may serialize as Markdown on copy.
+                await p.keyboard.press('Control+c');
+                rec.copy=await p.evaluate(()=>navigator.clipboard.readText());
+                assert.equal(rec.copy.replaceAll('\r\n','\n'),rec.selection.text,'clipboard differs from the visible selection');
+                const within=c.state==='adjacent'?['MASK_A','MASK_B','NEXT_CODE_LINE','Downstream section']:['UPSTREAM_PARAGRAPH','CODE_BEFORE','MASK_A','MASK_B'];
+                const outside=c.state==='adjacent'?['CODE_BEFORE','END_OF_DOCUMENT']:['NEXT_CODE_LINE','Downstream section','END_OF_DOCUMENT'];
+                for(const t of within) assert.ok(rec.copy.includes(t),'missing selected token '+t);
+                for(const t of outside) assert.ok(!rec.copy.includes(t),'copied unselected token '+t);
+                assert.deepEqual(await fs.readFile(file),eol(raw));
+                const tip=fin().locator('.vditor-tip:visible');
+                for(const key of ['Control+v','Control+x','Backspace','Delete']){
+                    await p.keyboard.press(key);
+                    await tip.filter({hasText:'选区跨越代码块边界'}).waitFor();
+                    assert.equal(await frame().evaluate(()=>getSelection().toString()),rec.selection.text,'unsafe operation altered selection: '+key);
+                }
+                await switchMode('sv');
+                assert.equal(await fin().locator('textarea.vditor-sv:visible').inputValue(),raw,'mixed edit mutated the live document');
+                assert.deepEqual(await fs.readFile(file),eol(raw),'mixed edit changed original bytes');
+                rec.pass=true;rec.status='mixed-copy-and-mutation-protection';continue;
+            }
             assert.ok(!/KEEP_L|KEEP_R|NEIGHBOR|UPSTREAM|DOWNSTREAM/.test(rec.selection.text), 'selection includes protected sentinel');
             await p.keyboard.press('Control+c');
             rec.copy = await p.evaluate(() => navigator.clipboard.readText());
+            if(c.state) assert.equal(rec.copy.replaceAll('\r\n','\n'), 'MASK_A + 42 + "\u{1F9E9}"\nMASK_B','Ctrl+C literal differs from selection');
             assert.ok(rec.copy.includes(start) && rec.copy.includes(end), 'copy omitted selection endpoint');
             assert.ok(!/KEEP_L|KEEP_R|NEIGHBOR|UPSTREAM|DOWNSTREAM/.test(rec.copy), 'copy included unselected text');
             const puts = [];

@@ -3,7 +3,7 @@ import { createReadStream, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Storage } from './storage.js'
-import { imageTargets } from './image-refs.js'
+import { imageTargets, imageReadPath } from './image-refs.js'
 import { inspectImage } from './media.js'
 import { allows, type LanPolicy, type SharePolicy } from './lan-policy.js'
 import { hash as hashContent } from './storage/files.js'
@@ -124,7 +124,7 @@ export async function createVisitorRoutes({files,policy,web=path.resolve('dist/w
     findVisible(id,await active())
     const saved=refs?.id===id?refs:undefined
     const doc=await files.readPublished(id,saved?tag=>saved.etag===tag:undefined)
-    const targets=doc.body?new Set(imageTargets(doc.body.text).map(t=>t.path)):saved!.paths
+    const targets=doc.body?new Set(imageTargets(doc.body.text).map(t=>imageReadPath(t.path))):saved!.paths
     // Keep the cache bounded regardless of the number of refs or filename length.
     if(doc.body&&targets.size<=256&&[...targets].every(t=>t.length<=512))refs={id,etag:doc.etag,paths:targets}
     if(!targets.has(source))throw errors(404)

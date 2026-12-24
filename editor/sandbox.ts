@@ -1,4 +1,5 @@
-import {bindFenceClick,caretAtPoint,sourceFencePoint} from './fence-caret'
+import { renderedImageReadPath } from '../src/image-refs'
+import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
@@ -325,7 +326,7 @@ function populateImages() {
       img.title = '已阻止远程或绝对路径图片'
       continue
     }
-    resource('image', path).then(url => {
+    resource('image', renderedImageReadPath(path)).then(url => {
       if (img.isConnected && img.dataset.lmdSrc === path) img.src = url
     }).catch(e => { img.title = e.message })
   }
@@ -621,6 +622,28 @@ window.addEventListener('click', e => {
 }, true)
 bindFenceClick(root,()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing)
 const paneForDrop=()=>mode==='wysiwyg'?editor?.vditor.wysiwyg?.element:mode==='ir'?editor?.vditor.ir?.element:undefined
+// Native editing across a painted fence boundary can discard unselected
+// source lines. Stop before input/upload/serialization, never after writing.
+function rejectMixedFenceEdit(e:Event, silent=false) {
+  if(!editor||readOnly||reading||blocked||loading||!e.cancelable||
+     (e.target instanceof Element&&e.target.closest('input,textarea')))return false
+  const pane=paneForDrop()
+  if(!pane||!(e.target instanceof Node)||!pane.contains(e.target)||!mixedFenceSelection(pane))return false
+  e.preventDefault();e.stopImmediatePropagation()
+  if(!silent)editor.tip('未修改原文：选区跨越代码块边界，请切到分屏预览编辑原文。',4500)
+  return true
+}
+window.addEventListener('cut',rejectMixedFenceEdit,true)
+// Vditor also handles deletion directly in keydown before Chromium emits
+// beforeinput. Limit this to actual deletion keys and the same unsafe range.
+for(const type of ['keydown','keyup'] as const)window.addEventListener(type,e=>{
+  // Its keyup also reopens a PRE and moves the caret, even if keydown was
+  // cancelled. Consume only this pair while the same mixed range exists.
+  if(!e.isComposing && (e.key==='Backspace'||e.key==='Delete'))rejectMixedFenceEdit(e,type==='keyup')
+},true)
+window.addEventListener('beforeinput',e=>{
+  if(e.inputType.startsWith('insert')||e.inputType.startsWith('delete'))rejectMixedFenceEdit(e)
+},true)
 let localTextDrag=false
 window.addEventListener('dragstart', e => {
   const pane=paneForDrop(), sel=document.getSelection()
@@ -677,6 +700,7 @@ for (const name of ['paste', 'drop'] as const) {
     e.preventDefault()
     e.stopImmediatePropagation()
     if (!editor || readOnly || blocked || reading || loading) return
+    if(!drop && rejectMixedFenceEdit(e))return
     if(drop){
       if(composing)return
       const pane=paneForDrop()

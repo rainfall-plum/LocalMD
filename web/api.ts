@@ -1,3 +1,4 @@
+import { imageReadPath } from '../src/image-refs'
 export type Mode = 'wysiwyg' | 'ir' | 'sv'
 export type Access = 'read' | 'edit'
 export type Root = { id: string; path: string; access: Access; online: boolean }
@@ -93,7 +94,10 @@ export const docPath = (id: string) => '/docs/' + encodeURIComponent(id)
 export const image = async (id: string, src: string) =>
   (await request(docPath(id) + '/images?path=' + encodeURIComponent(src), 'GET')).blob()
 export async function archivedImage(id: string, src: string) {
-  const response = await request(docPath(id) + '/images?path=' + encodeURIComponent(src), 'GET')
+  // Unlike the renderer, the gallery starts with raw Markdown destinations.
+  // Preserve authored %HH escapes; a literal '%' is part of the filename.
+  const resource = imageReadPath(src)
+  const response = await request(docPath(id) + '/images?path=' + encodeURIComponent(resource), 'GET')
   const target = response.headers.get('x-localmd-asset')
   return { blob: await response.blob(), managed: target ? decodeURIComponent(target) : undefined }
 }

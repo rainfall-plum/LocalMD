@@ -71,6 +71,9 @@ export class Storage {
     this.index.syncIdentities(this.journal.aliases(),this.journal.recycled());
     await this.index.start();
     for (const p of this.journal.pending()) await this.recover(p);
+    // One bounded pass for deferred historical objects; no disk scan or idle timer.
+    this.queue = this.queue.then(() => this.journal.retryObjectCleanup())
+      .catch(() => this.storageWarning('storage.prune-failed', '历史清理未完成，保留待处理记录'));
     this.recoveryTimer = setInterval(() => {
       if (!this.journal.blocked.size || this.closing) return;
       this.queue = this.queue.then(async () => {

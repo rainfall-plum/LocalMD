@@ -74,6 +74,44 @@ try{
  C1=await browser.newContext({viewport:{width:1280,height:800},colorScheme:'dark',locale:'zh-CN'});C2=await browser.newContext({viewport:{width:1280,height:800},colorScheme:'light',locale:'zh-CN'})
  for(const ctx of [C1,C2])await ctx.route(u=>/^https?:/.test(u.href)&&u.origin!==svc.origin,r=>{report.external.push(new URL(r.request().url()).origin);return r.abort()})
  A=await C1.newPage(); B=await C2.newPage()
+ // Delay actual SSE messages only for controlled stale-dialog checks. Keep the
+ // native connection and all other browser behavior, replay in delivery order.
+ await A.addInitScript(()=>{
+   const NativeEventSource=window.EventSource
+   let holding=false, queued=[]
+   window.__qaCatalogDelay={
+     hold(){holding=true;queued=[]},
+     count(){return queued.length},
+     release(){holding=false;for(const [source,event] of queued.splice(0))source.dispatchEvent(event)}
+   }
+   window.EventSource=class extends NativeEventSource{
+     constructor(...args){
+       super(...args)
+       this.addEventListener('message',event=>{
+         if(!holding)return
+         event.stopImmediatePropagation()
+         queued.push([this,new MessageEvent('message',{data:event.data,origin:event.origin,lastEventId:event.lastEventId})])
+       },true)
+     }
+   }
+ })
+ let releaseCatalog
+ await A.route(u=>u.origin===svc.origin&&u.pathname==='/api/catalog',async route=>{
+   // A focus/visibility resync may race a delayed notification. Simulate
+   // transient latency for this read too, not a mutation or forged response.
+   const wait=releaseCatalog?.wait
+   if(wait)await wait
+   await route.continue()
+ })
+ async function holdCatalog(){
+   let release;const wait=new Promise(r=>release=r);releaseCatalog={wait,release}
+   await A.evaluate(()=>window.__qaCatalogDelay.hold())
+ }
+ async function resumeCatalog(){
+   try{await A.evaluate(()=>window.__qaCatalogDelay.release())}
+   finally{releaseCatalog?.release();releaseCatalog=undefined}
+ }
+
  for(const p of [A,B]){p.setDefaultTimeout(6500);p.on('pageerror',err=>report.errors.push(String(err.message)));p.on('response',res=>{const u=new URL(res.url());if(u.pathname.startsWith('/api/')){const k=res.status()+' '+res.request().method();report.http[k]=(report.http[k]||0)+1}})}
  await A.goto(svc.ticket());await expectCurrent(A,docPath(home));await B.goto(svc.ticket());await expectCurrent(B,docPath(home))
  const ids=Object.fromEntries((await catalog(A)).map(d=>[d.path,d.docId]))
@@ -143,19 +181,44 @@ try{
    assert.equal(await sha('明确选择的副本.md'),newHash)
    await dismiss(A);return feed
  })
- for(const c of staleCases)await check(c.label+'：跨窗口原对象已移动时拒绝错对象；用户重新选择后正常执行',async()=>{
+ for(const c of staleCases)await check(c.label+'：通知延迟和已同步时均拒绝旧对象；用户重新选择后正常执行',async()=>{
    await dismiss(A);await dismiss(B);await expandTrees(A);const initial=await locateRow(A,ids[c.source]);await initial.press('Shift+F10');await menu(A).getByRole('menuitem',{name:c.label,exact:true}).press('Enter');await dialog(A).waitFor()
-   await action(B,ids[c.source],'重命名',c.moved)
-   await seed(root,c.source,'新对象 '+c.action,100)
-   let fresh;for(let i=0;i<90;i++){fresh=await findDoc(A,c.source);if(fresh&&fresh.docId!==ids[c.source])break;await tick(80)}
-   assert.ok(fresh&&fresh.docId!==ids[c.source]);assert.equal((await findDoc(A,c.moved)).docId,ids[c.source])
-   const replacement=await sha(c.source), interactions=[]
+   const interactions=[]
    const watch=req=>{if(req.method()==='POST'&&new URL(req.url()).pathname==='/api/library/files')interactions.push(req.postDataJSON())}
-   A.on('request',watch)
-   try{assert.equal(await dialog(A).isVisible(),true);if(c.target!==undefined){const input=dialog(A).getByRole('textbox');await input.fill(c.target);await input.press('Enter')}
+   const submit=async()=>{
+     assert.equal(await dialog(A).isVisible(),true)
+     if(c.target!==undefined){const input=dialog(A).getByRole('textbox');await input.fill(c.target);await input.press('Enter')}
      else await dialog(A).getByRole('button',{name:c.label,exact:true}).click()
      await dialog(A).locator('.file-error').waitFor();assert.match(await dialog(A).locator('.file-error').textContent(),/文档位置已变化|原位置已被其他文件占用/)
-     assert.equal(interactions.length,0,'stale form must not post after the client observes another identity')
+   }
+   A.on('request',watch)
+   try{
+     await holdCatalog()
+     await action(B,ids[c.source],'重命名',c.moved)
+     await seed(root,c.source,'新对象 '+c.action,100)
+     let fresh;for(let i=0;i<90;i++){fresh=await findDoc(A,c.source);if(fresh&&fresh.docId!==ids[c.source])break;await tick(80)}
+     assert.ok(fresh&&fresh.docId!==ids[c.source]);assert.equal((await findDoc(A,c.moved)).docId,ids[c.source])
+     // Independent GET of the server catalog does not mean this page is current.
+     // First confirm the stale visible row and at least one held native event.
+     await A.waitForFunction(()=>window.__qaCatalogDelay.count()>0)
+     const heldEvents=await A.evaluate(()=>window.__qaCatalogDelay.count())
+     assert.ok((await initial.getAttribute('title')).startsWith(docPath(c.source)+' '),'stale UI retains old path before notification')
+     assert.equal(await fileRow(A,fresh.docId).count(),0,'replacement has not reached the client')
+     const replacement=await sha(c.source)
+     const reject=A.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname==='/api/library/files')
+     const [,denied]=await Promise.all([submit(),reject])
+     assert.equal(denied.status(),409);assert.equal((await denied.json()).code,'SOURCE_CHANGED')
+     assert.equal(interactions.length,1,'only one mutation attempted while catalog notification is delayed')
+     assert.equal(interactions[0].expectedDocId,ids[c.source])
+     assert.equal(await sha(c.source),replacement);assert.equal(await sha(c.moved),initialHashes[c.source])
+     if(c.target)assert.equal(await exists(c.target),false)
+     await resumeCatalog()
+     // Retrying the same stale form AFTER the client renders the replacement
+     // must not issue another POST. Wait for the actual tree row, not just GET.
+     const replacementRow=await locateRow(A,fresh.docId)
+     assert.ok((await replacementRow.getAttribute('title')).startsWith(docPath(c.source)+' '),'rendered replacement identity at original path')
+     await submit();await A.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+     assert.equal(interactions.length,1,'stale form must not post after the client observes another identity')
      assert.equal(await sha(c.source),replacement);assert.equal(await sha(c.moved),initialHashes[c.source])
      if(c.target)assert.equal(await exists(c.target),false)
      await snap(A,'rejected-stale-'+c.action)
@@ -163,17 +226,18 @@ try{
      await action(A,fresh.docId,c.label,c.target)
      assert.equal(await exists(c.source),false)
      assert.equal(await sha(c.moved),initialHashes[c.source])
-     assert.equal(interactions.length,1,'the new intentional click submits exactly once')
-     assert.equal(interactions[0].expectedDocId,fresh.docId)
+     assert.equal(interactions.length,2,'the new intentional click submits exactly once')
+     assert.equal(interactions[1].expectedDocId,fresh.docId)
      if(c.target){assert.equal(await sha(c.target),replacement);assert.equal((await findDoc(A,c.target)).docId,fresh.docId)}
      else {
        await b(A,'设置').click();await dialog(A).getByRole('tab',{name:'存储与维护',exact:true}).click();await dialog(A).getByRole('button',{name:'回收站',exact:true}).click()
        await dialog(A).getByRole('button',{name:'还原',exact:true}).click();await dialog(A).getByText('回收站为空',{exact:true}).waitFor()
        assert.equal(await sha(c.source),replacement);assert.equal((await findDoc(A,c.source)).docId,fresh.docId);await dismiss(A)
      }
-     return {priorIdentity:ids[c.source],chosenIdentity:fresh.docId,previousOriginalUntouched:true,intentionalOperationVerified:true}
-   }finally{A.off('request',watch)}
+     return {priorIdentity:ids[c.source],chosenIdentity:fresh.docId,heldEvents,delayedResponse:409,afterClientSyncPosts:0,previousOriginalUntouched:true,intentionalOperationVerified:true}
+   }finally{await resumeCatalog();A.off('request',watch)}
  })
+
  await check('延迟的快搜读取不抢夺随后用户已经选择的标签',async()=>{
    await dismiss(A);await open(A,home)
    let started;const seen=new Promise(r=>started=r), hold=new Promise(r=>releaseRead=r);const slow=ids['慢查询.md'];const url=svc.origin+'/api/docs/'+slow
@@ -186,6 +250,20 @@ try{
      const got=A.waitForResponse(x=>x.url()===url&&x.status()===200);releaseRead();await got;await A.waitForTimeout(350);assert.equal(await current(A),docPath(path2));assert.equal(await A.locator('.tab .tab-name[title="'+docPath('慢查询.md')+'"]').count(),0)
      return {chosen:await current(A)}
    }finally{releaseRead?.();releaseRead=undefined;await A.unroute(u=>u.href===url,handler)}
+ })
+ if(process.platform==='win32')await check('隔离路径即使显示为同一字形，展开后也能用码点区分',async()=>{
+   await dismiss(A)
+   for(const [file,body] of [['K.md','Latin K original'],['K.md','Kelvin original']])
+     await fs.writeFile(path.join(root,file),body,{flag:'wx'})
+   const notice=A.locator('.path-conflict-notice'),summary=notice.locator('summary')
+   await summary.waitFor({timeout:12000});await summary.click()
+   const rows=notice.locator('.conflict-path');await rows.first().waitFor()
+   for(const [file,code] of [['K.md','U+004B'],['K.md','U+212A']]){
+     const label=await rows.evaluateAll((els,p)=>els.find(e=>e.firstElementChild?.textContent===p)?.innerText,'工作区/'+file)
+     assert.ok(label?.includes(code),file+' must expose its distinct visible code point')
+   }
+   await summary.press('Enter');assert.equal(await notice.locator('details').getAttribute('open'),null)
+   return {paths:2,distinctVisible:true}
  })
  await check('源文件保持原字节，访客根未改，无页面异常/外网请求',async()=>{
    for(const n of [home,path1,path2,'慢查询.md','另一个文件.md'])assert.equal(await sha(n),initialHashes[n])

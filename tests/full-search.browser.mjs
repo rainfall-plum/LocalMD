@@ -57,6 +57,13 @@ try{
       const last=await scope.getAttribute('aria-activedescendant')
       assert.ok(await page.locator('[role=option]').evaluateAll((nodes,id)=>nodes.some(el=>el.id===id),last))
       assert.ok(await menu.getByRole('option').count()<30,'large folders windowed')
+      await page.emulateMedia({forcedColors:'active'})
+      const contrastRows=await menu.getByRole('option').evaluateAll(nodes=>nodes.map(el=>{
+        const s=getComputedStyle(el);return {current:el.classList.contains('current'),outline:s.outlineStyle,px:parseFloat(s.outlineWidth),border:s.borderTopStyle}
+      }))
+      assert.ok(contrastRows.some(r=>r.current&&r.outline==='solid'&&r.px>=2),'keyboard-active option needs a visible non-background cue in forced colors')
+      assert.ok(contrastRows.filter(r=>!r.current).every(r=>r.outline==='none'&&r.border==='none'),'ordinary options should not gain solid divider bars')
+      await page.emulateMedia({forcedColors:'none',colorScheme})
       const box=await menu.boundingBox()
       assert.ok(box.x>=0&&box.y>=0&&box.x+box.width<=width&&box.y+box.height<=height)
       assert.equal(await menu.evaluate(e=>{const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.left+12,b.top+14))}),true)

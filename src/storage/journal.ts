@@ -104,6 +104,7 @@ export class Journal {
         version TEXT PRIMARY KEY, doc TEXT, object TEXT, time INTEGER, size INTEGER
       );
       CREATE INDEX IF NOT EXISTS versions_document ON versions(doc, time DESC);
+      CREATE TABLE IF NOT EXISTS object_cleanup_queue(object TEXT PRIMARY KEY NOT NULL);
       CREATE TABLE IF NOT EXISTS operations (
         requestId TEXT PRIMARY KEY, doc TEXT, fingerprint TEXT, pending TEXT, result TEXT, time INTEGER
       );
@@ -411,6 +412,33 @@ export class Journal {
     }
   }
 
+  // Only retry explicit candidates from earlier writes, never scan the object tree.
+  // Call under the save queue, before snapshot staging or after recovery.
+  async retryObjectCleanup() {
+    const rows = this.db.prepare('SELECT object FROM object_cleanup_queue ORDER BY rowid LIMIT 16').all();
+    if (!rows.length) return;
+    const pinned = new Set(this.pending().flatMap(p => [p.previous, p.candidate]));
+    // Check at most one pass over version metadata for the whole retry batch.
+    const keys = rows.map(row => String(row.object));
+    const placeholders = keys.map(() => '?').join(',');
+    const used = new Set(this.db.prepare('SELECT DISTINCT object FROM versions WHERE object IN (' + placeholders + ')')
+      .all(...keys).map(row => String(row.object)));
+    const done = this.db.prepare('DELETE FROM object_cleanup_queue WHERE object=?');
+    // Rotate blocked work to the back so one Windows reader cannot starve later objects.
+    const later = this.db.prepare('INSERT OR REPLACE INTO object_cleanup_queue(object) VALUES(?)');
+    for (const key of keys) {
+      if (pinned.has(key)) { later.run(key); continue; }
+      if (used.has(key) || await this.tryUnlinkObject(key)) done.run(key);
+      else later.run(key);
+    }
+  }
+
+  private async tryUnlinkObject(key: string) {
+    const file = this.filename(key);
+    try { await unlink(file); return true; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+  }
+
   // Called only with the save queue held. A staged object is not a historical
   // version unless explicitly recorded, and a pending write can still need it.
   async discardUnused(...keys: string[]) {
@@ -421,13 +449,15 @@ export class Journal {
     }
     const used = this.db.prepare('SELECT 1 FROM versions WHERE object=? LIMIT 1');
     for (const key of candidates) {
-      if (!used.get(key)) await unlink(this.filename(key)).catch(() => {});
+      if (!used.get(key) && !await this.tryUnlinkObject(key))
+        this.db.prepare('INSERT OR IGNORE INTO object_cleanup_queue(object) VALUES(?)').run(key);
     }
   }
 
   // Called under the same single-writer queue as prepare and finish. Keep the
   // newest snapshot per document and every object pinned by a pending commit.
   async prune() {
+    await this.retryObjectCleanup();
     const { maxVersions, maxDays, maxTotalMiB } = this.limits;
     const oldest = Date.now() - maxDays * 86400000;
     // Counting shared blobs more than once gives a conservative upper bound:
@@ -456,17 +486,21 @@ export class Journal {
     // a quarantined version. Never unlink that still-referenced object.
     const protectedObjects=new Set(this.db.prepare('SELECT DISTINCT object FROM versions WHERE doc IN (SELECT docId FROM document_path_conflicts)').all().map(r=>String(r.object)));
     const drop = this.db.prepare('DELETE FROM versions WHERE version=?');
+    const mark = this.db.prepare('INSERT OR IGNORE INTO object_cleanup_queue(object) VALUES(?)');
+    const done = this.db.prepare('DELETE FROM object_cleanup_queue WHERE object=?');
     for (const row of rows) {
       const key = String(row.object);
       if (row.position === 1 || pinned.has(key)) continue;
       if (Number(row.position) <= maxVersions && Number(row.time) >= oldest && total <= maxTotalMiB * 1048576) continue;
-      drop.run(row.version!);
       const count = references.get(key)! - 1;
       references.set(key, count);
-      if (count === 0) {
-        total -= Number(row.size);
-        if(!protectedObjects.has(key))await unlink(this.filename(key)).catch(() => {});
-      }
+      if (count === 0) total -= Number(row.size);
+      if (count === 0 && !protectedObjects.has(key)) {
+        // Persist the cleanup intent in the same transaction that drops the last
+        // row: an NTFS lock or a process exit must not orphan the physical blob.
+        this.transaction(() => { drop.run(row.version!); mark.run(key); });
+        if (await this.tryUnlinkObject(key)) done.run(key);
+      } else drop.run(row.version!);
     }
   }
 }
