@@ -36,7 +36,18 @@
 .settings-storage .lh-detail p, .settings-storage .lh-feedback, .settings-storage small {
   color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere;
 }
-.settings-storage .lh-draft { display: grid; justify-items: start; width: 100%; min-width: 0; padding: 6px; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+/* Keep the document path and its date aligned, independent of path width.
+   The last disclosure extends only the existing settings scroll surface. */
+.settings-storage .lh-draft-detail { margin-block-start:16px }
+.settings-storage .lh-draft-list {display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding-inline-start:12px}
+.settings-storage .lh-draft {
+  box-sizing:border-box; display:grid; grid-template-columns:minmax(0,1fr);
+  align-content:start; justify-content:stretch; justify-items:stretch; gap:2px;
+  width:100%; min-width:0; padding:6px; text-align:start; white-space:normal;
+}
+.settings-storage .lh-draft > :is(span,small) {
+  min-width:0; display:block; text-align:start; overflow-wrap:anywhere;
+}
 .settings-storage .lh-recycle + .lh-recycle { border-block-start: 1px solid var(--border-subtle); }
 .settings-storage .lh-recycle { padding-block: 6px; }
 .settings-storage .lh-recycle > div { min-width: 0; }
@@ -60,3 +71,7 @@
 .settings-storage-breadcrumb h4{margin:2px 0;font-size:15px}
 @media(max-width:640px){.settings-storage-back{min-height:44px}}
 @media(max-width:560px){.settings-storage .lh-facts{grid-template-columns:minmax(0,1fr)}.settings-storage :is(.lh-actions button,.lh-text){min-height:44px}}
+
+.settings-storage .lh-orphan { display: grid; justify-items: start; gap: 4px; padding: 8px 6px; overflow-wrap: anywhere; }
+.settings-storage .lh-orphan + .lh-orphan { border-block-start: 1px solid var(--border-subtle); }
+.settings-storage .lh-orphan textarea { width: 100%; min-width: 0; resize: vertical; }

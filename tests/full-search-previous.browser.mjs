@@ -41,6 +41,7 @@ try {
   service=await createServer(cfg,undefined,path.join(temp,'logs'))
   await service.app.listen({port,host:'127.0.0.1'})
   ctx=await chromium.launchPersistentContext(path.join(temp,'chrome'),{channel:process.env.BROWSER_CHANNEL||'chrome',headless:true,viewport:{width:1280,height:800},locale:'en-US',colorScheme:'dark'})
+  await ctx.addInitScript(()=>{if(self===top)try{localStorage.setItem('localmd.ui.searchAsYouType','false');localStorage.setItem('localmd.ui.searchResultMode','"sv"')}catch{}})
   page=ctx.pages()[0]??await ctx.newPage()
   const session=await ctx.newCDPSession(page)
   result.browser=(await session.send('Browser.getVersion')).product

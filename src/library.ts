@@ -4,10 +4,14 @@ import { z } from 'zod'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
+import type { BigIntStats } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { link, lstat, mkdir, readdir, rename, unlink } from 'node:fs/promises'
 import type { Config } from './config.js'
 import type { Storage } from './storage.js'
 import type { Leases } from './leases.js'
+import type { DiagnosticLog } from './logging.js'
+import { revealFailure, revealFailureMessage } from './explorer-diagnostics.js'
 import { LanPolicy, allows } from './lan-policy.js'
 import { checkPath, checkRoot, durableCreate, fail, fileError, identity, inside, norm, stableRead, validName } from './storage/files.js'
 import type { Hit } from './contracts.js'
@@ -43,6 +47,32 @@ async function moveUnique(from:string,to:string) {
   await link(from,to)
   try { await unlink(from) } catch(e) { await unlink(to).catch(()=>{}); throw e }
 }
+
+const directoryWitness=(stat:BigIntStats)=>identity(stat)+':'+stat.mtimeNs+':'+stat.ctimeNs
+
+async function renameWindowsDirectory(from:string,to:string,verify:(budget:()=>void)=>Promise<void>) {
+  const waits=[70,110,160]
+  let deadline=0
+  const busy=()=>fail(423,'RENAME_BUSY','Windows 暂时无法重命名目录（可能有文件正在被占用或无写入权限）。请关闭占用文件的程序后重试。')
+  const budget=()=>{if(performance.now()>=deadline)busy()}
+  for(let attempt=0;;attempt++){
+    try {await rename(from,to);return}
+    catch(error){
+      if(!['EPERM','EACCES','EBUSY'].includes((error as NodeJS.ErrnoException).code??''))throw error
+      if(attempt===waits.length)busy()
+      deadline ||= performance.now()+580
+      if(performance.now()+waits[attempt]!>=deadline)busy()
+      await delay(waits[attempt]!)
+      budget()
+      // Native rename may have failed ambiguously. Retry only a witnessed,
+      // unchanged source and a still-free destination, never a failed check
+      // or a completed rename. No repeat traversal on ordinary success.
+      await verify(budget)
+      budget()
+    }
+  }
+}
+
 async function caseAlias(from:string,to:string) {
   // Both spellings must currently resolve to the same ordinary entry. Reject
   // exact destination entries (including a second spelling in a case-sensitive directory).
@@ -59,18 +89,18 @@ async function caseAlias(from:string,to:string) {
 // short-lived helper checks the exact Shell folder, selection and HWND.
 type RevealResult={opened:true;shown:true;foreground:boolean}
 let pendingReveal:{target:string;select:boolean;result:Promise<RevealResult>}|undefined
-function openExplorer(target:string,select:boolean,requestedAt:number):Promise<RevealResult> {
+function openExplorer(target:string,select:boolean,requestedAt:number,log?:DiagnosticLog):Promise<RevealResult> {
   // One short-lived Windows helper at a time. Double clicks share their result;
   // never let a second launch steal focus from a still-pending request.
   if(pendingReveal){
     if(pendingReveal.target===target && pendingReveal.select===select)return pendingReveal.result
     fail(429,'EXPLORER_BUSY','资源管理器正在定位上一个目标，请稍后再试。')
   }
-  const result=requestExplorer(target,select,requestedAt).finally(()=>{pendingReveal=undefined})
+  const result=requestExplorer(target,select,requestedAt,log).finally(()=>{pendingReveal=undefined})
   pendingReveal={target,select,result}
   return result
 }
-async function requestExplorer(target:string,select:boolean,requestedAt:number):Promise<RevealResult> {
+async function requestExplorer(target:string,select:boolean,requestedAt:number,log?:DiagnosticLog):Promise<RevealResult> {
   if(process.platform!=='win32')fail(400,'SYSTEM','请复制路径后在本机文件管理器中打开。')
   if(!process.env.SystemRoot)fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
   const exe=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
@@ -81,8 +111,11 @@ async function requestExplorer(target:string,select:boolean,requestedAt:number):
     child.once('error',()=>resolve(-1)).once('exit',n=>resolve(n))
   })
   if(code===0||code===10)return {opened:true,shown:true,foreground:code===0}
-  if(code===14)fail(503,'EXPLORER_WINDOW_STATE','未能确认资源管理器已恢复普通窗口状态，请检查该窗口。')
-  if(code===11)fail(409,'EXPLORER_BACKGROUND','已定位目标，但 Windows 未将资源管理器切到前台。请从任务栏打开。')
+  const failure=revealFailure(code)
+  if(failure){
+    log?.record('explorer.reveal-failed',{status:failure.status,reason:failure.reason})
+    fail(failure.status,failure.code,revealFailureMessage(failure,select))
+  }
   if(code===-1 || code===1 || code===13){
     // Preserve the original open operation if the optional Windows activation
     // helper is unavailable or fails *before* handing off to Explorer.
@@ -91,12 +124,15 @@ async function requestExplorer(target:string,select:boolean,requestedAt:number):
         {windowsVerbatimArguments:true,windowsHide:false,stdio:'ignore',shell:false})
       child.once('error',()=>resolve(false)).once('spawn',()=>{child.unref();resolve(true)})
     })
-    if(opened)fail(503,'EXPLORER_UNCONFIRMED','已请求打开资源管理器，尚未确认目标窗口。请查看任务栏。')
+    if(opened){
+      const failure=revealFailure(code,true)!
+      log?.record('explorer.reveal-failed',{status:failure.status,reason:failure.reason})
+      fail(failure.status,failure.code,revealFailureMessage(failure,select))
+    }
   }
-  if(code===12 || code===null)fail(503,'EXPLORER_UNCONFIRMED','已请求打开资源管理器，尚未确认目标窗口。请查看任务栏。')
   fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
 }
-export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string) {
+export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string,log?:DiagnosticLog) {
   let cache:SearchCache|undefined
   app.addHook('onClose',async()=>cache?.close())
   const templates=path.resolve('templates/zh-CN')
@@ -180,17 +216,22 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     ])
     const logs=logInventory===null?null:total(logInventory)
     const imageBytes=imageInventory===null?null:total(imageInventory)
-    const stats=files.usage()
+    const stats=files.usage(), visible=new Set(docs.map(d=>d.docId)), draftRows=files.draftSummary()
     return {...stats,documents:docs.length,bytes:docs.reduce((n,d)=>n+d.size,0),
       images:imageBytes,logs,canOpenLogs:logs!==null&&!!logDir&&!!cfg.logging?.enabled,
-      draftDocs:files.draftSummary().filter(row=>docs.some(d=>d.docId===row.doc)),
+      draftDocs:draftRows.filter(row=>visible.has(String(row.doc))),
+      unlocatedDraftDocs:draftRows.filter(row=>!visible.has(String(row.doc))),
       offline:roots.filter(r=>!r.online).map(r=>r.id)}
   })
+  app.get<{Params:{id:string}}>('/api/library/unlocated-drafts/:id',async req=>
+    files.unlocatedDraftList(z.string().regex(/^[a-f0-9]{32}$/).parse(req.params.id)));
+  app.get<{Params:{id:string;branch:string}}>('/api/library/unlocated-drafts/:id/:branch',async req=>
+    files.unlocatedDraftText(z.string().regex(/^[a-f0-9]{32}$/).parse(req.params.id),z.string().min(1).max(100).parse(req.params.branch)));
   app.post('/api/library/logs',async()=>{
     const requestedAt=Date.now()
     if(!logDir||!cfg.logging?.enabled||process.platform!=='win32')fail(404,'LOGS','日志未启用')
     try{await checkRoot(logDir)}catch{fail(403,'LOG_DIR','无法安全打开日志目录。')}
-    return openExplorer(logDir,false,requestedAt)
+    return openExplorer(logDir,false,requestedAt,log)
   })
   app.get('/api/library/audit',async(req,reply)=>{
     const candidates=await optionalInventory(images)
@@ -295,8 +336,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       const target=action==='trash'?'':relative(entry?String(entry.original):data.target??'')
       const to=path.join(root.path,target)
       const policy=await new LanPolicy(cfg.lan?.sharesFile??'localmd-shares.yaml').read()
-      const privatePath=(p:string)=>{
-        if(allows(policy,root.id,p))fail(409,'SHARED','该路径已共享，请先取消共享再操作。')
+      const privatePath=(p:string,currentPolicy=policy)=>{
+        if(allows(currentPolicy,root.id,p))fail(409,'SHARED','该路径已共享，请先取消共享再操作。')
       }
       let casingEntry:string|undefined
       if(target){
@@ -386,24 +427,39 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         await checkDir(path.dirname(from))
         const members=doc?[doc]:docs.filter(d=>d.path.startsWith(source+'/'))
         const renamed = doc ? undefined : new Map<string,string>()
+        const folderIds=!doc&&process.platform==='win32'?new Map<string,string>():undefined
+        const known=doc?undefined:new Set(members.map(d=>path.join(root.path,d.path)))
+        const changed=()=>fail(409,'SOURCE_CHANGED','源目录或其中的文件已变化。未重命名，请刷新目录并重新选择。')
+        const inspect=async(dir:string,seen?:Set<string>,budget=()=>{}):Promise<void>=>{
+          budget()
+          if(folderIds){
+            const stat=await lstat(dir,{bigint:true})
+            if(!stat.isDirectory()||stat.isSymbolicLink())changed()
+            if(seen){
+              if(folderIds.get(dir)!==directoryWitness(stat))changed()
+              seen.add(dir)
+            }else folderIds.set(dir,directoryWitness(stat))
+          }
+          const relativeDir=path.relative(root.path,dir).split(path.sep).join('/')
+          if(!seen)renamed!.set(root.id+'/'+relativeDir,root.id+'/'+target+relativeDir.slice(source.length))
+          for(const child of await readdir(dir,{withFileTypes:true})){
+            budget()
+            const file=path.join(dir,child.name)
+            if(child.isDirectory() && !child.isSymbolicLink() && !cfg.scan.excludeDirs.some(x=>norm(x)===norm(child.name)))await inspect(file,seen,budget)
+            else if(!known!.has(file))fail(409,'OTHER_FILES','目录包含未收录的内容，请在资源管理器中处理。')
+          }
+        }
+        let parentIdentity:string|undefined
         if(!doc){
           if(action!=='rename'||path.dirname(from)!==path.dirname(to))fail(400,'DIR','文件夹仅支持同级重命名')
           await checkDir(from)
           if(cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(403,'EXCLUDED','目标目录已排除')
-          const known=new Set(members.map(d=>path.join(root.path,d.path)))
-          const inspect=async(dir:string):Promise<void>=>{
-            const relativeDir=path.relative(root.path,dir).split(path.sep).join('/')
-            renamed!.set(root.id+'/'+relativeDir,root.id+'/'+target+relativeDir.slice(source.length))
-            for(const child of await readdir(dir,{withFileTypes:true})){
-              const file=path.join(dir,child.name)
-              if(child.isDirectory() && !child.isSymbolicLink() && !cfg.scan.excludeDirs.some(x=>norm(x)===norm(child.name)))await inspect(file)
-              else if(!known.has(file))fail(409,'OTHER_FILES','目录包含未收录的内容，请在资源管理器中处理。')
-            }
-          }
+          if(folderIds)parentIdentity=identity(await checkRoot(path.dirname(from)))
           await inspect(from)
         }
         return locks.reserve(members.map(item=>item.docId),async()=>{
           const pairs=[]
+          const fileWitnesses=folderIds?new Map<string,{identity:string;from:string;to:string}>():undefined
           for(const item of members){
             if(item.access!=='edit'||locks.occupied(item.docId)||journal.blocked.has(item.docId))
               fail(409,'BUSY','请先关闭相关编辑标签并确认文档可写。')
@@ -415,6 +471,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               const key=await claimPath(path.join(root.path,dest))
               const destId=index.baseId(key)
               const fromKey=await claimPath(path.join(root.path,item.path))
+              fileWitnesses?.set(item.docId,{identity:index.get(item.docId).fileIdentity,from:fromKey,to:key})
               if(fromKey!==key){
                 if(reserved(dest,key))fail(409,'RECYCLED','此路径仍有待还原的文档，请换一个名称。')
                 if(destId!==item.docId && (journal.history(destId).length || journal.drafts(destId).length || recycled.some(r=>r.doc===destId)))
@@ -466,7 +523,47 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               if(await caseAlias(from,to)!==casingEntry)fail(409,'EXISTS','目标已变化，请刷新后重试。')
             }
             const move=doc && !casingEntry?moveUnique:rename
-            await move(from,to)
+            if(folderIds)await renameWindowsDirectory(from,to,async budget=>{
+              await index.requireOnlineRoot(root.id)
+              if(identity(await checkRoot(path.dirname(from)))!==parentIdentity)changed()
+              await checkDir(from)
+              const targetFree=async()=>{
+                if(casingEntry){
+                  if(await caseAlias(from,to)!==casingEntry)fail(409,'EXISTS','目标已变化，请刷新后重试。')
+                }else await available(to)
+              }
+              await targetFree()
+              const seen=new Set<string>()
+              await inspect(from,seen,budget)
+              if(seen.size!==folderIds.size)changed()
+              const newPolicy=await new LanPolicy(cfg.lan?.sharesFile??'localmd-shares.yaml').read()
+              privatePath(target,newPolicy)
+              const probe=index.pathProbe(root)
+              for(const member of members){
+                budget()
+                privatePath(member.path,newPolicy)
+                const dest=target+member.path.slice(source.length)
+                privatePath(dest,newPolicy)
+                const original=path.join(root.path,member.path)
+                const witness=fileWitnesses!.get(member.docId)!
+                if(await files.pathFor(member.docId,true)!==original ||
+                   identity(await lstat(original,{bigint:true}))!==witness.identity ||
+                   await probe(original)!==witness.from ||
+                   await probe(path.join(root.path,dest))!==witness.to)changed()
+              }
+              // NTFS updates directory stamps when a child is created, deleted,
+              // or atomically replaced. A member verified earlier in this pass
+              // must not be replaced before the directory rename is retried.
+              for(const [dir,witness] of folderIds){
+                budget()
+                const stat=await lstat(dir,{bigint:true})
+                if(!stat.isDirectory()||stat.isSymbolicLink()||directoryWitness(stat)!==witness)changed()
+              }
+              if(identity(await checkRoot(path.dirname(from)))!==parentIdentity)changed()
+              // Check again immediately before attempting the actual rename.
+              await targetFree()
+            })
+            else await move(from,to)
             if(pairs.length || renamed){
               let revision: number | undefined
               try {revision=journal.moveIdentities(pairs,renamed)}catch(e){await move(to,from);throw e}
@@ -482,7 +579,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
     }).catch(e=>{if(e.statusCode)throw e;fileError(e)})
     // Waiting for the desktop must not hold the document write queue.
-    if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt)
+    if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt,log)
     return result
   })
 }

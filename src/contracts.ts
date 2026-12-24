@@ -14,5 +14,6 @@ export type LibraryPrefs = {
   tabs: string[]
   revision: number
 }
-export type Hit = {docId:string; line:number; excerpt:string; match:string}
+// UTF-16 column and excerpt-relative offset identify the actual regex/whole-word match.
+export type Hit = {docId:string; line:number; excerpt:string; match:string; column?:number; excerptOffset?:number}
 export type FileAction = 'create'|'folder'|'copy'|'move'|'rename'|'trash'|'reveal'|'restore'

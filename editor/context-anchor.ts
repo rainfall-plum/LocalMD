@@ -161,6 +161,11 @@ export function placePanel(panel:HTMLElement) {
   panel.toggleAttribute('data-lmd-outside',outside)
   if(outside)return
   const strip=panel.hasAttribute('data-lmd-action-strip')
+  // The fixed outline rail is a real hit target on desktop, not empty
+  // page padding. Wider text can otherwise move an action strip under it.
+  const rail=document.getElementById('lmd-outline-rail')
+  const railBox=rail&&rail.offsetWidth&&rail.offsetHeight&&getComputedStyle(rail).visibility!=='hidden'?
+    rail.getBoundingClientRect():undefined
   const cell=e.cell?.isConnected?e.cell:undefined
   const box=(cell??e.target).getBoundingClientRect()
   const sel=getSelection()
@@ -185,6 +190,7 @@ export function placePanel(panel:HTMLElement) {
       lineCenter:painted?(painted.top+painted.bottom)/2:(line.top+line.bottom)/2,selection:Boolean(marked),
     }
     const size={width,height}, neighbours=neighbouringControls(block,e.target.dataset.type==='code-block')
+    if(railBox)neighbours.push(railBox)
     let position=placeProperty(view,anchor,size,neighbours)
     if(!position&&painted&&!marked&&view.bottom-view.top<220){
       // In an unusually short editor, neighboring blocks can consume both
@@ -204,9 +210,10 @@ export function placePanel(panel:HTMLElement) {
   if(!width||!height)return
   const gutterRight=Math.max(box.right,line.right,marked?.right??-Infinity)
   const gutterLeft=Math.min(box.left,line.left,marked?.left??Infinity)
-  let room=Math.max(1,bottom-top), y=clip((line.top+line.bottom-Math.min(height,room))/2,top,bottom-Math.min(height,room)), x=right-width
+  const stripRight=railBox?Math.min(right,railBox.left-gap):right
+  let room=Math.max(1,bottom-top), y=clip((line.top+line.bottom-Math.min(height,room))/2,top,bottom-Math.min(height,room)), x=stripRight-width
   let place='beside'
-  if(gutterRight+gap+width<=right) x=gutterRight+gap
+  if(gutterRight+gap+width<=stripRight) x=gutterRight+gap
   else if(gutterLeft-gap-width>=left) x=gutterLeft-gap-width
   else {
     const minY=Math.min(cell&&box.height<room/2?box.top:line.top,marked?.top??Infinity)
@@ -227,7 +234,7 @@ export function placePanel(panel:HTMLElement) {
       }
     }
   }
-  applyPosition(panel,place,clip(x,left,right-width),clip(y,top,bottom-Math.min(height,room)),room)
+  applyPosition(panel,place,clip(x,left,stripRight-width),clip(y,top,bottom-Math.min(height,room)),room)
 }
 export function trackPanels(root:HTMLElement) {
   let scheduled=0

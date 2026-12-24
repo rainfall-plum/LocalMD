@@ -14,7 +14,7 @@ export interface EditorAppearance {
 export interface EditorProps extends EditorAppearance {
   onOutlineToggle?: (open: boolean) => void
   onSearch?: () => void
-  jump?:{offset?:number;length?:number;anchor?:string;seq:number}
+  jump?:{offset?:number;length?:number;match?:string;anchor?:string;seq:number}
   onFollow?:(href:string)=>void
   onJumpSent?:()=>void
   onExitMode?:()=>void
@@ -104,6 +104,7 @@ function IsolatedEditor(props: EditorProps) {
   }, [props.takeoverOpen,props.readOnly,!!props.onAccessTakeover])
 
   const sentJump=useRef<number>(0)
+  const initialMount=useRef(true)
   useEffect(()=>{
     if(!ready || !props.jump || sentJump.current===props.jump.seq)return
     sentJump.current=props.jump.seq
@@ -166,6 +167,7 @@ function IsolatedEditor(props: EditorProps) {
     if (!target) return
     port.current?.close()
     port.current = null
+    initialMount.current=true
     const channel = new MessageChannel()
     const challenge = crypto.randomUUID()
     const client = channel.port1
@@ -213,13 +215,13 @@ function IsolatedEditor(props: EditorProps) {
           return
         case 'search': current.onSearch?.(); return
         case 'ready':
-          if(current.onFullSearch && !current.jump){
+          if(initialMount.current && current.onFullSearch && !current.jump){
             try{
               const pos=JSON.parse(sessionStorage.getItem('localmd.pos.'+current.docId)||(localStorage.getItem('localmd.ui.startup')==='"resume"'&&localStorage.getItem('localmd.lastPos.'+current.docId))||'null')
               if(pos)client.postMessage({type:'position',ratio:pos.ratio,caret:pos.mode===current.mode?pos.caret:undefined,offset:pos.mode===current.mode?pos.offset:undefined})
             }catch{}
           }
-          setReady(true);return
+          initialMount.current=false;setReady(true);return
         case 'failed': current.onError('富文本编辑器初始化失败，已进入源码保护模式'); setFailed(true); return
         case 'error': if (typeof data.message === 'string') current.onError(data.message.slice(0, 240)); return
         case 'change':

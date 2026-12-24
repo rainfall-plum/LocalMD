@@ -14,7 +14,7 @@ const temporarilyUnavailable = (error: unknown) => error instanceof TypeError ||
 
 export class BufferDoc {
   lazy = false
-  jump?:{offset?:number;length?:number;anchor?:string;seq:number}
+  jump?:{offset?:number;length?:number;match?:string;anchor?:string;seq:number}
   id: string
   file: Entry
   disk: Snapshot
@@ -220,7 +220,28 @@ export class BufferDoc {
   private returnLease(lease: Lease, tabId: string) {
     return api(this.url + '/lease', 'POST', { action: 'release', tabId, token: lease.token }, true).catch(() => {})
   }
-  release(persisted = false) {
+  // In-page close can be followed immediately by rename or reopen. Wait
+  // only for the precise token and tab that this buffer actually held.
+  private async returnClosedLease(lease:Lease,tabId:string) {
+    for(let attempt=0;attempt<2;attempt++){
+      try {
+        await api(this.url+'/lease','POST',{action:'release',tabId,token:lease.token},true,AbortSignal.timeout(1500))
+        return true
+      }catch(error){
+        // The old token is already gone, or has been superseded. A genuine
+        // foreign owner is still checked independently by subsequent actions.
+        if(error instanceof ApiError && error.code==='LEASE_LOST')return true
+        if(!temporarilyUnavailable(error) && !(error instanceof DOMException && error.name==='TimeoutError'))return false
+      }
+    }
+    return false
+  }
+  release(persisted = false, confirmedClose = false): Promise<boolean> {
+    const acknowledgements:Promise<boolean>[]=[]
+    const giveBack=(lease:Lease,tabId:string)=>{
+      if(confirmedClose)acknowledgements.push(this.returnClosedLease(lease,tabId))
+      else void this.returnLease(lease,tabId)
+    }
     ++this.leaseGeneration
     this.pendingOrdinaryLease = persisted && (!!this.lease || this.acquiring || this.pendingOrdinaryLease)
     this.cancelTimers()
@@ -228,14 +249,15 @@ export class BufferDoc {
     if (!persisted) this.waiting('none')
     const pending = this.pendingLease
     if (pending?.grant) {
-      void this.returnLease(pending.grant, pending.tabId)
+      giveBack(pending.grant, pending.tabId)
       pending.grant = undefined
     }
     if (this.lease) {
-      void this.returnLease(this.lease, this.tabId)
+      giveBack(this.lease, this.tabId)
       this.lease = undefined
     }
     this.tabId = crypto.randomUUID()
+    return Promise.all(acknowledgements).then(results=>results.every(Boolean))
   }
 
   /** Keep this buffer mounted until the server has actually moved the original. */

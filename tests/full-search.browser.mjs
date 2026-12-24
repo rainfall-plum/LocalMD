@@ -38,6 +38,7 @@ try{
     const ctx=await browser.newContext({viewport:{width,height},colorScheme})
     try{
       const errors=[]
+      await ctx.addInitScript(()=>{if(self===top)try{localStorage.setItem('localmd.ui.searchAsYouType','false');localStorage.setItem('localmd.ui.searchResultMode','"sv"')}catch{}})
       const page=await ctx.newPage();page.setDefaultTimeout(7500);page.on('pageerror',e=>errors.push(e.message))
       await page.goto(service.ticket());await page.locator('.breadcrumb [aria-current="page"]').waitFor()
       const open=async()=>{await page.keyboard.press('Control+Shift+f');await page.getByRole('dialog',{name:'全文搜索'}).waitFor()}

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile, readFile, link, symlink, rm, unlink, utimes, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, link, symlink, rm, unlink, utimes, readdir, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -115,17 +115,39 @@ describe('storage', () => {
     expect(store.drafts(id)).toHaveLength(1);
   }, 15000);
 
-  it('preserves a draft when the file disappears and never recreates the file', async () => {
+  it('preserves a draft when the file disappears, never recreates the file, and isolates a new occupant', async () => {
     const before = await store.read(id);
     await unlink(file);
     await vi.waitFor(() => expect(store.catalog().docs).toHaveLength(0), { timeout: 4000 });
     store.putDraft(id, 'editor', { ...options(before.baseRev, 'recover me'), baseText: before.text });
     expect(await readdir(root)).toEqual([]);
+    expect(store.unlocatedDraftText(id,'editor').text).toBe('recover me');
     await writeFile(file, 'externally restored');
     await vi.waitFor(() => expect(store.catalog().docs).toHaveLength(1), { timeout: 4000 });
-    expect(store.drafts(id)[0].text).toBe('recover me');
-    expect((await store.read(id)).text).toBe('externally restored');
+    const occupant=store.catalog().docs[0].docId;
+    expect(occupant).not.toBe(id);
+    await expect(store.read(id)).rejects.toMatchObject({statusCode:404,code:'NOT_FOUND'});
+    expect(() => store.drafts(id)).toThrow();
+    expect(store.unlocatedDraftList(id)).toEqual([expect.objectContaining({branch:'editor'})]);
+    expect(store.unlocatedDraftText(id,'editor').text).toBe('recover me');
+    expect((await store.read(occupant)).text).toBe('externally restored');
+    expect(store.drafts(occupant)).toEqual([]);
+    expect(store.history(occupant)).toEqual([]);
+    expect(await readFile(file,'utf8')).toBe('externally restored');
   }, 10000);
+
+  it('keeps identity and draft across an ordinary atomic external save without an observed missing path', async () => {
+    const before=await store.read(id);
+    store.putDraft(id,'editor',{ ...options(before.baseRev,'preserved draft'),baseText:before.text });
+    const replacement=path.join(base,'replacement.tmp');
+    await writeFile(replacement,'atomic replacement bytes');
+    await rename(replacement,file);
+    await vi.waitFor(async()=>expect((await store.read(id)).text).toBe('atomic replacement bytes'),{timeout:4000});
+    expect(store.catalog().docs.map(d=>d.docId)).toEqual([id]);
+    expect(store.drafts(id)[0].text).toBe('preserved draft');
+    expect(()=>store.unlocatedDraftList(id)).toThrow();
+    expect(await readFile(file,'utf8')).toBe('atomic replacement bytes');
+  },10000);
 
   it('refuses to overwrite when a backup cannot be verified', async () => {
     const initial = await store.read(id);

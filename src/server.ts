@@ -173,7 +173,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string)
   app.put<Doc>('/api/lan/folders/:id',async req=>lan.folder(req.params.id,z.strictObject({shared:z.boolean()}).parse(req.body).shared))
   app.get<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id))
   app.put<Doc>('/api/lan/docs/:id',async req=>lan.share(req.params.id,z.strictObject({shared:z.boolean()}).parse(req.body).shared))
-  registerLibrary(app,cfg,files,locks,logDir)
+  registerLibrary(app,cfg,files,locks,logDir,log)
   await files.start()
   return {
     app,origin,

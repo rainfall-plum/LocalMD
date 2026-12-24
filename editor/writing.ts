@@ -1,6 +1,7 @@
 import { documentHeadings, resolveHeading, revealHeading } from './document-anchors'
 
 import { installSlashCommands } from './slash-commands'
+import { clearSearchMatch, revealSearchMatch } from './search-position'
 
 export function spreadsheet(value:string){
   const lines=value.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n')
@@ -11,11 +12,14 @@ export function spreadsheet(value:string){
   return cells.map(row=>'| '+row.map(v=>v.replace(/[\\|*_<>\[\]\x60]/g,'\\$&')).join(' | ')+' |').join('\n')
 }
 
-export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>boolean,insert:(s:string)=>void){
+export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>boolean,insert:(s:string)=>void,source:()=>string,renderRich:(value:string)=>string|undefined){
   installSlashCommands(root,canEdit,insert)
+  for(const type of ['pointerdown','keydown','beforeinput'] as const)root.addEventListener(type,clearSearchMatch,true)
   window.addEventListener('keydown',e=>{
     if(!e.isComposing && !(e.target instanceof Element && e.target.closest('.lmd-slash')) && (e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==='f'){
-      e.preventDefault();send({type:'fullSearch'})
+      // Vditor uses the same shortcut to insert a table row. A handled search
+      // must not reach its native editor hotkey or mutate the document.
+      e.preventDefault();e.stopImmediatePropagation();send({type:'fullSearch'})
     }
   },true)
   window.addEventListener('click',e=>{
@@ -71,10 +75,11 @@ export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>b
   root.addEventListener('scroll',position,true)
   root.addEventListener('keyup',position)
   root.addEventListener('pointerup',position)
-  return (data:{type:string;offset?:number;ratio:number;length:number;anchor?:string;caret?:{path:number[];offset:number}})=>{
+  return (data:{type:string;offset?:number;ratio:number;length:number;match?:string;anchor?:string;caret?:{path:number[];offset:number}})=>{
     requestAnimationFrame(()=>{
       const el=pane()
       if(!el)return
+      if(data.type==='jump')clearSearchMatch()
       if(data.anchor){
         const head=resolveHeading(data.anchor,documentHeadings(el instanceof HTMLTextAreaElement?root.querySelector('.vditor-preview'):el))
         if(head)revealHeading(head)
@@ -104,6 +109,7 @@ export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>b
         if(Number.isFinite(data.ratio))el.scrollTop=data.ratio*Math.max(0,el.scrollHeight-el.clientHeight)
         if(data.offset!==undefined && el instanceof HTMLTextAreaElement)el.setSelectionRange(data.offset,data.offset)
       } else if(el instanceof HTMLTextAreaElement && data.offset!==undefined){
+        if(data.match!==undefined&&el.value.slice(data.offset,data.offset+data.length)!==data.match){send({type:'error',message:'内容已发生变化，请重新搜索。'});return}
         el.focus();el.setSelectionRange(data.offset,data.offset+data.length)
         const shadow=document.createElement('div')
         const style=getComputedStyle(el)
@@ -113,6 +119,11 @@ export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>b
         document.body.append(shadow)
         el.scrollTop=Math.max(0,shadow.offsetHeight-el.clientHeight/2)
         shadow.remove()
+      } else if(data.offset!==undefined&&data.match!==undefined) {
+        const md=source()
+        if(md.slice(data.offset,data.offset+data.length)!==data.match){send({type:'error',message:'内容已发生变化，请重新搜索。'});return}
+        if(!revealSearchMatch(el,md,data.offset,data.length,renderRich))
+          send({type:'error',message:'当前模式无法直接选中这段 Markdown 原文，已定位附近内容；可切换分屏预览查看。'})
       }
     })
   }

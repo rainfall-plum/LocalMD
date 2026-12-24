@@ -31,14 +31,17 @@ export async function verifyPopoverPlacement(page,editor,state,dir){
         while(n=walker.nextNode()){if(!n.textContent.trim())continue;const range=document.createRange();range.selectNodeContents(n);for(const r of range.getClientRects()){rects.push(r)}}
         const covered=rects.reduce((sum,r)=>sum+Math.max(0,Math.min(r.right,panel.right)-Math.max(r.left,panel.left))*Math.max(0,Math.min(r.bottom,panel.bottom)-Math.max(r.top,panel.top)),0)
         const box=r=>[r.x,r.y,r.width,r.height].map(v=>Math.round(v*10)/10)
+        const buttons=[...host.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {action:b.getAttribute('data-type'),clickable:b.contains(hit),hit:hit?.id||hit?.closest('[id]')?.id||hit?.tagName}})
+        const rail=document.getElementById('lmd-outline-rail'),rr=rail?.getBoundingClientRect()
+        const railAccessible=!rr?.width||!rr.height||rail.contains(document.elementFromPoint(rr.left+rr.width/2,rr.top+rr.height/2))
         return {viewport:[innerWidth,innerHeight],panel:box(panel),text:rects.map(box),covered,fit:panel.top>=Math.max(area.top,0)-1&&panel.left>=-1&&panel.right<=innerWidth+1&&panel.bottom<=Math.min(area.bottom,innerHeight)+1,
-          canClick:[...host.querySelectorAll('button')].every(b=>{const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})}
+          canClick:buttons.every(b=>b.clickable),railAccessible,buttons}
       })
       // The upstream changes the native contextual panel after its selection debounce.
       await target.evaluate(el=>new Promise(resolve=>setTimeout(resolve,250)))
       const geometry=await read();results.push({kind,width,theme,...geometry})
       if(dir && (kind==='list'||kind==='last'))await iframe.screenshot({path:resolve(dir,'block-action-'+kind+'-'+width+'.png')})
-      assert.ok(geometry.covered<1 && geometry.fit && geometry.canClick,kind+' '+JSON.stringify(geometry))
+      assert.ok(geometry.covered<1 && geometry.fit && geometry.canClick&&geometry.railAccessible,kind+' '+JSON.stringify(geometry))
     }
     await body.evaluate(el=>el.scrollTop=0)
     {

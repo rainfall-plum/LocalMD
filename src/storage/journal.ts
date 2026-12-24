@@ -29,6 +29,8 @@ export interface PathWitness {
   pathKey: string;
   filename: string;
   fileIdentity: string;
+  birthtimeNs?: string;
+  detached?: 0|1|2;
 }
 
 export interface RecycleEntry {
@@ -81,7 +83,7 @@ export class Journal {
       CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS document_path_conflicts(pathKey TEXT PRIMARY KEY,docId TEXT NOT NULL,rootId TEXT NOT NULL,paths TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS document_conflicts_doc ON document_path_conflicts(docId);
-      CREATE TABLE IF NOT EXISTS document_path_witnesses(docId TEXT PRIMARY KEY,pathKey TEXT NOT NULL,filename TEXT NOT NULL,fileIdentity TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS document_path_witnesses(docId TEXT PRIMARY KEY,pathKey TEXT NOT NULL,filename TEXT NOT NULL,fileIdentity TEXT NOT NULL,birthtimeNs TEXT,detached INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS recycle(token TEXT PRIMARY KEY, root TEXT, original TEXT, doc TEXT, time INTEGER);
       CREATE TABLE IF NOT EXISTS recycle_bindings(token TEXT PRIMARY KEY, pathKey TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS recycle_restore_attempts(token TEXT PRIMARY KEY, pathKey TEXT NOT NULL);
@@ -110,6 +112,10 @@ export class Journal {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_writer ON operations(doc) WHERE pending IS NOT NULL;
     `);
+    // Additive migration: legacy witnesses cannot establish a birth time.
+    const witnessColumns=new Set(db.prepare('PRAGMA table_info(document_path_witnesses)').all().map(r=>String(r.name)));
+    if(!witnessColumns.has('birthtimeNs'))db.exec('ALTER TABLE document_path_witnesses ADD COLUMN birthtimeNs TEXT');
+    if(!witnessColumns.has('detached'))db.exec('ALTER TABLE document_path_witnesses ADD COLUMN detached INTEGER NOT NULL DEFAULT 0');
     db.prepare('DELETE FROM operations WHERE pending IS NULL AND time < ?').run(Date.now() - 30 * 86400000);
     db.prepare('DELETE FROM saved_sequences WHERE updatedAt < ?').run(Date.now() - 30 * 86400000);
     for (const item of this.pending()) this.blocked.add(item.doc);
@@ -130,12 +136,51 @@ export class Journal {
   }
   pathWitnesses() {
     return new Map(this.db.prepare('SELECT * FROM document_path_witnesses').all().map(r=>{
-      const row={docId:String(r.docId),pathKey:String(r.pathKey),filename:String(r.filename),fileIdentity:String(r.fileIdentity)};
+      const row={docId:String(r.docId),pathKey:String(r.pathKey),filename:String(r.filename),fileIdentity:String(r.fileIdentity),birthtimeNs:r.birthtimeNs==null?undefined:String(r.birthtimeNs),detached:Number(r.detached) as 0|1|2};
       return [row.docId,row] as const;
     }));
   }
   recordPathWitness(row: PathWitness) {
-    this.db.prepare('INSERT OR REPLACE INTO document_path_witnesses VALUES(?,?,?,?)').run(row.docId,row.pathKey,row.filename,row.fileIdentity);
+    this.db.prepare('INSERT OR REPLACE INTO document_path_witnesses(docId,pathKey,filename,fileIdentity,birthtimeNs,detached) VALUES(?,?,?,?,?,?)')
+      .run(row.docId,row.pathKey,row.filename,row.fileIdentity,row.birthtimeNs??null,row.detached??0);
+  }
+  // Separate a disappeared document's durable private state from any future
+  // occupant of its old path. The witness permits later proven relocation.
+  detachWitness(row:PathWitness,ambiguous=false) {
+    return this.transaction(()=>{
+      const current=this.db.prepare('SELECT doc FROM document_aliases WHERE pathKey=?').get(row.pathKey)?.doc??row.pathKey;
+      if(current!==row.docId || this.blocked.has(row.docId))return undefined;
+      const next=randomUUID().replaceAll('-','');
+      this.assignAlias(row.pathKey,next);
+      this.recordPathWitness({...row,detached:ambiguous?2:1});
+      return next;
+    });
+  }
+  relocateWitness(prior:PathWitness,next:PathWitness,destinationId:string) {
+    return this.transaction(()=>{
+      const old=this.db.prepare('SELECT doc FROM document_aliases WHERE pathKey=?').get(prior.pathKey)?.doc??prior.pathKey;
+      const dest=this.db.prepare('SELECT doc FROM document_aliases WHERE pathKey=?').get(next.pathKey)?.doc??next.pathKey;
+      if(dest!==destinationId || this.blocked.has(prior.docId) || prior.detached===2 ||
+         (prior.detached ? old===prior.docId || !!this.db.prepare('SELECT 1 FROM document_aliases WHERE doc=? LIMIT 1').get(prior.docId) : old!==prior.docId))return undefined;
+      if(this.db.prepare('SELECT 1 FROM document_path_witnesses WHERE docId=?').get(destinationId) ||
+         this.db.prepare('SELECT 1 FROM drafts WHERE doc=? LIMIT 1').get(destinationId) ||
+         this.db.prepare('SELECT 1 FROM versions WHERE doc=? LIMIT 1').get(destinationId) ||
+         this.db.prepare('SELECT 1 FROM recycle WHERE doc=? LIMIT 1').get(destinationId) ||
+         this.blocked.has(destinationId))return undefined;
+      const prefs=this.preferences();
+      if(prefs?.favorites.includes(destinationId)||prefs?.tabs.includes(destinationId))return undefined;
+      const replacement=prior.detached?String(old):randomUUID().replaceAll('-','');
+      if(!prior.detached)this.assignAlias(prior.pathKey,replacement);
+      this.assignAlias(next.pathKey,prior.docId);
+      this.recordPathWitness({...next,detached:0});
+      return replacement;
+    });
+  }
+  orphanDraftList(doc:string) {
+    return this.db.prepare('SELECT branch,updatedAt FROM drafts WHERE doc=? ORDER BY updatedAt DESC').all(doc);
+  }
+  orphanDraftText(doc:string,branch:string) {
+    return this.db.prepare('SELECT text FROM drafts WHERE doc=? AND branch=?').get(doc,branch) as {text:string}|undefined;
   }
   moveIdentities(pairs: {from:string;to:string;doc:string;legacyToken?:string}[], renamed?: RenamedTree) {
     return this.transaction(()=>{
@@ -465,7 +510,8 @@ export class Journal {
     // Quarantined history is intentionally preserved outside the ordinary
     // retention budget. It must neither trigger repeated rankings nor evict
     // unrelated ordinary versions. Keep the conservative fast-path estimate.
-    const eligible = 'doc NOT IN (SELECT docId FROM document_path_conflicts)';
+    const protectedIds='SELECT docId FROM document_path_conflicts UNION SELECT docId FROM document_path_witnesses WHERE detached<>0';
+    const eligible = 'doc NOT IN ('+protectedIds+')';
     const usage = this.db.prepare('SELECT min(time) AS oldest, total(size) AS bytes FROM versions WHERE '+eligible).get()!;
     if (usage.oldest === null ||
         (Number(usage.oldest) >= oldest && Number(usage.bytes) <= maxTotalMiB * 1048576 &&
@@ -484,7 +530,7 @@ export class Journal {
     const pinned = new Set(this.pending().flatMap(p => [p.previous, p.candidate]));
     // A version removed from the ordinary budget may share its object with
     // a quarantined version. Never unlink that still-referenced object.
-    const protectedObjects=new Set(this.db.prepare('SELECT DISTINCT object FROM versions WHERE doc IN (SELECT docId FROM document_path_conflicts)').all().map(r=>String(r.object)));
+    const protectedObjects=new Set(this.db.prepare('SELECT DISTINCT object FROM versions WHERE doc IN ('+protectedIds+')').all().map(r=>String(r.object)));
     const drop = this.db.prepare('DELETE FROM versions WHERE version=?');
     const mark = this.db.prepare('INSERT OR IGNORE INTO object_cleanup_queue(object) VALUES(?)');
     const done = this.db.prepare('DELETE FROM object_cleanup_queue WHERE object=?');

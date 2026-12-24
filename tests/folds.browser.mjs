@@ -126,6 +126,45 @@ try{
   await readerParent.locator('li[data-lmd-fold]').scrollIntoViewIfNeeded()
   await b('折叠：内层折叠').waitFor()
   await page.setViewportSize({width:390,height:844});await b('折叠：父折叠').waitFor();if(out)await page.screenshot({path:path.join(out,'toggle-compound-narrow.png')})
+  // R02: a title is not a persistent fold identifier. Real edits to one of
+  // two same-named branches must not move its sibling's collapsed state.
+  await page.setViewportSize({width:1280,height:800})
+  await page.getByRole('button',{name:'退出阅读模式',exact:true}).click()
+  for(const mode of ['所见即所得','即时渲染']){
+    await page.getByRole('button',{name:mode,exact:true}).click()
+    const name=mode+'-同名折叠.md',targetFile=path.join(notes,name)
+    const same=['# 同名折叠','','- '+mark+' SAME','  - FIRST_BRANCH','- '+mark+' SAME','  - SECOND_BRANCH','- '+mark+' LAST','  - LAST_BRANCH','','TAIL_KEEP',''].join('\n')
+    await writeFile(targetFile,same)
+    const search=page.getByRole('combobox',{name:'搜索文件'})
+    await page.keyboard.press('Control+k');await search.fill(name);await page.getByRole('option',{selected:true}).click()
+    await page.waitForFunction(n=>document.querySelector('.breadcrumb')?.title?.endsWith('/'+n),name)
+    await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+    await page.getByRole('button',{name:mode,exact:true}).click()
+    await f.locator('html[data-mode='+(mode==='所见即所得'?'wysiwyg':'ir')+']').waitFor()
+    const visible=f.locator((mode==='所见即所得'?'.vditor-wysiwyg':'.vditor-ir')+' > .vditor-reset:visible')
+    const first=visible.locator('li[data-lmd-fold]').filter({hasText:'FIRST_BRANCH'}).first()
+    await b('折叠：SAME').nth(1).click()
+    const clickTitle=async(row,s)=>{
+      await row.scrollIntoViewIfNeeded();const at=await row.evaluate((el,text)=>{
+        const it=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n
+        while(n=it.nextNode()){if(n.parentElement?.closest('[data-lmd-fold-token],.vditor-ir__marker'))continue;const i=n.data.indexOf(text);if(i<0)continue
+          const r=document.createRange();r.setStart(n,i+text.length-1);r.setEnd(n,i+text.length);const b=r.getBoundingClientRect();if(b.width)return [b.right-b.width*.1,b.top+b.height/2]
+        }throw Error('missing visible title '+text)
+      },s);const iframe=await page.locator('iframe.lmd-editor').boundingBox();await page.mouse.click(iframe.x+at[0],iframe.y+at[1])
+    }
+    await clickTitle(first,'SAME');await page.keyboard.type('_FIRST')
+    await b('折叠：SAME_FIRST').waitFor();await b('展开：SAME').waitFor()
+    assert.equal(await visible.getByText('SECOND_BRANCH',{exact:true}).isVisible(),false)
+    const second=visible.locator('li[data-lmd-fold]').filter({hasText:'SECOND_BRANCH'}).first()
+    await clickTitle(second,'SAME');await page.keyboard.type('_SECOND')
+    await b('展开：SAME_SECOND').waitFor();assert.equal(await visible.getByText('SECOND_BRANCH',{exact:true}).isVisible(),false)
+    await page.keyboard.press('Control+s')
+    const wanted=same.replace(' SAME',' SAME_FIRST').replace(' SAME\n',' SAME_SECOND\n')
+    for(let i=0;i<45&&await readFile(targetFile,'utf8')!==wanted;i++)await page.waitForTimeout(100)
+    assert.equal(await readFile(targetFile,'utf8'),wanted)
+    await page.getByRole('button',{name:'分屏预览',exact:true}).click();await b('展开：SAME_SECOND').waitFor()
+    assert.equal(await f.locator('textarea.vditor-sv').inputValue(),wanted)
+  }
   assert.deepEqual(errors,[]);assert.deepEqual(outside,[])
   console.log('PASS: Windows Chrome actual LocalMD launch, three modes, nested/duplicate/plain/code, click/keyboard, no-write behavior, title and child editing, undo, save/reload, separate documents, 390px, toolbar insertion, rich heading conversion/undo, compound-content alignment and source fidelity.')
 }finally{await browser?.close();await service.close();process.chdir(root);assert.equal(path.dirname(path.resolve(dir)),path.resolve(tmpdir()));assert.ok(path.basename(dir).startsWith('LocalMD-fold-ui-'));await rm(dir,{recursive:true,force:true,maxRetries:3})}

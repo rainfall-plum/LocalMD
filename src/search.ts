@@ -54,8 +54,10 @@ function boundedSlice(text:string, start:number, end:number):string {
 }
 
 export function searchHit(docId:string, line:number, value:string, found:RegExpExecArray):Hit {
-  return {docId,line,excerpt:boundedSlice(value,Math.max(0,found.index-38),found.index+100),
-    match:boundedSlice(found[0],0,100)}
+  const start=Math.max(0,found.index-38)
+  const adjusted=start+(splitsPair(value,start)?1:0)
+  return {docId,line,excerpt:boundedSlice(value,start,found.index+100),
+    match:boundedSlice(found[0],0,100),column:found.index,excerptOffset:found.index-adjusted}
 }
 
 // Load this module in the worker so regex and literal search use exactly the

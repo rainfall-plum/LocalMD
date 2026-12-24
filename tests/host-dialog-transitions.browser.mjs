@@ -89,6 +89,7 @@ for(const [theme,zoom,motion] of combos){
     await b('返回存储与维护',d).click();assert.ok(await b('回收站',d).evaluate(e=>e===document.activeElement));await category('文档目录')
     const changed=await sample('library-to-search',async()=>{await b('全文搜索',d).click();await h('全文搜索');assert.ok(await d.getByRole('textbox',{name:'搜索正文'}).evaluate(e=>e===document.activeElement))})
     assert.ok(changed.every(x=>x.dialogs===1&&x.opacity===1),'native panel replacement never uncovers page')
+    await d.getByRole('button',{name:'输入即搜',exact:true}).click();await d.getByRole('group',{name:'打开结果模式'}).getByRole('button',{name:'分屏预览',exact:true}).click()
     const s=d.getByRole('textbox',{name:'搜索正文'});await s.fill('Target Word');const searchDone=request('POST','/library/search');await s.press('Enter');assert.equal((await searchDone).status(),200)
     await d.locator('[data-hit]').first().waitFor();await s.press('ArrowDown');await page.keyboard.press('Enter');await d.waitFor({state:'hidden'})
     await crumb.filter({hasText:'B.md'}).waitFor();const secondId=new URL(page.url()).searchParams.get('doc');assert.notEqual(firstId,secondId)

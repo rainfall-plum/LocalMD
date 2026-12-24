@@ -3,8 +3,10 @@ import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from '
 import {standaloneImageAttr} from './standalone-images'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
+import { wholePasteParagraph } from './block-paste'
 import { lossyCodeClipboard, pasteRichCode, pasteImmediateCode } from './code-paste'
 import {serializeIrTasks} from './ir-task-spacing'
+import {serializeIrTableCode} from './ir-table-code'
 import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
 import Vditor from 'vditor'
 import { commitCodeLanguageDraft, grammarFor } from './code-languages'
@@ -92,6 +94,7 @@ let epoch = 0
 let anchorJumpEpoch = -1
 let waitingForPreview = false
 let pendingPreviewAnchor: Parameters<ReturnType<typeof writing>>[0] | undefined
+let pendingEditorJump: Parameters<ReturnType<typeof writing>>[0] | undefined
 let serial = 0
 let foldLayout:ReturnType<typeof foldSpacing>=[]
 let tableLayout:TableStyles|undefined
@@ -232,10 +235,14 @@ bridge.localLute = lute => {
     const safe=clean(mdToHtml(s,...args))
     return hasPossibleHeadingId(s)?previewHeadingIds(safe,lute.RenderJSON(s)):safe
   }
-  for (const fn of ['SpinVditorDOM','SpinVditorIRDOM','HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
+  for (const fn of ['SpinVditorDOM','HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
+  // IR re-parses the current table on ordinary input, using the same GFM
+  // rule as VditorIRDOM2Md. Apply the structural escape to that copy too.
+  const irSpin=lute.SpinVditorIRDOM.bind(lute)
+  lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>clean(serializeIrTableCode(restore(s),m=>irSpin(m,...args)))
   normalize('VditorDOM2Md', restore, identity)
   const irToMd=lute.VditorIRDOM2Md.bind(lute)
-  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>serializeIrTasks(restore(s),m=>irToMd(m,...args))
+  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>serializeIrTasks(restore(s),m=>serializeIrTableCode(m,h=>irToMd(h,...args)))
   return lute
 }
 
@@ -524,6 +531,7 @@ function mount(state: State) {
         nativePopovers.decorate()
         channel.postMessage({type:'ready'})
         if (latestState) { const next = latestState; latestState = undefined; mount(next) }
+        deliverEditorJump()
       } catch (e) { report(e); channel.postMessage({type:'failed'}) }
     },
     // Vditor computes this from its current DOM immediately before calling us.
@@ -535,7 +543,19 @@ function mount(state: State) {
 
 const navigate=writing(root,data=>channel?.postMessage(data),
   ()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing,
-  content=>{editor?.insertMD(content);flush()})
+  content=>{editor?.insertMD(content);flush()},()=>source,
+  value=>mode==='ir'?editor?.vditor.lute.Md2VditorIRDOM(value):editor?.vditor.lute.Md2VditorDOM(value))
+function handleEditorJump(data:Parameters<typeof navigate>[0]){
+  if(loading||composing){pendingEditorJump=data;return}
+  anchorJumpEpoch = data.anchor ? epoch : -1
+  pendingPreviewAnchor = undefined
+  if(data.anchor&&waitingForPreview&&(mode==='sv'||reading)&&source.trim()){pendingPreviewAnchor=data;return}
+  navigate(data)
+}
+function deliverEditorJump(){
+  if(loading||composing||!pendingEditorJump)return
+  const data=pendingEditorJump;pendingEditorJump=undefined;handleEditorJump(data)
+}
 
 window.addEventListener('message', e => {
   if (channel || e.source !== parent || e.origin !== location.origin || e.data?.type !== 'connect' || !e.ports[0]) return
@@ -546,17 +566,8 @@ window.addEventListener('message', e => {
       root.dataset.imageAlign=data.align
     }
     else if(data.type==='position'||data.type==='jump'){
-      if(data.type==='jump'){
-        anchorJumpEpoch = data.anchor ? epoch : -1
-        // An explicit target takes priority over saved position. A newly mounted
-        // split or reading view cannot resolve a heading until its preview is parsed.
-        pendingPreviewAnchor = undefined
-        if(data.anchor && waitingForPreview && (mode==='sv'||reading) && source.trim()){
-          pendingPreviewAnchor = data
-          return
-        }
-      }
-      navigate(data)
+      if(data.type==='jump')handleEditorJump(data)
+      else if(!pendingEditorJump)navigate(data)
     }
     else if(data.type==='restoreTakeoverFocus' && readOnly && Number.isFinite(data.until))presentation.restoreTakeoverFocus(data.until)
     else if(data.type==='cancelTakeoverFocus')presentation.cancelTakeoverFocus()
@@ -610,6 +621,7 @@ window.addEventListener('compositionend', () => {
     flush()
     channel.postMessage({type:'composing',active:false})
     if (latestState) { const next = latestState; latestState = undefined; mount(next) }
+    deliverEditorJump()
   }, 0)
 }, true)
 window.addEventListener('input', () => queueMicrotask(flush), true)
@@ -741,6 +753,20 @@ for (const name of ['paste', 'drop'] as const) {
         }
       }
       const table=data.types.includes('text/html') && /<table[\s>]/i.test(data.getData('text/html')) ? spreadsheet(content) : undefined
+      // At a complete plain paragraph boundary, parse a multi-line pasted
+      // Markdown/text block once rather than inserting every line via the
+      // browser's rich input machinery. Keep clipboard HTML inert (spreadsheet
+      // is already converted to escaped Markdown) and all code guards above.
+      if(!composing && (mode==='wysiwyg'||mode==='ir') &&
+         (table||(!data.types.includes('text/html')&&/[\r\n]/.test(content)))) {
+        const paragraph=wholePasteParagraph(editor.vditor[mode]!.element)
+        if(paragraph && !/[\u0000\u200b]/.test(table||content) &&
+           (editor as Vditor & {localInsertMarkdownBlock(md:string, paragraph:HTMLElement):boolean})
+             .localInsertMarkdownBlock((table||content).replace(/\r\n?/g,'\n'),paragraph)) {
+          flush()
+          return
+        }
+      }
       if(table)editor.insertMD(table)
       else if (mode === 'sv') editor.insertMD(content)
       else document.execCommand('insertText', false, content)

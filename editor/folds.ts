@@ -3,6 +3,7 @@
 // Native editing nodes are never replaced; controls live outside contenteditable.
 import type Vditor from 'vditor'
 import type { Mode } from './Editor'
+import { linkUnique, linkIdenticalPresentation } from './fold-identity'
 const marker='lmd:toggle'
 // Outside the editable text: JS placement and CSS hit area use the same size.
 const foldTargetSize=28
@@ -10,7 +11,7 @@ const scrub=(s:string)=>s.replace(/\u200b/g,'')
 export const foldTemplate='- `lmd:toggle` 折叠标题\n  - 子项'
 export const foldTool={name:'lmd-fold',tip:'插入折叠列表',tipPosition:'n',
   icon:'<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5v10l5.75-5z" fill="currentColor"/><path d="M11 4.5h6.5M11 10h6.5M11 15.5h6.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>'}
-type Entry={li:HTMLElement;head:HTMLElement;token:HTMLElement;title:string;anchor:Text;bodies:HTMLElement[];key:string;button:HTMLButtonElement}
+type Entry={li:HTMLElement;head:HTMLElement;token:HTMLElement;title:string;anchor:Text;bodies:HTMLElement[];key:string;parentKey:string;hint:string;button:HTMLButtonElement}
 function parse(li:HTMLElement){
   if(li.parentElement?.tagName!=='UL'||li.classList.contains('vditor-task'))return
   const all=Array.from(li.children) as HTMLElement[]
@@ -71,20 +72,78 @@ export function installFolds(root:HTMLElement,mode:()=>Mode){
     delete e.li.dataset.lmdFold;delete e.token.dataset.lmdFoldToken
     for(const body of e.bodies){delete body.dataset.lmdFoldBody;if(body.id.startsWith('lmd-disclosure-'))body.removeAttribute('id')}
   }
+  // Hints describe only a bounded beginning and end of each fold body;
+  // never serialize the whole subtree on a typing or scrolling event.
+  function hintFor(bodies:HTMLElement[]){
+    function sample(root:Node,reverse:boolean){
+      const parts:string[]=[];let n:Node|null=root,budget=56,remaining=112
+      while(n&&budget--&&remaining){
+        const el:Element|null=n instanceof Element?n:null
+        const skip:boolean=!!el?.matches('.vditor-ir__marker:not(.vditor-ir__marker--pre), .vditor-ir__preview,.vditor-wysiwyg__preview,wbr')
+        if(n.nodeType===Node.TEXT_NODE||el?.matches('img')){
+          const text=scrub(n.textContent??'')||el?.getAttribute('alt')||''
+          if(text){const piece=reverse?text.slice(-remaining):text.slice(0,remaining);parts.push(piece);remaining-=piece.length}
+        }
+        const child:Node|null=skip?null:(reverse?n.lastChild:n.firstChild)
+        if(child){n=child;continue}
+        while(n!==root&&!(reverse?n.previousSibling:n.nextSibling))n=n.parentNode!
+        if(n===root)break
+        n=reverse?n.previousSibling:n.nextSibling
+      }
+      return (reverse?parts.reverse():parts).join('').replace(/\s+/g,' ').trim()
+    }
+    const first=sample(bodies[0],false),last=sample(bodies.at(-1)!,true)
+    return first||last?JSON.stringify([first,last]):''
+  }
+  let instance=0,lastSurface=''
   function scan(){
-    const active=pane(),seen=new Set<string>(),counts=new Map<string,number>(),parents=new Map<Element,string>()
-    const old=new Map(entries.map(e=>[e.li,e]))
-    const rows:Entry[]=[]
+    const active=pane(),surface=mode()+':'+document.documentElement.dataset.reading
+    type Row=NonNullable<ReturnType<typeof parse>>&{hint:string}
+    const all:Row[]=[],parents=new Map<Element,Row>(),children=new Map<Row|undefined,Row[]>()
     if(active)for(const li of active.querySelectorAll<HTMLElement>('ul > li')){
       if(li.closest('pre code,[data-type^="html-"],.vditor-toc'))continue
       const v=parse(li);if(!v)continue
       let parent=li.parentElement?.closest('li');while(parent&&!parents.has(parent))parent=parent.parentElement?.closest('li')??null
-      const base=JSON.stringify([parent?parents.get(parent):'',v.title])
-      const n=counts.get(base)??0;counts.set(base,n+1)
-      // Compact keys at each level; do not repeatedly escape ancestor strings.
-      const key=(parent?parents.get(parent)+'/':'')+encodeURIComponent(v.title.replace(/[\uD800-\uDFFF]/gu,'�'))+'#'+n
-      parents.set(li,key);seen.add(key)
-      const prev=old.get(li);if(prev){old.delete(li);if(prev.token!==v.token||prev.bodies.length!==v.bodies.length||prev.bodies.some((b,i)=>b!==v.bodies[i]))unmark(prev)}
+      const row={...v,hint:hintFor(v.bodies)},owner=parent?parents.get(parent):undefined
+      const group=children.get(owner)??[];group.push(row);children.set(owner,group)
+      parents.set(li,row);all.push(row)
+    }
+    const changedSurface=surface!==lastSurface
+    // During a surface change Vditor can briefly remove its old pane before
+    // mounting the new one. Do not forget folded branches in that gap.
+    if(changedSurface&&!all.length&&entries.length){for(const e of entries)e.button.hidden=true;return}
+    lastSurface=surface
+    const old=new Map(entries.map(e=>[e.li,e])),oldChildren=new Map<string,Entry[]>()
+    for(const e of entries){const group=oldChildren.get(e.parentKey)??[];group.push(e);oldChildren.set(e.parentKey,group)}
+    const matches=new Map<Row,Entry>(),used=new Set<Entry>()
+    for(const row of all){const prev=old.get(row.li);if(prev){matches.set(row,prev);used.add(prev)}}
+    const exact=(v:{title:string;hint:string})=>v.hint?JSON.stringify([v.title,v.hint]):undefined
+    // A uniquely identifiable body can move to a different parent without
+    // becoming a different fold. Remaining candidates match within siblings.
+    linkUnique(entries,all,matches,used,exact)
+    const assigned=new Map<Row,{key:string;parentKey:string}>(),queue=[{parent:undefined as Row|undefined,parentKey:''}]
+    for(let i=0;i<queue.length;i++){
+      const {parent,parentKey}=queue[i],group=children.get(parent)??[],prior=oldChildren.get(parentKey)??[]
+      linkUnique(prior,group,matches,used,exact)
+      // Renamed title: unchanged uniquely identifying body. Edited body:
+      // unchanged uniquely identifying title. Never use occurrence alone.
+      linkUnique(prior,group,matches,used,v=>v.hint||undefined)
+      linkUnique(prior,group,matches,used,v=>v.title)
+      if(changedSurface)linkIdenticalPresentation(prior,group,matches,used)
+      for(const row of group){const key=matches.get(row)?.key??String(++instance);assigned.set(row,{key,parentKey})
+        if(children.has(row))queue.push({parent:row,parentKey:key})
+      }
+    }
+    const seen=new Set<string>(),rows:Entry[]=[]
+    // Clear decorations from removed/replaced nodes before applying the new
+    // annotations; a renderer can retain child blocks while replacing a li.
+    for(const prev of entries){
+      const row=parents.get(prev.li)
+      if(!row||prev.token!==row.token||prev.bodies.length!==row.bodies.length||prev.bodies.some((b,i)=>b!==row.bodies[i])){unmark(prev);byLi.delete(prev.li)}
+    }
+    for(const v of all){
+      const {key,parentKey}=assigned.get(v)!
+      seen.add(key)
       let button=buttons.get(key)
       if(!button){
         button=document.createElement('button');button.type='button';button.className='lmd-disclosure';button.hidden=true
@@ -95,10 +154,11 @@ export function installFolds(root:HTMLElement,mode:()=>Mode){
       v.token.dataset.lmdFoldToken=''
       for(const b of v.bodies){b.dataset.lmdFoldBody='';if(!b.id)b.id='lmd-disclosure-'+(++seq)}
       button.setAttribute('aria-controls',v.bodies.map(b=>b.id).join(' '))
-      const entry={...v,button,key};rows.push(entry);byLi.set(li,entry);setState(entry,closed.has(key))
+      const entry={...v,button,key,parentKey};rows.push(entry);byLi.set(v.li,entry);setState(entry,closed.has(key))
     }
-    for(const e of old.values())unmark(e)
-    for(const [key,b] of buttons)if(!seen.has(key)){b.remove();buttons.delete(key)}
+    for(const [key,b] of buttons)if(!seen.has(key)){b.remove();buttons.delete(key);closed.delete(key)}
+    // Preserve keyboard traversal order when a fold was moved above another.
+    for(let i=0;i<rows.length;i++)if(layer.children[i]!==rows[i].button)layer.insertBefore(rows[i].button,layer.children[i]??null)
     entries=rows
   }
   function position(){

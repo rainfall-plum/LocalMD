@@ -132,8 +132,17 @@ try {
   await Promise.race([relSeen.wait,sleep(6000).then(()=>{throw Error('internal release was not sent')})])
   const reopenedAt=report.http.length
   await p.getByRole('button',{name:'重新打开已关闭标签'}).click()
-  await need(()=>report.http.slice(reopenedAt).some(x=>x.doc===ids.reopen&&x.action==='acquire'),'reopened ordinary request')
+  // A close now remembers its exact release acknowledgement. Reopening must
+  // not acquire prematurely, because the old owner is still genuinely held.
+  // Keep the historical baseline mode only for reproduction on old builds.
+  if(baseline) await need(()=>report.http.slice(reopenedAt).some(x=>x.doc===ids.reopen&&x.action==='acquire'),'reopened ordinary request')
+  else {
+    await box(p).waitFor();await sleep(250)
+    assert.equal(all(ids.reopen,'acquire',reopenedAt),0,'new generation must await exact release')
+  }
   rel.open();await need(()=>seen(ids.reopen,'release',200,reopenedAt),'old release accepted')
+  await need(()=>seen(ids.reopen,'acquire',200,reopenedAt),'reopened ordinary grant')
+  if(!baseline)assert.equal(seen(ids.reopen,'acquire',423,reopenedAt),false,'no false occupied warning')
   // Wait until at least one new-generation heartbeat succeeds after the release.
   const across=await until(()=>seen(ids.reopen,'renew',200,reopenedAt)&&editable(p),baseline?5900:9500)
   await record('reopen',{editableAfterDelayedRelease:across,foreignWarningObserved:seen(ids.reopen,'acquire',423,reopenedAt)},across&&!all(ids.reopen,'takeover'))

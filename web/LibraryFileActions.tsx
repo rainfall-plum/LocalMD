@@ -86,7 +86,14 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     let res: {file?: Entry} | undefined
     try {
       if (trash) await ws.recycleDocument(root,source,view.expectedDocId)
-      else res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined,expectedDocId:view.expectedDocId})
+      else {
+        if(action==='rename'||action==='move'){
+          await ws.awaitOwnClosingReleases(root,source,view.expectedDocId,!!view.folder)
+          if(view.expectedDocId&&!ws.matchesFileSource(root,source,view.expectedDocId))
+            throw new Error('文档位置已变化，请重新选择文档。')
+        }
+        res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined,expectedDocId:view.expectedDocId})
+      }
     } catch(e){
       setError(message(e));lock.current=false;setBusy(false)
       return

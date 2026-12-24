@@ -44,6 +44,57 @@ const offline = {
         if(!lf.includes(flip))throw new Error('Vditor completion positioning has changed')
         return result(lf.replace(flip,'window.localFitSuggestion(this.element, editorElement, y, lineHeight || 22);'))
       }
+      // The clipboard adapter uses this narrow block insertion for a fully
+      // selected/empty plain paragraph. Parse once, replace only that block,
+      // render newly inserted previews and keep the ordinary undo/input batch.
+      if (/[/\\]vditor[/\\]src[/\\]index\.ts$/.test(path)) {
+        const marker = '    public insertMD(md: string) {'
+        const js = original.replace(/\r\n/g,'\n')
+        if (js.split(marker).length !== 2) throw new Error('Vditor Markdown insertion changed')
+        patched.add('local-block-paste')
+        return result(js.replace(marker, `    public localInsertMarkdownBlock(md: string, paragraph: HTMLElement) {
+            const v = this.vditor;
+            const mode = v.currentMode;
+            if (mode === "sv") return false;
+            const pane = v[mode].element;
+            if (paragraph.parentElement !== pane || !pane.isContentEditable) return false;
+            const template = document.createElement("template");
+            template.innerHTML = mode === "ir" ? v.lute.Md2VditorIRDOM(md) : v.lute.Md2VditorDOM(md);
+            const inserted = Array.from(template.content.children) as HTMLElement[];
+            if (!inserted.length) return false;
+            paragraph.replaceWith(template.content);
+            const last = inserted[inserted.length - 1];
+            const range = document.createRange();
+            if (last.matches("p,h1,h2,h3,h4,h5,h6")) {
+                // Lute includes a terminal newline for the paragraph. Put the
+                // native caret before that marker so the next keystroke stays
+                // at the end of what was pasted, not in the next document block.
+                const text = last.lastChild;
+                if (text?.nodeType === 3) {
+                    const value = text.textContent || "";
+                    range.setStart(text, value.replace(/\\n$/, "").length);
+                } else range.selectNodeContents(last);
+                range.collapse(false);
+            } else {
+                range.setStartAfter(last);
+                range.collapse(true);
+            }
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            for (const block of inserted) {
+                block.querySelectorAll(".vditor-wysiwyg__preview[data-render='2'],.vditor-ir__preview[data-render='2']")
+                    .forEach((preview: HTMLElement) => {
+                        if (preview.firstElementChild) processCodeRender(preview, v);
+                    });
+            }
+            v.outline.render(v);
+            execAfterRender(v);
+            return true;
+        }
+
+` + marker))
+      }
       // Keep Vditor's typing batch, but take its pending snapshot before
       // undo/redo rather than letting a fast history action overtake it.
       const snapshotTimers = {
@@ -222,6 +273,27 @@ const offline = {
           .replace('imgElement.setAttribute("src", inputElement.value);',
             'imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value);'))
       }
+      if (file === 'fixBrowserBehavior' && /[\\/]util[\\/]fixBrowserBehavior\.ts$/.test(path)) {
+        const from = 'export const setTableAlign = (tableElement: HTMLTableElement, type: string) => {'
+        const after = '\nexport const isHrMD ='
+        const source = original.replace(/\r\n/g, '\n')
+        const start=source.indexOf(from), end=source.indexOf(after,start)
+        if(start<0||end<0||!source.slice(start,end).includes('startContainer.parentElement')||!source.slice(start,end).includes('let currentColumn = 0;'))throw new Error('Vditor table alignment adapter has changed')
+        const fixed = from + `
+    const selection = getSelection();
+    if (!selection?.rangeCount) return;
+    // Keep the established range-start column, including a selected whole cell.
+    const start = selection.getRangeAt(0).startContainer;
+    const element = start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement;
+    const cell = element?.closest("td,th") as HTMLTableCellElement | null;
+    if (!cell || cell.closest("table") !== tableElement) return;
+    for (const row of Array.from(tableElement.rows)) {
+        row.cells[cell.cellIndex]?.setAttribute("align", type);
+    }
+};
+`
+        return result(source.slice(0,start)+fixed+source.slice(end))
+      }
       if (file === 'constants') return result(original.replace(/https:\/\/unpkg.com\/vditor@[^'"\s]+?\}/, '/offline'))
       if (file === 'function') return result(original.replace(/return Function\(.*$/m, 'return JSON.parse(text);'))
       if (file === 'getMarkdown') {
@@ -237,7 +309,7 @@ const output = await build({
   minify: true, legalComments: 'inline', define: {VDITOR_VERSION: JSON.stringify(version)},
   target: ['es2022'], plugins: [offline], loader: {'.less': 'empty'}
 })
-if (patched.size !== 13) throw new Error('离线补丁未完整应用')
+if (patched.size !== 14) throw new Error('离线补丁未完整应用')
 const parts = await Promise.all(['lute/lute.min', 'icons/ant', 'i18n/zh_CN'].map(name => read(root + '/dist/js/' + name + '.js')))
 const highlight = root + '/dist/js/highlight.js'
 const highlightLicense = await read(highlight + '/LICENSE')

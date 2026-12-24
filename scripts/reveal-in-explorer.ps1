@@ -104,7 +104,8 @@ public static class LocalMDReveal {
     $directory=if($Mode -eq 'select'){[IO.Path]::GetDirectoryName($Target)}else{$Target}
     $first=[LocalMDReveal]::GetForegroundWindow()
     $lastInput=[LocalMDReveal]::InputTick()
-    $browser=[LocalMDReveal]::Browser($first) -and [LocalMDReveal]::RecentIntent($lastInput,$RequestUtcMs)
+    $firstIsBrowser=[LocalMDReveal]::Browser($first)
+    $browser=$firstIsBrowser -and [LocalMDReveal]::RecentIntent($lastInput,$RequestUtcMs)
     $shell=New-Object -ComObject Shell.Application
     function Find-View([bool]$requireSelection) {
         $windows=@($shell.Windows())
@@ -176,10 +177,25 @@ public static class LocalMDReveal {
         if($fg -eq $first -and [LocalMDReveal]::Browser($fg) -and [LocalMDReveal]::PositionedAhead($hw,$fg)){return 10}
         return -1
     }
+    # Keep the original presentation/gesture policy. Only classify already
+    # failed attempts. Recheck selection on the failure path before telling
+    # the browser it has been located; COM views can change asynchronously.
+    function Background-Reason([int]$code) {
+        if((Match-Target) -ne $hw){return 19}
+        return $code
+    }
+    function Gesture-Reason {
+        if([LocalMDReveal]::InputTick() -ne $lastInput){return 17}
+        return 18
+    }
     $current=Presentation;if($current -ge 0){exit $current}
     # Never interrupt a later click or switch to a different app. A Windows
     # foreground lock is respected: just one ordinary request, no forced focus.
-    if(!$browser -or ![LocalMDReveal]::SameGesture($first,$lastInput)){exit 11}
+    if(!$browser){
+        $reason=if(!$firstIsBrowser){15}else{16}
+        exit (Background-Reason $reason)
+    }
+    if(![LocalMDReveal]::SameGesture($first,$lastInput)){exit (Background-Reason (Gesture-Reason))}
     if([LocalMDReveal]::IsIconic($hw)){[void][LocalMDReveal]::ShowWindowAsync($hw,4)}
     [void][LocalMDReveal]::SetForegroundWindow($hw)
     for($i=0;$i -lt 8;$i++){
@@ -188,12 +204,20 @@ public static class LocalMDReveal {
     }
     # The shell can reuse an HWND or change its active folder. Recheck it
     # immediately before touching Z order and before reporting success.
-    if((Match-Target) -ne $hw -or ![LocalMDReveal]::SameGesture($first,$lastInput)){exit 11}
+    if((Match-Target) -ne $hw){exit 19}
+    if(![LocalMDReveal]::SameGesture($first,$lastInput)){exit (Background-Reason (Gesture-Reason))}
     $shown=[LocalMDReveal]::ShowAboveOnce($hw,$first,$lastInput)
-    if($shown -ne 10){exit $shown}
+    if($shown -ne 10){
+        if($shown -eq 11){
+            $reason=if(![LocalMDReveal]::SameGesture($first,$lastInput)){Gesture-Reason}else{11}
+            exit (Background-Reason $reason)
+        }
+        exit $shown
+    }
     Start-Sleep -Milliseconds 50
-    if((Match-Target) -ne $hw){exit 12}
+    if((Match-Target) -ne $hw){exit 19}
     if([LocalMDReveal]::GetForegroundWindow() -eq $hw){exit 0}
     if([LocalMDReveal]::GetForegroundWindow() -eq $first -and [LocalMDReveal]::PositionedAhead($hw,$first)){exit 10}
-    exit 11
+    $reason=if(![LocalMDReveal]::SameGesture($first,$lastInput)){Gesture-Reason}else{11}
+    exit (Background-Reason $reason)
 } catch { if($handedOff){exit 12};exit 13 }

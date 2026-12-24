@@ -10,10 +10,11 @@ const backupNote = {
   unavailable:'暂时无法核对回收副本。请检查磁盘后刷新状态。',
   busy:'正在移动文档，稍后请刷新状态。'
 }
+type DraftRow={doc:string;count:number;modified:number;lastPath?:string}
 type Usage = {
   documents:number; bytes:number; images:number|null; logs:number|null; database:number; canOpenLogs:boolean; recycleCount:number
   versions:{count:number;bytes:number}; drafts:{count:number;bytes:number}
-  draftDocs:{doc:string;count:number;modified:number}[]; offline:string[]; pending:number
+  draftDocs:DraftRow[]; unlocatedDraftDocs?:DraftRow[]; offline:string[]; pending:number
 }
 type Audit = {unreadable:string[];candidates:string[]|null}
 function Group({label,children}:{label:string;children:ReactNode}) {
@@ -23,13 +24,46 @@ function FactList({items}:{items:[string,ReactNode][]}) {
   return <dl className="lh-facts">{items.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
 }
 function exportReport(value:Usage,audit?:Audit) {
-  const {offline,draftDocs,...summary}=value
+  const {offline,draftDocs,unlocatedDraftDocs,...summary}=value
   const report={...summary,offline:offline.length,watching:ws.online,unreadable:audit?.unreadable.length,candidates:audit?.candidates?.length??(audit?null:undefined)}
   const href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
   const a=document.createElement('a'); a.href=href; a.download='localmd-diagnostics.json'; a.click()
   window.setTimeout(()=>URL.revokeObjectURL(href),1000)
 }
 
+
+function UnlocatedDraftRow({row}:{row:DraftRow}) {
+  const [branches,setBranches]=useState<{branch:string;updatedAt:number}[]>()
+  const [busy,setBusy]=useState(false),[feedback,setFeedback]=useState('')
+  const [manual,setManual]=useState<string>()
+  const current=useRef<AbortController|undefined>(undefined)
+  useEffect(()=>()=>current.current?.abort(),[])
+  const request=async<T,>(url:string,done:(value:T)=>Promise<void>|void)=>{
+    if(current.current)return
+    const controller=new AbortController()
+    current.current=controller;setBusy(true);setFeedback('')
+    try{
+      const data=await api<T>(url,'GET',undefined,false,controller.signal)
+      if(!controller.signal.aborted)await done(data)
+    }catch(error){if(!controller.signal.aborted)setFeedback(message(error))}
+    finally{if(current.current===controller){current.current=undefined;if(!controller.signal.aborted)setBusy(false)}}
+  }
+  const url='/library/unlocated-drafts/'+encodeURIComponent(row.doc)
+  const load=()=>void request<{branch:string;updatedAt:number}[]>(url,setBranches)
+  const copy=(branch:string)=>void request<{text:string}>(url+'/'+encodeURIComponent(branch),async ({text})=>{
+    try{await navigator.clipboard.writeText(text);setManual(undefined);setFeedback('草稿已复制，原记录未修改。')}
+    catch{setManual(text);setFeedback('无法自动复制，请选中下方原文并复制。')}
+  })
+  return <div className="lh-orphan">
+    <small>{row.lastPath||'原路径未知'} · {row.count} 份</small>
+    {!branches?<button className="lh-text" disabled={busy} onClick={load}>查看保留草稿</button>:
+      branches.map(d=><button className="lh-draft" key={d.branch} disabled={busy} onClick={()=>copy(d.branch)}>
+        复制草稿 <small>{new Date(d.updatedAt).toLocaleString()}</small>
+      </button>)}
+    {feedback&&<p role="status">{feedback}</p>}
+    {manual!==undefined&&<textarea aria-label="保留草稿原文" readOnly value={manual} rows={5} onFocus={e=>e.currentTarget.select()}/>}
+  </div>
+}
 
 export function useLogLaunch(){
   const pending=useRef(false), [busy,setBusy]=useState(false)
@@ -152,6 +186,12 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
     const epoch=viewEpoch.current;setActionError('')
     void logs.run(e=>{if(viewEpoch.current===epoch)setActionError(message(e))})
   }
+  // Resolve every row against the current catalog, not the filenames or
+  // visibility captured when the maintenance dialog originally loaded.
+  const rows=[...(usage?.draftDocs??[]),...(usage?.unlocatedDraftDocs??[])]
+  const byId=new Map(ws.catalog.docs.map(file=>[file.docId,file]))
+  const located=rows.flatMap(d=>{const file=byId.get(d.doc);return file?[{d,file}]:[]})
+  const unlocated=rows.filter(d=>!byId.has(d.doc))
   return <div className="settings-storage" data-view={place}>
     {place==='maintenance'
       ? <button className="settings-route-link" ref={entryButton} onClick={()=>go('trash')}>回收站<ChevronRight size={16}/></button>
@@ -175,9 +215,6 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
           {(usage.logs===null||usage.images===null)&&<p role="status" className="lh-feedback">
             {usage.logs===null?'无法统计日志目录。':''}{usage.images===null?'无法统计图片目录。':''}其他信息仍可查看。
           </p>}
-          {usage.draftDocs.length>0&&<details className="lh-detail"><summary>含草稿的文档 · {usage.draftDocs.length}</summary>
-            {usage.draftDocs.map(d=>{const file=ws.catalog.docs.find(f=>f.docId===d.doc);return file?<button key={d.doc} className="lh-draft" onClick={()=>{done();void ws.open(file,false,()=>ws.dialog('drafts'))}}><span>{fullPath(file)}</span><small>{new Date(d.modified).toLocaleString()}</small></button>:null})}
-          </details>}
           <Group label="运行状态"><FactList items={[
             ['文件监听',ws.online?'已连接':'正在重连'],['待核对保存',usage.pending],['离线目录',usage.offline.join('、')||'无']
           ]}/></Group>
@@ -203,5 +240,18 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
           {notice&&<p role="status" className="lh-feedback">{notice}</p>}
         </>:<p role="status" className="lh-status">正在读取…</p>}
       {actionError&&<p role="alert" className="panel-error-text">{actionError}</p>}
+      {place==='maintenance'&&usage&&!loadError&&located.length>0&&<details className="lh-detail lh-draft-detail">
+        <summary>含草稿的文档 · {located.length}</summary>
+        <div className="lh-draft-list">
+          {located.map(({d,file})=><button key={d.doc} className="lh-draft" onClick={()=>{done();void ws.open(file,false,()=>ws.dialog('drafts'))}}><span>{fullPath(file)}</span><small>{new Date(d.modified).toLocaleString()}</small></button>)}
+        </div>
+      </details>}
+      {place==='maintenance'&&usage&&!loadError&&unlocated.length>0&&<details className="lh-detail lh-draft-detail">
+        <summary>原文档尚未定位 · {unlocated.length}</summary>
+        <p>草稿仍保存在本机。核对文件后可复制原文；不会自动附加到其他文件，也不会删除旧记录。</p>
+        <div className="lh-draft-list">
+          {unlocated.map(row=><UnlocatedDraftRow key={row.doc} row={row}/>)}
+        </div>
+      </details>}
   </div>
 }

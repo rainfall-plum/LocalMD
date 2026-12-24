@@ -67,6 +67,7 @@ try{
   await tab(shortName)
   await page.getByRole('button',{name:'全文搜索',exact:true}).click()
   const dialog=page.getByRole('dialog'),query=dialog.getByRole('textbox',{name:'搜索正文'})
+  await dialog.getByRole('button',{name:'输入即搜',exact:true}).click();await dialog.getByRole('group',{name:'打开结果模式'}).getByRole('button',{name:'分屏预览',exact:true}).click()
   await query.fill('P0340');await query.press('Enter');await dialog.locator('.library-hit').first().click()
   await src.waitFor()
   await until(()=>src.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)==='P0340'),'search retains the selected source match')

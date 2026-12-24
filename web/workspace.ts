@@ -3,7 +3,7 @@ import { LibraryState, remember, resume, startup } from './libraryState'
 import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
 import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
-import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Session } from './api'
+import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Mode, type Session } from './api'
 import { BufferDoc } from './BufferDoc'
 import { asBool, readPref, tryWritePref } from './navPrefs'
 export { BufferDoc } from './BufferDoc'
@@ -25,6 +25,7 @@ class Workspace {
   active?: BufferDoc
   closeReview?: { docs: BufferDoc[]; busy: boolean; error: string; single: boolean }
   closedFiles: Entry[] = []
+  private closingReleases = new Map<string,Promise<boolean>>()
   modal?: DialogKind
   notice?: Notice
   opening?: string
@@ -281,7 +282,7 @@ class Workspace {
       const file = byId.get(tab.id)
       if (!file) tab.missing = true
       else {
-        const changed = tab.missing || file.mtimeNs !== tab.file.mtimeNs || file.access !== tab.file.access
+        const changed = tab.missing || file.path!==tab.file.path || file.rootId!==tab.file.rootId || file.mtimeNs !== tab.file.mtimeNs || file.access !== tab.file.access
         tab.file = file
         if (changed) void tab.check()
       }
@@ -356,15 +357,21 @@ class Workspace {
       this.notify('目录已更新，请在分屏中核对后保存。')
     }catch(error){this.notify(message(error),true)}
   }
-  async jump(file:Entry,line:number,match:string){
-    if(!await this.open(file)||this.active?.id!==file.docId)return
-    const doc=this.active
-    const lines=doc.text.split('\n')
-    if(!lines[line-1]?.includes(match))return this.notify('内容已发生变化，请重新搜索。',true)
-    const offset=lines.slice(0,line-1).reduce((n,s)=>n+s.length+1,0)+lines[line-1].indexOf(match)
-    doc.mode='sv'
-    doc.jump={offset,length:match.length,seq:Date.now()}
-    this.update()
+  async jump(file:Entry,line:number,match:string,mode:Mode='wysiwyg',column?:number){
+    // An explicit target need not wait for the independent edit-lease handshake.
+    await this.open(file,false,()=>{
+      const doc=this.active
+      if(doc?.id!==file.docId)return
+      if(doc.composing||doc.uploading)return this.notify('请先结束输入或上传，再打开搜索结果。',true)
+      const lines=doc.text.split('\n'),row=lines[line-1]
+      const at=column??row?.indexOf(match)??-1
+      if(at<0||row?.slice(at,at+match.length)!==match)return this.notify('内容已发生变化，请重新搜索。',true)
+      const offset=lines.slice(0,line-1).reduce((n,s)=>n+s.length+1,0)+at
+      if(doc.currentDisk.truncated)return this.notify('文档现已超过编辑上限，请重新搜索。',true)
+      if(doc.mode!==mode){void doc.flush();doc.mode=mode}
+      doc.jump={offset,length:match.length,match,seq:Date.now()}
+      this.rememberSession();this.update()
+    })
   }
   async follow(href:string) {
     const doc=this.active
@@ -449,6 +456,11 @@ class Workspace {
       // Navigation finishes when the file is displayed, not when its independent edit lease settles.
       if (this.active === doc) onSelected?.()
       if (disk.access === 'edit') {
+        const closing=this.closingReleases.get(doc.id)
+        if(closing)await closing
+        // A second Close while the old release is in flight must not acquire
+        // an editor lease on an already removed buffer.
+        if(!this.tabs.includes(doc))return true
         if (this.leasesSuspended) doc.resumeLease()
         else await doc.acquire()
       }
@@ -494,10 +506,31 @@ class Workspace {
   matchesFileSource(root:string,source:string,docId:string){
     return this.catalog.docs.some(file=>file.docId===docId&&file.rootId===root&&file.path===source)
   }
+  async awaitOwnClosingReleases(root:string,source:string,id?:string,folder=false) {
+    const ids=id?[id]:this.catalog.docs.filter(file=>file.rootId===root &&
+      (folder?file.path.startsWith(source+'/'):file.path===source)).map(file=>file.docId)
+    const tasks=ids.flatMap(docId=>{const pending=this.closingReleases.get(docId);return pending?[pending]:[]})
+    if(tasks.length && !(await Promise.all(tasks)).every(Boolean))
+      throw new Error('标签已关闭，但编辑权释放尚未确认。请稍后重试；不要接管其他页面。')
+  }
+  private releaseClosed(doc:BufferDoc) {
+    const previous=this.closingReleases.get(doc.id)
+    const own=doc.release(false,true)
+    const pending=previous?Promise.all([previous,own]).then(results=>results.every(Boolean)):own
+    this.closingReleases.set(doc.id,pending)
+    void pending.then(ok=>{
+      if(this.closingReleases.get(doc.id)!==pending)return
+      this.closingReleases.delete(doc.id)
+      if(!ok)this.notify('标签已关闭，但编辑权释放尚未确认。稍后可再次操作。',true)
+    })
+  }
   async recycleDocument(root: string, source: string, expectedDocId?:string) {
     // Never flush or recycle another document that reused a stale form\x27s path.
     if(expectedDocId&&!this.matchesFileSource(root,source,expectedDocId))
       throw new Error('文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。')
+    await this.awaitOwnClosingReleases(root,source,expectedDocId)
+    if(expectedDocId&&!this.matchesFileSource(root,source,expectedDocId))
+      throw new Error('文档位置已变化，请重新选择文档。')
     const tab = this.tabs.find(d => d.file.rootId === root && d.file.path === source && (!expectedDocId||d.id===expectedDocId))
     const file = tab?.file ?? this.catalog.docs.find(f => f.rootId === root && f.path === source)
     if (!file || this.opening === file.docId || this.recyclingIds.has(file.docId) || this.closeReview)
@@ -590,7 +623,7 @@ class Workspace {
     const replacement = this.tabs.slice(at + 1).find(d => !closed.has(d))
       ?? this.tabs.slice(0, Math.max(0, at)).reverse().find(d => !closed.has(d))
     for (const d of docs) {
-      d.release()
+      this.releaseClosed(d)
       if (remember) this.rememberClosed(d)
     }
     this.tabs = this.tabs.filter(d => !closed.has(d))

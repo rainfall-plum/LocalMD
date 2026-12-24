@@ -5,11 +5,14 @@ const events = [
   'service.starting', 'service.ready', 'service.stopping', 'service.stopped',
   'service.start-failed', 'service.stop-failed', 'control.open', 'control.stop',
   'control.rejected', 'http.server-error', 'lan.status-changed',
-  'storage.read-only', 'storage.recovery-deferred', 'storage.prune-failed',
+  'storage.read-only', 'storage.recovery-deferred', 'storage.prune-failed', 'explorer.reveal-failed',
 ] as const
 const reasons = [
   'port-in-use', 'access-denied', 'unavailable', 'timeout', 'invalid', 'starting',
   'stopping', 'internal', 'enabled', 'disabled',
+  'initial-not-browser', 'initial-intent-unverified', 'later-input-changed', 'later-foreground-changed',
+  'presentation-not-confirmed', 'target-no-longer-confirmed', 'target-unconfirmed', 'window-state-unconfirmed',
+  'helper-fallback', 'helper-no-result',
 ] as const
 export type DiagnosticEvent = typeof events[number]
 export type DiagnosticReason = typeof reasons[number]
@@ -28,7 +31,7 @@ const allowedEvents = new Set<string>(events)
 const allowedReasons = new Set<string>(reasons)
 const rateLimited = new Set<DiagnosticEvent>([
   'http.server-error', 'control.rejected', 'storage.read-only',
-  'storage.recovery-deferred', 'storage.prune-failed',
+  'storage.recovery-deferred', 'storage.prune-failed', 'explorer.reveal-failed',
 ])
 const MAX_QUEUE = 128
 const MAX_BATCH_BYTES = 16 * 1024

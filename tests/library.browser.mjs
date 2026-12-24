@@ -35,6 +35,7 @@ try{
   service=await createServer(cfg);await service.app.listen({port,host:'127.0.0.1'});service.startLan()
   browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'chrome'})
   const ctx=await browser.newContext({viewport:{width:1440,height:900}})
+  await ctx.addInitScript(()=>{if(self===top)try{localStorage.setItem('localmd.ui.searchAsYouType','false');localStorage.setItem('localmd.ui.searchResultMode','"sv"')}catch{}})
   const page=await ctx.newPage();page.setDefaultTimeout(8500)
   const errors=[];ctx.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));page.on('pageerror',e=>errors.push(e.message))
   const crumb=page.locator('.breadcrumb [aria-current=page]'), search=page.getByRole('combobox',{name:'搜索文件'}),tree=page.locator('aside > .tree-body'), menu=page.locator('.workspace-context')

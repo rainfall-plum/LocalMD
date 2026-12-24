@@ -60,9 +60,15 @@ it('serves identical safe literal/regex result text from a BOM+CRLF document wit
         payload:{q,prefix:'notes',whole:false,caseSensitive:true,regex}})
       expect(res.statusCode).toBe(200)
       const result=res.json()
-      expect(result.hits).toEqual([{docId:expect.any(String),line:1,excerpt:'甲'.repeat(37)+'界'.repeat(99),match:'界'.repeat(99)}])
+      expect(result.hits).toEqual([{docId:expect.any(String),line:1,excerpt:'甲'.repeat(37)+'界'.repeat(99),match:'界'.repeat(99),column:39,excerptOffset:37}])
       expect(result.skipped).toBe(0);expect(result.limited).toBe(false)
     }
     expect(await readFile(file)).toEqual(bytes);expect((await stat(file,{bigint:true})).mtimeNs).toBe(before)
   }finally{try{await server?.close()}finally{await rm(tmp,{recursive:true,force:true})}}
+})
+
+it('reports the exact later whole-word match and highlight offset',()=>{
+  const line='wordlike word'
+  const found=/(?<![\p{L}\p{N}_])word(?![\p{L}\p{N}_])/u.exec(line)!
+  expect(searchHit('doc',4,line,found)).toEqual({docId:'doc',line:4,excerpt:line,match:'word',column:9,excerptOffset:9})
 })

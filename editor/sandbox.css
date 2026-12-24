@@ -4,7 +4,7 @@
   --border-subtle:#e8e6e1; --border-divider:#dedbd4; --accent:#326457; --bg-tooltip:#373633;
   --warning-bg:#faf5e6; --warning-fg:#6c501d; --warning-border:#ddceb0; --selected:#dce7e0;
   --code-inset:14px 17px; --code-leading:1.65; --code-radius:6px;
-  --gutter:clamp(20px,4vw,52px); --control-radius:5px; --mono:Consolas,"SFMono-Regular","Microsoft YaHei UI",monospace;
+  --gutter:clamp(20px,4vw,52px); --body-max:960px; --control-radius:5px; --mono:Consolas,"SFMono-Regular","Microsoft YaHei UI",monospace;
   --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
 }
 :root[data-theme=dark] {
@@ -41,7 +41,7 @@ html[data-toolbar=hidden] #editor .vditor-toolbar{display:none}
  color:var(--text-primary);background:var(--bg-primary);font:400 16px/1.78 var(--sans);text-rendering:optimizeLegibility;caret-color:var(--accent);
  padding-block:clamp(24px,4vh,54px) max(18vh,100px)!important;
 }
-#editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset {padding-inline:max(var(--gutter),calc((100% - 800px)/2))!important}
+#editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset {padding-inline:max(var(--gutter),calc((100% - var(--body-max))/2))!important}
 html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{padding-inline:var(--gutter)!important}
 #editor .vditor-reset :is(h1,h2,h3,h4,h5,h6){color:var(--text-primary);border:none;font-weight:640;margin-block:1.65em .55em;padding:0;line-height:1.38;letter-spacing:-.015em;scroll-margin-top:18px}
 #editor .vditor-reset h1{font-size:clamp(29px,3.4vw,38px);line-height:1.28;margin-bottom:.7em;letter-spacing:-.03em}
@@ -112,8 +112,12 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
   padding:14px clamp(4px,5%,17px);font:14px/1.65 var(--mono);
 }
 #editor .vditor-preview{border-left:1px solid var(--border-subtle);min-width:0;scrollbar-width:thin}
-#editor .vditor-preview>.vditor-reset{box-sizing:border-box;width:100%;max-width:850px!important;padding-inline:clamp(14px,2vw,32px)!important}
-html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!important}
+/* Retain the same actual text column cap as the rich surfaces. Padding,
+   rather than a viewport-width cap, leaves the full editor hit area intact.
+   Split preview keeps its smaller pane gutter; reading uses the rich gutter. */
+#editor .vditor-preview>.vditor-reset{box-sizing:border-box;width:100%;max-width:none!important;--preview-gutter:clamp(14px,2vw,32px);padding-inline:max(var(--preview-gutter),calc((100% - var(--body-max))/2))!important}
+html[data-reading=yes] #editor .vditor-preview>.vditor-reset{--preview-gutter:var(--gutter)}
+html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!important;padding-inline:clamp(14px,2vw,32px)!important}
 #editor .vditor-sv{background:var(--bg-primary);color:var(--text-primary);padding:clamp(16px,2.4vw,34px);min-width:0;box-sizing:border-box;line-height:1.68;tab-size:4}
 #editor .vditor-reset table{display:block;width:max-content;max-width:100%;overflow-x:auto;border-collapse:collapse}
 #editor .vditor-reset :is(th,td){border:1px solid var(--border-divider);padding:.42em .78em;min-width:2.2em}
@@ -381,3 +385,6 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
   :where(.vditor-wysiwyg__preview,.vditor-ir__preview,img) { cursor:default; }
 #editor:where(:not(.locked)) :where(.vditor-wysiwyg,.vditor-ir) > [contenteditable="true"]
   :where(a[href],[data-type="a"],code:not(:has(img,svg,canvas))) { cursor:text; }
+
+/* A precise search match remains legible if an IR preview changes native focus. */
+::highlight(lmd-search-match) {background-color:color-mix(in srgb,var(--accent) 30%,var(--bg-primary));color:var(--text-primary)}
