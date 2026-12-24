@@ -1,8 +1,8 @@
 import { flushSync } from 'react-dom'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CopyPlus, FilePenLine, FilePlus2, FolderInput, FolderOpen, FolderPlus, Search, Trash2 } from 'lucide-react'
-import type { FileAction } from '../src/contracts'
-import { api, message, type Entry } from './api'
+import type { ActiveRenameProof, FileAction } from '../src/contracts'
+import { api, ApiError, message, type Catalog, type Entry } from './api'
 import { ChoiceSelect } from './ChoiceSelect'
 import { Panel, PanelActions } from './Panel'
 import { workspace as ws, type FileReceipt } from './workspace'
@@ -87,12 +87,27 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     try {
       if (trash) await ws.recycleDocument(root,source,view.expectedDocId)
       else {
-        if(action==='rename'||action==='move'){
-          await ws.awaitOwnClosingReleases(root,source,view.expectedDocId,!!view.folder)
-          if(view.expectedDocId&&!ws.matchesFileSource(root,source,view.expectedDocId))
-            throw new Error('文档位置已变化，请重新选择文档。')
+        const perform=async(editor?:ActiveRenameProof)=>{
+          try{return await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined,expectedDocId:view.expectedDocId,editor})}
+          catch(error){
+            if(!editor||error instanceof ApiError)throw error
+            // A transport failure may follow a successful rename. Resolve it
+            // once by exact identity and destination, never blindly replay POST.
+            const catalog=await api<Catalog>('/catalog').catch(()=>undefined)
+            const file=catalog?.docs.find(d=>d.docId===view.expectedDocId&&d.rootId===root&&d.path===completed)
+            if(file)return {file}
+            throw new Error('重命名结果尚未确认。已保留编辑内容，请刷新目录核对后再试。')
+          }
         }
-        res=await api<{file?:Entry}>(fileApi,'POST',{action,root,source,target:completed,template:template||undefined,expectedDocId:view.expectedDocId})
+        if(action==='rename'&&!view.folder)res=await ws.renameDocument(root,source,completed,view.expectedDocId,perform)
+        else{
+          if(action==='rename'||action==='move'){
+            await ws.awaitOwnClosingReleases(root,source,view.expectedDocId,!!view.folder)
+            if(view.expectedDocId&&!ws.matchesFileSource(root,source,view.expectedDocId))
+              throw new Error('文档位置已变化，请重新选择文档。')
+          }
+          res=await perform()
+        }
       }
     } catch(e){
       setError(message(e));lock.current=false;setBusy(false)
@@ -115,7 +130,8 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     ws.fileCommitted(receipt)
   }
   const pathHint = action==='rename' && view.folder ? '文件夹只能在同一目录内改名。请先关闭其中已打开的编辑标签。' :
-    action==='move'||action==='rename' ? '请先关闭相关编辑标签。更改路径后，请检查文档中的相对链接。' :
+    action==='rename' ? '仅重命名当前文档；打开时会先核对并保留未保存草稿。' :
+    action==='move' ? '请先关闭相关编辑标签。更改路径后，请检查文档中的相对链接。' :
     '用 / 分隔已有目录；同名文件不会被覆盖。'
   return <Panel title={labels[action]} variant={trash?'confirm':'form'} lightDismiss subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
     <div className="dialog-content file-action-content">

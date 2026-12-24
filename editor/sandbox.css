@@ -230,7 +230,7 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 }
 #editor .vditor-toolbar__item > .vditor-hint:has(>button[data-tag=h1]){
   width:min(194px,calc(100vw - 28px));overflow:auto;max-height:calc(100vh - 55px);
-  margin-top:5px;z-index:9;
+  top:100%;left:0;margin-top:5px;z-index:9;
 }
 #editor .vditor-toolbar__item > .vditor-hint:has(>button[data-tag=h1])::before{
   content:'标题级别';display:block;position:static;width:auto;height:auto;border:0;
@@ -238,6 +238,21 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 }
 #editor .vditor-toolbar__item > .vditor-hint > button[data-tag=h1]{font-weight:650}
 #editor .vditor-toolbar__item > .vditor-hint > button[data-tag=h2]{font-weight:600}
+#editor .vditor-toolbar__item:has(>button[data-type=headings]){position:relative}
+#editor .vditor-toolbar__item:has(>.lmd-heading-expand:not([hidden])){display:inline-flex;align-items:center}
+#editor .vditor-toolbar__item > button.lmd-heading-expand{width:17px;color:var(--text-muted);font:14px/1 var(--sans)}
+#editor .vditor-toolbar__item > button.lmd-heading-expand span{transform:translateY(-2px)}
+#editor .lmd-heading-actions{border-top:1px solid var(--border-subtle);margin-top:4px;padding-top:4px}
+#editor .lmd-heading-actions>button{display:block;width:100%;text-align:left}
+#editor .lmd-heading-actions>button:disabled{opacity:.45;cursor:default}
+#editor .lmd-heading-action-short{display:none}
+@media(max-width:640px){
+  #editor .lmd-heading-actions:not([hidden]){display:grid;grid-template-columns:repeat(3,minmax(44px,1fr));gap:2px}
+  #editor .vditor-hint .lmd-heading-actions>button{min-width:44px;min-height:44px;padding:4px 2px;text-align:center}
+  #editor .lmd-heading-action-full{display:none}
+  #editor .lmd-heading-action-short{display:inline}
+}
+#editor .lmd-heading-actions[hidden],#editor .lmd-heading-actions>button[hidden],#editor .vditor-toolbar__item > button.lmd-heading-expand[hidden]{display:none}
 
 #editor .vditor-panel--none{
   opacity:1;padding:4px;max-width:calc(100vw - 16px);min-width:0;

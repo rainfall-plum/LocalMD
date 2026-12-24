@@ -1,3 +1,4 @@
+import {isDocumentWidthPercent,isWidthPreviewTransparency,defaultWidthPreviewTransparency,type DocumentWidthPercent,type ContentWidthMetrics} from '../shared/documentWidth'
 import { LibraryTools, tools } from './LibraryTools'
 import { Pin } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
@@ -156,7 +157,7 @@ function status(doc: BufferDoc) {
   return doc.savedAt ? '已写入原文件 ' + clock(doc.savedAt) : '已同步'
 }
 
-type Presentation={ exitMode?:()=>void; full:boolean; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
+type Presentation={ exitMode?:()=>void; full:boolean; documentWidthPercent:DocumentWidthPercent; onContentWidth:(value:ContentWidthMetrics)=>void; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
 function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const {access,warning,truncated}=doc.currentDisk
   const large=truncated||doc.file.size>ws.session.ui.maxFileMiB*1048576
@@ -175,7 +176,9 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
         <Editor docId={doc.id} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href)}
           onFullSearch={()=>tools({action:'search'})} onExitMode={view.exitMode} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           allowMarkdownConversion={doc.allowMarkdownConversion}
-          reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
+          showHeadingActions={ws.showHeadingActions} headingActionsBusy={doc.saving||doc.uploading>0||doc.composing}
+          headingBaseline={{rev:doc.disk.baseRev,text:doc.disk.text}}
+          reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} documentWidthPercent={view.documentWidthPercent} onContentWidth={view.onContentWidth} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           takeoverOpen={ws.modal==='takeover' && ws.active===doc && !showHost} accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
           resolveImage={path => image(doc.id, path)} renderPlantUML={source => diagram(doc.id, source)}
@@ -239,6 +242,9 @@ function App(){
   const [dragging,setDragging]=useState(false)
   const [request,setRequest]=useState<{term:string;locate?:Entry}>()
   const [full,setFull]=useState(()=>readPref('fullWidth',false,asBool))
+  const [documentWidthPercent,setDocumentWidthPercent]=useState<DocumentWidthPercent>(()=>readPref<DocumentWidthPercent>('documentWidthPercent',null,isDocumentWidthPercent))
+  const [widthPreviewTransparency,setWidthPreviewTransparency]=useState(()=>readPref('widthPreviewTransparency',defaultWidthPreviewTransparency,isWidthPreviewTransparency))
+  const [widthMeasurement,setWidthMeasurement]=useState<{docId:string;value:ContentWidthMetrics}>()
   const [toolbar,setToolbar]=useState<ToolbarMode>(()=>readPref('toolbar','compact',asToolbar))
   const [outline,setOutline]=useState(false)
   const [reading,setReading]=useState(false)
@@ -352,6 +358,8 @@ function App(){
     document.addEventListener('keydown',handle);return()=>document.removeEventListener('keydown',handle)
   },[narrow,show])
   function updateWidthPreference(value:boolean){setFull(value);return tryWritePref('fullWidth',value)}
+  function updateDocumentWidth(value:DocumentWidthPercent){if(!isDocumentWidthPercent(value))return false;setDocumentWidthPercent(value);return tryWritePref('documentWidthPercent',value)}
+  function updateWidthTransparency(value:number){if(!isWidthPreviewTransparency(value))return false;setWidthPreviewTransparency(value);return tryWritePref('widthPreviewTransparency',value)}
   function updateToolbarPreference(value:ToolbarMode){setToolbar(value);return tryWritePref('toolbar',value)}
   if (ws.loading || ws.fatal) return <div className="empty">
     <BrandMark size={44} /><h1>LocalMD</h1>
@@ -390,11 +398,11 @@ function App(){
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
       {!!ws.catalog.pathConflicts?.length&&<PathConflictNotice rows={ws.catalog.pathConflicts}/>}
       {!focusMode&&<Tabs/>}
-      {doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>
-    <Dialogs onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}} preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference}}/>
+    <Dialogs onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}} preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference,documentWidthPercent,setDocumentWidthPercent:updateDocumentWidth,widthPreviewTransparency,setWidthPreviewTransparency:updateWidthTransparency,widthMetrics:widthMeasurement?.docId===doc?.id&&widthMeasurement?.value.mode===doc?.mode&&widthMeasurement?.value.reading===reading?widthMeasurement.value:undefined}}/>
     {ws.notice&&<Toast notice={ws.notice}/>}
   </div>
 }

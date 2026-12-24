@@ -80,7 +80,7 @@ try{
       const opener=(await sidebarSettings.isVisible())?sidebarSettings:page.getByRole('button',{name:'更多',exact:true})
       const originalOpener=await opener.elementHandle()
       const dialog=await open(page)
-      const names=['外观','编辑与保存','工作区','文档目录','存储与维护','局域网与服务']
+      const names=['外观','编辑区宽度','编辑与保存','工作区','文档目录','存储与维护','局域网与服务']
       const nav=dialog.getByRole('tablist',{name:'设置分类',exact:true})
       const tab=name=>nav.getByRole('tab',{name,exact:true})
       const panel=name=>dialog.getByRole('tabpanel',{name,exact:true})
@@ -113,7 +113,7 @@ try{
       const labelBoxes=await dialog.locator('.settings-option').evaluateAll(labels=>labels.map(el=>el.getBoundingClientRect().height))
       assert.ok(labelBoxes.length>0 && labelBoxes.every(h=>h>=(width<570 ? 44 : 36)),'radio option minimum height')
       for(const name of ['全宽显示','允许局域网访问']){
-        if(name==='允许局域网访问')await select('局域网与服务')
+        await select(name==='允许局域网访问'?'局域网与服务':'编辑区宽度')
         const sw=dialog.getByRole('switch',{name,exact:true})
         assert.ok((await sw.boundingBox()).height>=(width<570 ? 44 : 36),name+' switch minimum height')
       }
@@ -142,12 +142,16 @@ try{
       if(width<=640){
         const bounds=await nav.getByRole('tab').evaluateAll(items=>items.map(i=>{const b=i.getBoundingClientRect();return [b.x,b.y,b.width,b.height]}))
         assert.deepEqual(bounds.slice(0,3).map(b=>b[1]),Array(3).fill(bounds[0][1]))
-        assert.deepEqual(bounds.slice(3).map(b=>b[1]),Array(3).fill(bounds[3][1]))
+        assert.deepEqual(bounds.slice(3,6).map(b=>b[1]),Array(3).fill(bounds[3][1]))
+        assert.ok(Math.abs(bounds[0][0]-bounds[6][0])<1 && bounds[6][1]>=bounds[3][1]+bounds[3][3],'seventh category starts a third row')
         for(let i=0;i<3;i++){
           assert.ok(Math.abs(bounds[i][0]-bounds[i+3][0])<1 && bounds[i+3][1]>=bounds[i][1]+bounds[i][3],'two rows share column baselines')
           await select(names[i]);await page.keyboard.press('ArrowDown');await panel(names[i+3]).waitFor()
           await page.keyboard.press('ArrowUp');await panel(names[i]).waitFor()
         }
+        await select(names[3]);await page.keyboard.press('ArrowDown');await panel(names[6]).waitFor()
+        await page.keyboard.press('ArrowDown');await panel(names[0]).waitFor()
+        await page.keyboard.press('ArrowUp');await panel(names[6]).waitFor()
       }
       await select('编辑与保存')
       await panel('编辑与保存').getByText(/每篇 73 个版本/).waitFor()
@@ -238,7 +242,7 @@ try{
         for(const [w,orientation,arrow] of [[640,'horizontal','ArrowRight'],[641,'vertical','ArrowDown']]){
           await page.setViewportSize({width:w,height:650}); await select('外观')
           assert.equal(await nav.getAttribute('aria-orientation'),orientation)
-          await page.keyboard.press(arrow); await panel('编辑与保存').waitFor()
+          await page.keyboard.press(arrow); await panel('编辑区宽度').waitFor()
         }
         await page.setViewportSize({width,height}); assert.deepEqual(await dialog.boundingBox(),box)
       }
@@ -258,9 +262,11 @@ try{
     let dialog=await open(page)
     await dialog.getByRole('radio',{name:'深色',exact:true}).click()
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark')
+    await dialog.getByRole('tab',{name:'编辑区宽度',exact:true}).click()
     const toggle=dialog.getByRole('switch',{name:'全宽显示'})
     await toggle.click()
     await frame.locator('html[data-width="full"]').waitFor({state:'attached'})
+    await dialog.getByRole('tab',{name:'外观',exact:true}).click()
     await dialog.getByRole('radio',{name:'工作区首页',exact:true}).click()
     await page.waitForFunction(()=>!new URL(location.href).searchParams.has('doc'))
     await dialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()
@@ -274,8 +280,9 @@ try{
     await frame.locator('html[data-width="full"][data-toolbar="hidden"]').waitFor({state:'attached'})
     dialog=await open(page)
     assert.equal(await dialog.getByRole('radio',{name:'深色',exact:true}).isChecked(),true)
-    assert.equal(await dialog.getByRole('switch',{name:'全宽显示'}).getAttribute('aria-checked'),'true')
     assert.equal(await dialog.getByRole('radio',{name:'工作区首页',exact:true}).isChecked(),true)
+    await dialog.getByRole('tab',{name:'编辑区宽度',exact:true}).click()
+    assert.equal(await dialog.getByRole('switch',{name:'全宽显示'}).getAttribute('aria-checked'),'true')
     await dialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()
     assert.equal(await dialog.getByRole('radio',{name:'隐藏',exact:true}).isChecked(),true)
     await page.keyboard.press('Escape')
@@ -296,12 +303,15 @@ try{
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
     await dialog.getByText(/浏览器未保存/).waitFor()
     assert.equal(await dialog.getByText(/界面偏好只保存在此浏览器/).count(),0,'failed storage replaces the default note')
+    await dialog.getByRole('tab',{name:'编辑区宽度',exact:true}).click()
     await dialog.getByRole('switch',{name:'全宽显示'}).click()
+    assert.equal(await dialog.getByText(/浏览器未保存/).count(),0,'unrelated width category has no theme write error')
+    await dialog.getByRole('tab',{name:'外观',exact:true}).click()
     await dialog.getByText(/主题：浅色.*浏览器未保存/).waitFor()
     if(out)await page.screenshot({path:path.join(out,'storage-failed.png'),animations:'disabled'})
     await page.setViewportSize({width:320,height:568})
     const warningBox=await dialog.boundingBox()
-    for(const name of ['文档目录','工作区','存储与维护','局域网与服务','编辑与保存','外观']){
+    for(const name of ['文档目录','工作区','存储与维护','局域网与服务','编辑区宽度','编辑与保存','外观']){
       await dialog.getByRole('tab',{name,exact:true}).click()
       assert.deepEqual(await dialog.boundingBox(),warningBox,'storage warning does not resize the modal')
       if(name==='外观')await dialog.getByText(/浏览器未保存/).waitFor()

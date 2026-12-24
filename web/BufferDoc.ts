@@ -1,4 +1,4 @@
-import type { DraftResult } from '../src/contracts'
+import type { ActiveRenameProof, DraftResult } from '../src/contracts'
 import { workspace } from './workspace'
 import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload,
   type Draft, type Entry, type Lease, type Mode, type Snapshot } from './api'
@@ -11,6 +11,39 @@ type LeaseWait = 'none' | 'occupied' | 'retry' | 'blocked'
 // never turn an uncertain renewal into a forced takeover or a replayed save.
 const temporarilyUnavailable = (error: unknown) => error instanceof TypeError ||
   (error instanceof ApiError && (error.status >= 500 || error.status === 408 || error.status === 429))
+
+// A small exact-ticket record, not a reference to a closed document's text.
+export type ClosingLeaseTicket={docId:string;tabId:string;token:string}
+export type ClosingLeaseResult='released'|'retry'|'auth'
+export const closingLeaseMessage=(state:ClosingLeaseResult)=>state==='auth'
+  ? '会话已失效，无法核对上次编辑权。请通过启动脚本重新打开。'
+  : '标签已关闭，但编辑权释放尚未确认。网络恢复后请重试。'
+export async function releaseClosingTicket(ticket:ClosingLeaseTicket,attempts=2):Promise<ClosingLeaseResult>{
+  for(let attempt=0;attempt<attempts;attempt++){
+    try{
+      await api(docPath(ticket.docId)+'/lease','POST',{action:'release',tabId:ticket.tabId,token:ticket.token},true,AbortSignal.timeout(1500))
+      return 'released'
+    }catch(error){
+      // The returned token may have already been released, expired, or been
+      // superseded by another owner. Never release that other owner's token.
+      if(error instanceof ApiError){
+        if(error.code==='LEASE_LOST')return 'released'
+        if(error.status===401)return 'auth'
+      }
+      if(!temporarilyUnavailable(error)&&!(error instanceof DOMException&&error.name==='TimeoutError'))break
+    }
+  }
+  return 'retry'
+}
+
+type EditorCheckpoint={docId:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}
+function checkpointEditor(docId:string){
+  return new Promise<void>((resolve,reject)=>{
+    const detail:EditorCheckpoint={docId,handled:false,resolve,reject}
+    window.dispatchEvent(new CustomEvent('localmd:editor-checkpoint',{detail}))
+    if(!detail.handled)reject(new Error('编辑器尚未就绪，请稍后重试重命名。'))
+  })
+}
 
 export class BufferDoc {
   lazy = false
@@ -32,6 +65,7 @@ export class BufferDoc {
   acquiring = false
   saving = false
   recycling = false
+  renaming = false
   private restoring = false
   uploading = 0
   composing = false
@@ -126,7 +160,7 @@ export class BufferDoc {
 
   async acquire(takeover = false) {
     if (workspace.leasesSuspended || this.acquiring || this.recycling || this.missing || this.currentDisk.access !== 'edit') return
-    if (this.lease || (takeover && !this.canTakeover)) return
+    if (this.lease || this.renaming || (takeover && !this.canTakeover)) return
     if (this.saving || this.composing) {
       if (!takeover) this.waiting('retry', '当前操作结束后将重新核对编辑权。')
       workspace.update()
@@ -141,6 +175,11 @@ export class BufferDoc {
       !workspace.leasesSuspended && !this.missing && !this.recycling && workspace.tabs.includes(this)
     const accepts = (lease: Lease) => eligible() && lease.epoch >= request.minimumEpoch
     try {
+      if(!takeover){
+        const closed=await workspace.retryOwnClosingLease(this.id)
+        if(!eligible())return
+        if(closed!=='released'){this.waitForClosedLease(closed);return}
+      }
       const lease = await api<Lease>(this.url + '/lease', 'POST', { action: takeover ? 'takeover' : 'acquire', tabId: request.tabId })
       // Do not expose the token to an editor before reconciling what happened
       // while the request was in flight. Release only this exact returned grant.
@@ -220,27 +259,16 @@ export class BufferDoc {
   private returnLease(lease: Lease, tabId: string) {
     return api(this.url + '/lease', 'POST', { action: 'release', tabId, token: lease.token }, true).catch(() => {})
   }
-  // In-page close can be followed immediately by rename or reopen. Wait
-  // only for the precise token and tab that this buffer actually held.
-  private async returnClosedLease(lease:Lease,tabId:string) {
-    for(let attempt=0;attempt<2;attempt++){
-      try {
-        await api(this.url+'/lease','POST',{action:'release',tabId,token:lease.token},true,AbortSignal.timeout(1500))
-        return true
-      }catch(error){
-        // The old token is already gone, or has been superseded. A genuine
-        // foreign owner is still checked independently by subsequent actions.
-        if(error instanceof ApiError && error.code==='LEASE_LOST')return true
-        if(!temporarilyUnavailable(error) && !(error instanceof DOMException && error.name==='TimeoutError'))return false
-      }
-    }
-    return false
+  waitForClosedLease(state:ClosingLeaseResult){
+    this.waiting(state==='auth'?'blocked':'retry',closingLeaseMessage(state))
+    workspace.update()
   }
-  release(persisted = false, confirmedClose = false): Promise<boolean> {
-    const acknowledgements:Promise<boolean>[]=[]
-    const giveBack=(lease:Lease,tabId:string)=>{
-      if(confirmedClose)acknowledgements.push(this.returnClosedLease(lease,tabId))
-      else void this.returnLease(lease,tabId)
+  // Invalidate the local generation synchronously before giving back only
+  // those concrete leases it held. Keep the small tickets for confirmed close.
+  takeClosingLeases(persisted=false):ClosingLeaseTicket[]{
+    const tickets:ClosingLeaseTicket[]=[]
+    const collect=(lease:Lease,tabId:string)=>{
+      if(!tickets.some(t=>t.token===lease.token&&t.tabId===tabId))tickets.push({docId:this.id,token:lease.token,tabId})
     }
     ++this.leaseGeneration
     this.pendingOrdinaryLease = persisted && (!!this.lease || this.acquiring || this.pendingOrdinaryLease)
@@ -249,15 +277,49 @@ export class BufferDoc {
     if (!persisted) this.waiting('none')
     const pending = this.pendingLease
     if (pending?.grant) {
-      giveBack(pending.grant, pending.tabId)
+      collect(pending.grant,pending.tabId)
       pending.grant = undefined
     }
-    if (this.lease) {
-      giveBack(this.lease, this.tabId)
-      this.lease = undefined
+    if(this.lease){collect(this.lease,this.tabId);this.lease=undefined}
+    this.tabId=crypto.randomUUID()
+    return tickets
+  }
+  release(persisted=false) {
+    for(const ticket of this.takeClosingLeases(persisted))
+      void api(docPath(ticket.docId)+'/lease','POST',{action:'release',tabId:ticket.tabId,token:ticket.token},true).catch(()=>{})
+  }
+
+  /** Confirm the most recent editor input and the exact durable draft before
+   * changing only the path of this open document. Keep its existing lease. */
+  async renameOpen<T>(perform:(proof:ActiveRenameProof)=>Promise<T>){
+    if(!this.editable||workspace.closingBusy(this)||workspace.closeReview)
+      throw new Error('当前文档正在输入、保存、核对或只读，请完成操作后重命名。')
+    this.renaming=true
+    this.cancelTimers()
+    workspace.update()
+    try{
+      // The native modal owns input; still accept a queued iframe change until
+      // its checkpoint reply arrives on the very same ordered MessagePort.
+      if(workspace.active===this)await checkpointEditor(this.id)
+      const {seq,branch,disk,text,lease}=this,tabId=this.tabId
+      if(!lease||this.composing||!this.editable)throw new Error('文档或编辑权已变化，请重新核对后重命名。')
+      const dirty=disk.text!==text
+      if((dirty||seq>0&&this.draftSeq!==seq)&&(!await this.flush()||this.draftSeq!==seq))
+        throw new Error('最新草稿尚未可靠保存。已保留编辑标签，请重试。')
+      if(this.seq!==seq||this.branch!==branch||this.disk.baseRev!==disk.baseRev||this.text!==text||
+          this.lease?.token!==lease.token||this.tabId!==tabId||!this.editable||this.composing||
+          !workspace.tabs.includes(this)||this.saving||this.uploading||
+          (dirty&&(this.draftSeq!==seq||this.draftError)))
+        throw new Error('文档内容或编辑权已变化。未重命名，请稍后重试。')
+      return await perform({...lease,tabId,branch,editSeq:seq,baseRev:disk.baseRev,dirty})
+    } finally {
+      this.renaming=false
+      if(workspace.tabs.includes(this)){
+        if(this.needsCheck)void this.check()
+        if(this.dirty||this.draftSeq!==this.seq&&this.seq>0)this.schedule()
+      }
+      workspace.update()
     }
-    this.tabId = crypto.randomUUID()
-    return Promise.all(acknowledgements).then(results=>results.every(Boolean))
   }
 
   /** Keep this buffer mounted until the server has actually moved the original. */
@@ -314,7 +376,7 @@ export class BufferDoc {
       await this.checking
       return this.checking ?? this.check()
     }
-    if (this.saving || this.checking || this.composing) {
+    if (this.saving || this.checking || this.composing || this.renaming) {
       this.needsCheck = true
       return this.checking
     }
@@ -323,7 +385,7 @@ export class BufferDoc {
       this.checking = undefined
       this.tryOrdinaryLease()
       workspace.update()
-      if (this.needsCheck && !this.saving && !this.composing) void this.check()
+      if (this.needsCheck && !this.saving && !this.composing && !this.renaming) void this.check()
     })
     return this.checking
   }
@@ -389,7 +451,7 @@ export class BufferDoc {
   schedule() {
     clearTimeout(this.saveTimer)
     clearTimeout(this.draftTimer)
-    if (this.composing) return
+    if (this.composing||this.renaming) return
     const cfg = workspace.session.save
     this.draftTimer = window.setTimeout(() => void this.flush(), cfg.draftDelayMs)
     this.maxDraftTimer ??= window.setTimeout(() => void this.flush(), cfg.draftMaxWaitMs)
@@ -471,6 +533,7 @@ export class BufferDoc {
     }
   }
   async save(restore?: { version: string; text: string }) {
+    if(this.renaming)return false
     if (this.saving) { if (!restore) this.queuedSave = true; return false }
     if (this.conflict) { if (workspace.active === this) workspace.dialog('conflict'); return false }
     if (!this.lease || !this.editable || this.composing || this.uploading) return false
@@ -546,7 +609,7 @@ export class BufferDoc {
   }
 
   async putImage(file: File) {
-    if (!this.lease || !this.editable) throw new Error('当前文档只读')
+    if (this.renaming||!this.lease || !this.editable) throw new Error('当前文档只读或正在重命名')
     this.uploading++
     clearTimeout(this.saveTimer)
     workspace.update()

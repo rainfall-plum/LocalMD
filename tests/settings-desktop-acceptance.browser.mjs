@@ -49,7 +49,7 @@ const browserOpts = { headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE
   ? { executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE } : { channel:process.env.BROWSER_CHANNEL || 'chrome' }) }
 let browser, service, profile
 const fields = {
-  '外观':['theme','width','documentLinks'], '编辑与保存':['toolbar','markdownConversion','mode','size','original','draft','history'],
+  '外观':['theme','documentLinks'], '编辑区宽度':['width','documentWidthPercent','widthPreviewTransparency'], '编辑与保存':['toolbar','showHeadingActions','markdownConversion','mode','size','original','draft','history'],
   '工作区':[], '文档目录':['roots','scan','excludes'], '存储与维护':[], '局域网与服务':['lanAccess','access','config'],
 }
 
@@ -189,7 +189,7 @@ try {
       const shell=await d.boundingBox()
       assert.ok(shell.width>=780&&shell.width<=900&&shell.height>=500&&shell.height<=590,'desktop two-column proportions: '+JSON.stringify(shell))
       const measurements={}
-      for(const [name,slug] of [['外观','appearance'],['编辑与保存','editor'],['工作区','workspace'],['文档目录','documents'],['存储与维护','storage'],['局域网与服务','service']]){
+      for(const [name,slug] of [['外观','appearance'],['编辑区宽度','width'],['编辑与保存','editor'],['工作区','workspace'],['文档目录','documents'],['存储与维护','storage'],['局域网与服务','service']]){
         const trigger=nav.getByRole('tab',{name,exact:true})
         await trigger.click()
         const body=d.getByRole('tabpanel',{name,exact:true})
@@ -203,7 +203,8 @@ try {
         const design=await body.evaluate(body=>{
           const nav=body.parentElement.querySelector('[role=tablist]'), title=body.querySelector('h3')
           const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}}
-          return {nav:box(nav),content:box(body),title:box(title),buttons:[...nav.querySelectorAll('button')].map(box),
+          const headingBox=box(title),style=getComputedStyle(title);headingBox.left+=parseFloat(style.paddingLeft);headingBox.right-=parseFloat(style.paddingRight)
+          return {nav:box(nav),content:box(body),title:headingBox,buttons:[...nav.querySelectorAll('button')].map(box),
             facts:[...body.querySelectorAll('.settings-fact')].map(row=>({row:box(row),label:box(row.querySelector('dt')),value:box(row.querySelector('dd'))})),
             rows:[...body.querySelectorAll('.settings-row')].map(row=>({row:box(row),label:box(row.querySelector('.settings-row-label')),control:box(row.lastElementChild)}))}
         })
@@ -271,7 +272,9 @@ try {
   assert.equal(await plain.isEnabled(),false); assert.equal(await plain.isChecked(),false)
   await plain.evaluate(e=>{e.disabled=false})
   for(const name of ['浅色','深色','跟随系统','深色']){ await radio(name).click(); assert.ok(await radio(name).isChecked()) }
+  await d.getByRole('tab',{name:'编辑区宽度',exact:true}).click()
   await sw().focus(); await p.keyboard.press('Space')
+  await d.getByRole('tab',{name:'外观',exact:true}).click()
   await radio('工作区首页').click()
   await p.waitForFunction(()=>!new URL(location.href).searchParams.has('doc'))
   await d.getByRole('button',{name:'使用配置默认值'}).click()
@@ -293,6 +296,7 @@ try {
   service=await startService(); profile=await makeProfile(); p=await app(profile); d=await open(p)
   assert.equal(processes.length,2); assert.notEqual(processes[0],processes[1])
   assert.ok(await radio('深色').isChecked()); assert.ok(await radio('工作区首页').isChecked())
+  await d.getByRole('tab',{name:'编辑区宽度',exact:true}).click()
   assert.equal(await sw().getAttribute('aria-checked'),'true'); await d.getByRole('tab',{name:'编辑与保存',exact:true}).click(); assert.ok(await radio('完整').isChecked())
   await p.frameLocator('iframe').locator('html[data-width="full"][data-toolbar="full"]').waitFor({state:'attached'})
   await p.keyboard.press('Escape'); await d.waitFor({state:'hidden'})
@@ -301,7 +305,7 @@ try {
   assert.ok(await p.locator('.file-row').filter({hasText:'工作记录'}).first().isVisible())
   assert.equal(await fs.readFile(note,'utf8'),content)
   assert.deepEqual(errors,[]); assert.deepEqual(network,[])
-  console.log('Settings desktop acceptance: 36 category/theme/size combinations, control states, keyboard, close/focus, long policy, same-profile browser + fixture-server process restart passed.')
+  console.log('Settings desktop acceptance: 42 category/theme/size combinations, control states, keyboard, close/focus, long policy, same-profile browser + fixture-server process restart passed.')
 } finally {
   try {
     if(out)await fs.writeFile(path.join(out,'acceptance.json'),JSON.stringify({geometry,interactions,processes,errors,network},null,2))

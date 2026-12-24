@@ -102,7 +102,26 @@ async function port(n=0){const s=net.createServer();await new Promise((r,j)=>s.o
   })
   assert.equal(r.status,409,JSON.stringify(r));assert.ok(['OTHER_FILES','SOURCE_CHANGED'].includes(r.code));assert.deepEqual(await fs.readFile(preserved),originals.get(changedRel));await exact(current+'/'+changedRel,replaceBody);await absent(replacementTarget);assert.equal((await prefState()).revision,rev)
   results.push({case:'source-member-replaced-during-retry',...r,oldBytesAndReplacementPreserved:true,targetAbsent:true,replacementWitness})
-  await fs.unlink(changedPath);await fs.rename(preserved,changedPath);await at(current+'/'+changedRel);assert.equal(await confirm(current),rev)
+  await fs.unlink(changedPath);await fs.rename(preserved,changedPath)
+  // The external restore is not an API transaction: a catalog snapshot can
+  // briefly predate the completed watch reconciliation. Wait for the exact
+  // original physical identity to be readable, not merely for any file path.
+  const restoredId=ids.get(changedRel),restoredAt=performance.now(),restoreAttempts=[]
+  let restored
+  for(;;){
+    const located=await find(current+'/'+changedRel)
+    if(located?.docId===restoredId){
+      const state=await call(doc(restoredId))
+      restoreAttempts.push({id:located.docId,status:state.status})
+      if(state.status===200){restored=state.j;break}
+      assert.equal(state.status,404,'unexpected error while reconciling the restored physical file')
+    }else restoreAttempts.push({id:located?.docId??null})
+    assert.ok(performance.now()-restoredAt<5000,'original identity not restored: '+JSON.stringify(restoreAttempts))
+    await sleep(120)
+  }
+  assert.equal(restored.text,originals.get(changedRel).toString('utf8').replace(/^\uFEFF/,'').replaceAll('\r\n','\n'))
+  assert.equal(await confirm(current),rev)
+  results.push({case:'restored-original-identity',id:restoredId,ms:Math.round(performance.now()-restoredAt),attempts:restoreAttempts,exactText:true,originalBytesAndDraftsVerified:true})
   for(let i=0;i<10;i++){const next='连续批量 '+i;r=await renameCall(current,next);assert.equal(r.status,200,JSON.stringify(r));current=next;assert.equal(await confirm(current),++rev);results.push({case:'fast-repeat-'+i,...r})}
   // Ordinary case-only directory rename uses NTFS same-entity verification.
   r=await renameCall(current,'CASE_FOLDER');assert.equal(r.status,200);current='CASE_FOLDER';assert.equal(await confirm(current),++rev)

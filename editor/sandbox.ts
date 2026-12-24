@@ -16,6 +16,8 @@ import { annotateContextPanel, fitSuggestion, installNativePopovers } from './na
 import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds'
 import { createPresentation } from './presentation'
 import {hasPossibleHeadingId,previewHeadingIds} from './document-anchors'
+import {changeHeadingLevels,sameHeadingDocument,type HeadingAction} from './heading-levels'
+import {adjustHeadingDom} from './heading-dom'
 import type { Mode } from './Editor'
 
 type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string }
@@ -40,7 +42,7 @@ const guard = document.getElementById('guard')!
 const root = document.getElementById('editor')!
 bridge.localFitSuggestion = fitSuggestion
 bridge.localContextPanel = annotateContextPanel
-const nativePopovers = installNativePopovers(root,e=>Boolean(editor?.vditor.hint.select(e,editor.vditor)))
+const nativePopovers = installNativePopovers(root,e=>Boolean(editor?.vditor.hint.select(e,editor.vditor)),runHeadingAction)
 let channel: MessagePort
 let contextWatch=0,contextSampleTimer:number|undefined
 let contextPointer:{x:number;y:number;buttons:number;time:number}|undefined
@@ -86,6 +88,13 @@ const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(d
 const folds=installFolds(root,()=>mode)
 let blocked = false
 let openingConversion: { original: string; normalized: string } | undefined
+let headingBaseline: {rev:string;text:string} | undefined
+let headingActionsShown=true,headingActionsBusy=false
+// Exact source aliases are needed only when rich serialization changes the
+// spelling of the heading or already accepted source formatting. They follow
+// the current undo stack and never outlive an editor mount. Refuse another
+// ambiguous action rather than evict an alias that undo may still require.
+const headingAliases=new Map<string,string>()
 let readOnly = true
 let composing = false
 let compositionEpoch = 0
@@ -389,12 +398,60 @@ function flush(serialized?: string) {
   const serializedValue = text(serialized)
   // Merely opening, leaving or saving a normalized preview is not an edit.
   // Undo back to that preview returns the exact original source too.
-  const value = openingConversion?.normalized === serializedValue ? openingConversion.original : serializedValue
+  const value = headingAliases.get(serializedValue) ?? (openingConversion?.normalized === serializedValue ? openingConversion.original : serializedValue)
   if (mode!=='sv' && ambiguousTableEdit && value!==source) { compareConversion(source,value);permissions();return }
   if (value !== source) {
     source = value
     channel.postMessage({type:'change', value})
   }
+}
+function headingSourceAliases(before:string, prior:string, after:string, next:string){
+  const aliases=new Map(headingAliases)
+  for(const [normalized,original] of [[before,prior],[after,next]] as const){
+    const old=aliases.get(normalized)??(openingConversion?.normalized===normalized?openingConversion.original:undefined)
+    if(old!==undefined&&old!==original)throw Error('无法无损保留标题的撤销记录，请切到分屏调整。')
+    if(normalized!==original)aliases.set(normalized,original)
+  }
+  let budget=0;for(const [a,b] of aliases)budget+=a.length+b.length
+  if(aliases.size>50||budget>16*1024*1024)throw Error('标题调整的原文保护记录已达上限，请切到分屏调整。')
+  return aliases
+}
+function runHeadingAction(action:HeadingAction){
+  if(!editor||blocked||readOnly||reading||loading||composing||headingActionsBusy||!headingActionsShown)return
+  // Settle native typing first, including a pending Vditor history snapshot.
+  flush()
+  if(blocked||!editor)return
+  const current=editor,v=current.vditor, prior=source, render=(md:string)=>v.lute.RenderJSON(md)
+  const snapshot=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+  const commitUndo=()=>{snapshot?.takePending?.(mode);snapshot?.addToUndoStack(v)}
+  let rollback:(()=>void)|undefined
+  try{
+    const result=changeHeadingLevels(prior,headingBaseline?.text,action,render)
+    const note=result.unmatched?'；'+result.unmatched+' 个无法确认原级别的标题保留现状':''
+    if(!result.changed){current.tip('没有需要调整的标题'+note,2500);return}
+    if(mode==='sv'){
+      const area=v.sv!.element,start=area.selectionStart,end=area.selectionEnd,direction=area.selectionDirection,top=area.scrollTop
+      commitUndo()
+      current.setValue(result.text,false)
+      area.focus({preventScroll:true});area.setSelectionRange(result.mapPosition(start),result.mapPosition(end),direction);area.scrollTop=top
+      commitUndo();flush()
+    }else{
+      const oldNormalized=text(),pane=v[mode]!.element
+      if(ambiguousTableEdit)throw Error('当前 Markdown 格式尚未确认，原文未修改。')
+      const projected=mode==='ir'?v.lute.Md2VditorIRDOM(result.text):v.lute.Md2VditorDOM(result.text)
+      commitUndo()
+      const dom=adjustHeadingDom(pane,projected,result.levels,mode==='ir');rollback=dom.rollback
+      const normalized=text()
+      if(ambiguousTableEdit||!sameHeadingDocument(oldNormalized,normalized,result.levels,render))throw Error('编辑区不能无损显示此标题调整，原文未修改；请切到分屏处理。')
+      const aliases=headingSourceAliases(oldNormalized,prior,normalized,result.text)
+      ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+      dom.focus();commitUndo()
+      headingAliases.clear();aliases.forEach((original,key)=>headingAliases.set(key,original))
+      source=result.text;rollback=undefined
+      channel.postMessage({type:'change',value:source})
+    }
+    current.tip('已调整 '+result.changed+' 个标题'+note,2500)
+  }catch(e){rollback?.();current.tip(e instanceof Error?e.message:String(e),4200)}
 }
 function permissions() {
   if (!editor) return
@@ -410,6 +467,7 @@ function permissions() {
   }
   root.classList.toggle('locked', readOnly || blocked)
   guard.hidden = !blocked || readOnly
+  nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||loading||composing)
 }
 function compareConversion(before: string, after: string) {
   blocked = before !== after
@@ -469,6 +527,8 @@ function mount(state: State) {
   const localEpoch = ++epoch
   if(state.value!==undefined && state.value!==source)folds.reset()
   source = state.value ?? source
+  if(!headingBaseline)headingBaseline={rev:'',text:source}
+  headingAliases.clear()
   openingConversion = undefined
   mode = state.mode
   document.documentElement.dataset.mode=mode
@@ -529,6 +589,7 @@ function mount(state: State) {
         if(reading)syncReader()
         presentation.ready()
         nativePopovers.decorate()
+        nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||composing)
         channel.postMessage({type:'ready'})
         if (latestState) { const next = latestState; latestState = undefined; mount(next) }
         deliverEditorJump()
@@ -572,9 +633,23 @@ window.addEventListener('message', e => {
     else if(data.type==='restoreTakeoverFocus' && readOnly && Number.isFinite(data.until))presentation.restoreTakeoverFocus(data.until)
     else if(data.type==='cancelTakeoverFocus')presentation.cancelTakeoverFocus()
     else if(data.type==='contextWatch')watchContextPointer(data.id)
+    else if(data.type==='headingBaseline'){
+      if(typeof data.rev==='string'&&typeof data.text==='string')headingBaseline={rev:data.rev,text:data.text}
+    }else if(data.type==='headingOptions'){
+      headingActionsShown=data.show!==false;headingActionsBusy=!!data.busy
+      nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||loading||composing)
+    }
     else if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }
+    } else if (data.type==='checkpoint'&&typeof data.id==='string') {
+      // Host has a native modal open. Serialize any final input or code
+      // property edit before acknowledging, on the same ordered port.
+      try{
+        if(!loading&&!blocked&&!composing&&editor&&!readOnly){commitCodeLanguageDraft();flush()}
+        channel.postMessage({type:'checkpoint',id:data.id,ok:!!editor&&!loading&&!blocked&&!composing})
+      }catch(error){report(error);channel.postMessage({type:'checkpoint',id:data.id,ok:false})}
     } else if (data.type === 'appearance') {
+      if(data.widthOnly===true){presentation.setWidthPercent(data.documentWidthPercent);return}
       const changed=reading!==!!data.reading
       reading=!!data.reading
       presentation.apply(data)

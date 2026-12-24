@@ -1,3 +1,4 @@
+import {isContentWidthMetrics,type ContentWidthMetrics,type DocumentWidthPercent} from '../shared/documentWidth'
 import { useEffect, useRef, useState } from 'react'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import './frame.css'
@@ -8,6 +9,8 @@ export interface EditorAppearance {
   resolvedTheme?: 'light' | 'dark'
   reading?: boolean
   fullWidth?: boolean
+  documentWidthPercent?:DocumentWidthPercent
+  onContentWidth?:(value:ContentWidthMetrics)=>void
   toolbar?: ToolbarMode
   outlineOpen?: boolean
 }
@@ -24,6 +27,9 @@ export interface EditorProps extends EditorAppearance {
   mode: Mode
   readOnly: boolean
   allowMarkdownConversion: boolean
+  headingBaseline?: {rev:string;text:string}
+  showHeadingActions?:boolean
+  headingActionsBusy?:boolean
   onChange: (value: string) => void
   onSave: () => void
   onUpload: (file: File) => Promise<string>
@@ -52,6 +58,32 @@ function IsolatedEditor(props: EditorProps) {
   const launcher = useRef<HTMLElement | null>(null)
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
+  const checkpoint=useRef<{id:string;finish:(ok:boolean)=>void}|undefined>(undefined)
+
+  useEffect(()=>{
+    const listener=(event:Event)=>{
+      const detail=(event as CustomEvent<{docId:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}>).detail
+      if(!detail||detail.docId!==latest.current.docId)return
+      detail.handled=true
+      if(failed){detail.resolve();return} // controlled fallback textarea updates the host directly
+      if(!ready||!port.current||checkpoint.current){
+        detail.reject(new Error('编辑器尚未就绪，请稍后重试重命名。'));return
+      }
+      const id=crypto.randomUUID()
+      const finish=(ok:boolean)=>{
+        if(checkpoint.current?.id!==id)return
+        checkpoint.current=undefined
+        clearTimeout(timer)
+        if(ok)detail.resolve()
+        else detail.reject(new Error('尚未确认编辑区最新内容。请完成正在输入或格式转换的内容后重试。'))
+      }
+      const timer=window.setTimeout(()=>finish(false),4000)
+      checkpoint.current={id,finish}
+      port.current.postMessage({type:'checkpoint',id})
+    }
+    window.addEventListener('localmd:editor-checkpoint',listener)
+    return ()=>{window.removeEventListener('localmd:editor-checkpoint',listener);checkpoint.current?.finish(false)}
+  },[ready,failed])
 
   useEffect(() => {
     if (ready || failed) return
@@ -74,6 +106,9 @@ function IsolatedEditor(props: EditorProps) {
     last.current = props.value
     port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, allowMarkdownConversion: props.allowMarkdownConversion, value })
   }, [props.mode, props.readOnly, props.allowMarkdownConversion, props.value])
+
+  useEffect(()=>{port.current?.postMessage({type:'headingBaseline',...props.headingBaseline})},[props.headingBaseline?.rev,props.headingBaseline?.text])
+  useEffect(()=>{port.current?.postMessage({type:'headingOptions',show:props.showHeadingActions!==false,busy:!!props.headingActionsBusy})},[props.showHeadingActions,props.headingActionsBusy])
 
   // A host dialog can restore the sandbox frame, but not its inner button.
   // Only hand focus back while this document still owns the returned frame.
@@ -124,12 +159,19 @@ function IsolatedEditor(props: EditorProps) {
     return ()=>window.removeEventListener('localmd:writing',writingOptions)
   },[])
   function appearance(p: EditorProps) {
-    return {type:'appearance', reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,
+    return {type:'appearance', reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,documentWidthPercent:p.documentWidthPercent,
       toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch,canExitMode:!!p.onExitMode,accessNote:p.accessNote??'',canAccessCopy:!!p.onAccessCopy,canTakeover:!!p.onAccessTakeover}
   }
   useEffect(() => {
     port.current?.postMessage(appearance(latest.current))
   }, [props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch,!!props.onExitMode,props.accessNote,!!props.onAccessCopy,!!props.onAccessTakeover])
+
+  // Slider drags are appearance-only and coalesced per animation frame.
+  // They never change document state, edit access or the undo stack.
+  useEffect(()=>{
+    const id=requestAnimationFrame(()=>port.current?.postMessage({type:'appearance',widthOnly:true,documentWidthPercent:latest.current.documentWidthPercent}))
+    return ()=>cancelAnimationFrame(id)
+  },[props.documentWidthPercent])
 
   // A sandbox document's clicks do not bubble to its host. While its outline
   // is open, dismiss on a real host click without eating the click or focus.
@@ -165,6 +207,7 @@ function IsolatedEditor(props: EditorProps) {
 
   function connect(target: Window | null) {
     if (!target) return
+    checkpoint.current?.finish(false)
     port.current?.close()
     port.current = null
     initialMount.current=true
@@ -177,6 +220,8 @@ function IsolatedEditor(props: EditorProps) {
         port.current = client
         writingOptions()
         client.postMessage(appearance(current))
+        client.postMessage({type:'headingBaseline',...current.headingBaseline})
+        client.postMessage({type:'headingOptions',show:current.showHeadingActions!==false,busy:!!current.headingActionsBusy})
         last.current = current.value
         client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly, allowMarkdownConversion: current.allowMarkdownConversion})
         if(contextWatch.current)client.postMessage({type:'contextWatch',id:contextWatch.current})
@@ -192,6 +237,7 @@ function IsolatedEditor(props: EditorProps) {
             frame.dispatchEvent(new CustomEvent('localmd:context-pointer',{detail:{watch:id,x,y,buttons,time}}))
           return
         }
+        case 'contentWidth': if(isContentWidthMetrics(data))current.onContentWidth?.(data);return
         case 'outlineToggle':
           if(typeof data.open==='boolean'){
             current.onOutlineToggle?.(data.open)
@@ -230,6 +276,11 @@ function IsolatedEditor(props: EditorProps) {
             current.onChange(data.value)
           }
           return
+        case 'checkpoint': {
+          const pending=checkpoint.current
+          if(pending&&data.id===pending.id)pending.finish(data.ok===true)
+          return
+        }
         case 'composing': current.onComposing?.(!!data.active); return
         case 'save': if (!current.readOnly) current.onSave(); return
         case 'resource': {

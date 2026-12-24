@@ -16,10 +16,22 @@ export class Leases {
     try{return await next}finally{if(next===this.queues.get(id))this.queues.delete(id)}
   }
   private moving=new Set<string>()
-  async reserve<T>(ids:string[],action:()=>Promise<T>){
-    if(ids.some(id=>this.occupied(id)||this.moving.has(id)))fail(409,'BUSY','请先关闭相关编辑标签。')
+  async reserve<T>(ids:string[],action:()=>Promise<T>,editor?:{id:string;session:string;token:string;epoch:number;tabId:string}){
+    if(ids.some(id=>this.moving.has(id)))fail(409,'BUSY','文档正在执行文件操作，请稍后重试。')
+    if(editor){
+      if(ids.length!==1||ids[0]!==editor.id)fail(400,'EDITOR_RENAME','仅支持当前编辑文档重命名。')
+      // Caller holds the same document queue as saves and lease updates.
+      // Extend the exact existing reservation, never grant a new owner.
+      this.checkEditor(editor.id,editor.session,editor).expires=Date.now()+this.ttl
+    }else if(ids.some(id=>this.occupied(id)))
+      fail(409,'BUSY','文档仍有编辑权未释放。请先关闭相关编辑标签；若已关闭，请稍后重试。')
     for(const id of ids)this.moving.add(id)
     try{return await action()}finally{for(const id of ids)this.moving.delete(id)}
+  }
+  checkEditor(id:string,session:string,proof:{token:string;epoch:number;tabId:string}){
+    const lock=this.check(id,session,proof.token,proof.epoch)
+    if(lock.tabId!==proof.tabId)fail(423,'WRONG_TAB','标签页不匹配')
+    return lock
   }
   occupied(id:string){return (this.current.get(id)?.expires ?? 0)>Date.now()}
   check(id:string,session:string,token:unknown,epoch?:number){

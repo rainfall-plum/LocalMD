@@ -1,9 +1,10 @@
+import {documentColumnLimit} from '../shared/documentWidth'
 import {updateStandaloneImages} from './standalone-images'
 import {documentHeadings,headingTitle,installDocumentAnchors,revealHeading} from './document-anchors'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
-type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
+type Appearance = {reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
 export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined) {
   const html=document.documentElement
   const button=(label:string,fn:()=>void) => {
@@ -265,19 +266,42 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
       e.preventDefault();e.stopImmediatePropagation();emit({type:'exitMode'})
     }
   },true)
+  let widthFrame=0,lastWidth=''
+  function measureWidth(){
+    if(widthFrame)return
+    widthFrame=requestAnimationFrame(()=>{
+      widthFrame=0
+      const el=pane()
+      if(!el||!el.clientWidth||!el.getClientRects().length)return
+      const style=getComputedStyle(el), width=el.clientWidth, column=Math.max(0,Math.min(width,Math.round(width-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight))))
+      const mode=getMode(),reading=html.dataset.reading==='yes',signature=[width,column,mode,reading].join(':')
+      if(signature===lastWidth)return
+      lastWidth=signature;emit({type:'contentWidth',pane:width,column,mode,reading});mark()
+    })
+  }
+  function setWidthPercent(value:unknown){
+    const limit=documentColumnLimit(value),old=html.style.getPropertyValue('--body-max')
+    if(limit?old!==limit:old){
+      if(limit)html.style.setProperty('--body-max',limit);else html.style.removeProperty('--body-max')
+      // Heading nodes did not change. The measurement's animation frame
+      // updates outline selection using the existing cached heading nodes.
+    }
+    measureWidth()
+  }
   function apply(a:Appearance) {
     canExitMode=!!a.canExitMode
     const reader=a.reading?'yes':'no'
     if(html.dataset.reading!==reader)resetHeadings()
     html.dataset.reading=reader
     html.dataset.theme=a.theme==='dark'?'dark':'light';html.dataset.width=a.fullWidth?'full':'normal'
+    setWidthPercent(a.documentWidthPercent)
     html.dataset.toolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'
     accessNote.textContent=a.accessNote||'';accessNote.title=a.accessNote||''
     if (!a.canTakeover || reader==='yes') cancelTakeoverFocus()
     copyAction.hidden=!a.canAccessCopy;takeover.hidden=!a.canTakeover
     positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
   }
-  window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule()})
+  window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule();measureWidth()})
   window.addEventListener('pagehide',()=>{observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
   let pendingHandback: (()=>void)|undefined
   function cancelTakeoverFocus(){pendingHandback?.()}
@@ -308,5 +332,5 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     document.addEventListener('focusin',e=>{if(e.target!==document.body)cancel()},capture)
     atPaint()
   }
-  return {apply,schedule,resetHeadings,restoreTakeoverFocus,cancelTakeoverFocus,ready(){positionTools();schedule()}}
+  return {apply,setWidthPercent,schedule,resetHeadings,restoreTakeoverFocus,cancelTakeoverFocus,ready(){positionTools();schedule();measureWidth()}}
 }

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject, type CSSProperties } from 'react'
 import { X } from 'lucide-react'
 import { CopyPath } from './filePaths'
 import { workspace as ws } from './workspace'
@@ -8,9 +8,9 @@ const dismiss = () => ws.dialog()
 
 type PanelProps = {
   title: ReactNode; children: ReactNode; subtitle?: string; copySubtitle?: string; subtitleAction?: string; context?: string; wide?: boolean; variant?: 'settings' | 'confirm' | 'form' | 'search'
-  onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string; motionKey?: string; initialFocus?: RefObject<HTMLElement | null>; returnFocus?: RefObject<HTMLElement | null>
+  widthPreviewTransparency?:number; onDismiss?: () => void; lightDismiss?: boolean; leading?: ReactNode; badge?: ReactNode; focusKey?: string; motionKey?: string; initialFocus?: RefObject<HTMLElement | null>; returnFocus?: RefObject<HTMLElement | null>
 }
-export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey, motionKey = focusKey, initialFocus, returnFocus }: PanelProps) {
+export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, children, wide = false, variant, onDismiss = dismiss, lightDismiss = false, leading, badge, focusKey, motionKey = focusKey, initialFocus, returnFocus, widthPreviewTransparency }: PanelProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const pointerOutside = useRef(false)
@@ -49,6 +49,8 @@ export function Panel({ title, subtitle, copySubtitle, subtitleAction, context, 
     return x < b.left || x > b.right || y < b.top || y > b.bottom
   }
   return <dialog ref={ref} className={'md-panel' + (wide ? ' wide' : '') + (variant ? ' md-panel-' + variant : '')} aria-labelledby={id} aria-describedby={context ? id + '-context' : undefined}
+    data-width-preview={variant==='settings'&&widthPreviewTransparency!==undefined?'':undefined}
+    style={variant==='settings'&&widthPreviewTransparency!==undefined?{'--width-preview-transparency':widthPreviewTransparency+'%'} as CSSProperties:undefined}
     onCancel={e => { e.preventDefault(); onDismiss() }}
     onKeyDown={e => {
       // Handle keyboard dismissal before the browser's native close watcher.

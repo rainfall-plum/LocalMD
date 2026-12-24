@@ -1,6 +1,7 @@
 import {installActionTooltip} from './action-tooltip'
 import {anchorPanel,trackPanels,bindTableMoves} from './context-anchor'
 import {languagePicker} from './code-languages'
+import type {HeadingAction} from './heading-levels'
 
 // Adapt only Vditor-owned chrome, never Markdown or the rendered content.
 const describe = {
@@ -103,7 +104,9 @@ type HeadingSelection =
   | {surface:HTMLTextAreaElement; start:number; end:number; direction:'forward'|'backward'|'none'; line:string; value:string}
   | {surface:HTMLElement; range:Range; start:Node; end:Node; line:string}
 
-function installHeadingKeyboard(root:HTMLElement) {
+function installHeadingKeyboard(root:HTMLElement, runHeading:(action:HeadingAction)=>void) {
+  let showActions=true,busy=false
+  const actions:readonly [HeadingAction,string,string][]=[['promote','标题升档','升档'],['demote','标题降档','降档'],['reset','重置标题级别','重置']]
   const toolbarHeading='button[data-type=headings]', menuSelector='.vditor-hint:has(>button[data-tag=h1])'
   let prior:HeadingSelection|undefined
   let open:{trigger:HTMLButtonElement;menu:HTMLElement;selection:HeadingSelection;buttons:HTMLButtonElement[]}|undefined
@@ -154,8 +157,38 @@ function installHeadingKeyboard(root:HTMLElement) {
   }
   function sync(menu:HTMLElement,trigger:HTMLButtonElement){
     const expanded=menu.style.display==='block'
-    trigger.setAttribute('aria-expanded',String(expanded))
+    trigger.setAttribute('aria-expanded',String(expanded));trigger.parentElement?.querySelector('.lmd-heading-expand')?.setAttribute('aria-expanded',String(expanded))
+    if(expanded){
+      const box=menu.getBoundingClientRect(),parent=trigger.parentElement?.getBoundingClientRect()
+      const max=Math.max(32,Math.floor(innerHeight-box.top-8))+'px'
+      if(menu.style.maxHeight!==max)menu.style.maxHeight=max
+      if(parent){const left=Math.max(8-parent.left,Math.min(0,innerWidth-8-parent.left-box.width))+'px';if(menu.style.left!==left)menu.style.left=left}
+    }
     if(!expanded&&open?.menu===menu)reset()
+  }
+  const visibleRows=(menu:HTMLElement)=>Array.from(menu.querySelectorAll<HTMLButtonElement>('button[data-tag],button[data-lmd-heading-action]')).filter(b=>!b.hidden&&!b.disabled)
+  function updateOptions(){
+    const group=root.querySelector<HTMLElement>('.lmd-heading-actions'),expand=root.querySelector<HTMLButtonElement>('.lmd-heading-expand')
+    if(group){group.hidden=!showActions;group.querySelectorAll('button').forEach(b=>{b.hidden=!showActions;b.disabled=busy})}
+    if(expand){expand.hidden=!showActions;expand.disabled=locked()}
+    if(open){if(!showActions&&open.buttons.some(b=>b===document.activeElement&&b.hasAttribute('data-lmd-heading-action'))){open.trigger.focus({preventScroll:true});reset(true)}else open.buttons=visibleRows(open.menu)}
+  }
+  function openMenu(trigger:HTMLButtonElement,menu:HTMLElement,keyboard=false){
+    if(locked())return false
+    let selection=current()??prior
+    if(!valid(selection)){
+      const el=surface();if(!el)return false
+      el.focus({preventScroll:true})
+      if(!(el instanceof HTMLTextAreaElement)){const r=document.createRange();r.selectNodeContents(el);r.collapse(true);getSelection()?.removeAllRanges();getSelection()?.addRange(r)}
+      selection=current()
+    }
+    if(!valid(selection))return false
+    const buttons=visibleRows(menu)
+    if(!buttons.length)return false
+    root.querySelectorAll<HTMLElement>('.vditor-toolbar .vditor-hint').forEach(other=>{if(other!==menu)other.style.display='none'})
+    open={trigger,menu,buttons,selection};menu.style.display='block';sync(menu,trigger)
+    if(keyboard){const level=buttons.findIndex(btn=>btn.dataset.tag===selection.line);focusRow(level>=0?level:0)}
+    return true
   }
   function decorate(){
     const trigger=root.querySelector<HTMLButtonElement>(toolbarHeading)
@@ -165,10 +198,27 @@ function installHeadingKeyboard(root:HTMLElement) {
     menu.id='lmd-heading-levels';menu.setAttribute('role','menu');menu.setAttribute('aria-label','标题级别')
     trigger.setAttribute('aria-haspopup','menu');trigger.setAttribute('aria-controls',menu.id)
     menu.querySelectorAll('button[data-tag]').forEach(row=>row.setAttribute('role','menuitem'))
+    const group=document.createElement('div');group.className='lmd-heading-actions';group.setAttribute('role','group');group.setAttribute('aria-label','全文标题级别')
+    for(const [action,label,short] of actions){
+      const b=document.createElement('button');b.type='button';b.dataset.lmdHeadingAction=action;b.setAttribute('role','menuitem')
+      b.setAttribute('aria-label',label)
+      const full=document.createElement('span');full.className='lmd-heading-action-full';full.textContent=label
+      const compact=document.createElement('span');compact.className='lmd-heading-action-short';compact.textContent=short;compact.setAttribute('aria-hidden','true')
+      b.append(full,compact);group.append(b)
+    }
+    menu.append(group)
+    // Preserve H's existing remove-heading action while a small adjacent
+    // chevron makes its menu reachable from the middle of any heading.
+    const expand=document.createElement('button');expand.type='button';expand.className='lmd-heading-expand';expand.setAttribute('aria-label','展开标题级别菜单');expand.setAttribute('aria-haspopup','menu');expand.setAttribute('aria-controls',menu.id)
+    const icon=document.createElement('span');icon.setAttribute('aria-hidden','true');icon.textContent='⌄';expand.append(icon)
+    menu.after(expand);expand.addEventListener('mousedown',e=>e.preventDefault())
+    expand.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(menu.style.display==='block'){reset(true);menu.style.display='none'}else openMenu(trigger,menu,e.detail===0)})
+    updateOptions()
     observer=new MutationObserver(()=>sync(menu,trigger))
     observer.observe(menu,{attributes:true,attributeFilter:['style']})
     sync(menu,trigger)
   }
+  window.addEventListener('resize',()=>{const trigger=root.querySelector<HTMLButtonElement>(toolbarHeading),menu=trigger?.parentElement?.querySelector<HTMLElement>(menuSelector);if(trigger&&menu?.style.display==='block')sync(menu,trigger)})
   function focusRow(index:number) {
     const rows=open!.buttons
     rows.forEach((row,i)=>row.tabIndex=i===index?0:-1)
@@ -177,20 +227,26 @@ function installHeadingKeyboard(root:HTMLElement) {
   // A host lock or mode switch can arrive while the keyboard menu is open.
   const contextualMode=new MutationObserver(()=>{
     if(open&&(locked()||!valid(open.selection)))reset(true)
+    updateOptions()
   })
   contextualMode.observe(root,{attributes:true,attributeFilter:['class']})
   contextualMode.observe(document.documentElement,{attributes:true,attributeFilter:['data-mode','data-reading']})
   root.addEventListener('focusin',e=>{
-    if(open && e.target!==open.trigger && !open.menu.contains(e.target as Node))reset(true)
+    if(open && e.target!==open.trigger && !(e.target instanceof Element&&e.target.closest('.lmd-heading-expand')) && !open.menu.contains(e.target as Node))reset(true)
   },true)
   root.addEventListener('keydown',e=>{
     if(e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||locked())return
     if(!(e.target instanceof Element))return
+    const expander=e.target.closest<HTMLButtonElement>('.lmd-heading-expand')
+    if(expander&&['ArrowDown','ArrowUp'].includes(e.key)){
+      const trigger=expander.parentElement?.querySelector<HTMLButtonElement>(toolbarHeading),menu=trigger?.parentElement?.querySelector<HTMLElement>(menuSelector)
+      if(trigger&&menu&&openMenu(trigger,menu,true)){e.preventDefault();e.stopImmediatePropagation()};return
+    }
     const trigger=e.target.closest<HTMLButtonElement>(toolbarHeading)
     if(trigger&&['Enter',' ','ArrowDown','ArrowUp'].includes(e.key)){
       if(trigger.classList.contains('vditor-menu--disabled')||trigger.disabled)return
       const menu=trigger.parentElement?.querySelector<HTMLElement>(menuSelector)
-      const buttons=Array.from(menu?.querySelectorAll<HTMLButtonElement>('button[data-tag]')??[])
+      const buttons=menu?visibleRows(menu):[]
       const selection=current()??prior
       if(!menu||!buttons.length||!valid(selection))return
       e.preventDefault();e.stopImmediatePropagation()
@@ -211,8 +267,21 @@ function installHeadingKeyboard(root:HTMLElement) {
     if(next!==undefined){e.preventDefault();e.stopImmediatePropagation();focusRow(next)}
   },true)
   root.addEventListener('click',e=>{
+    if(!(e.target instanceof Element))return
+    const global=e.target.closest<HTMLButtonElement>('button[data-lmd-heading-action]')
+    if(global){
+      e.preventDefault();e.stopImmediatePropagation()
+      if(locked()||busy||!showActions||global.disabled||global.hidden)return
+      const selection=open?.selection??current()??prior, menu=global.closest<HTMLElement>(menuSelector)
+      if(menu?.style.display!=='block')return
+      reset();menu.style.display='none'
+      if(valid(selection))restore(selection)
+      const action=global.dataset.lmdHeadingAction as HeadingAction
+      if(actions.some(([a])=>a===action))runHeading(action)
+      return
+    }
     const session=open
-    if(!session||!(e.target instanceof Element))return
+    if(!session)return
     const option=e.target.closest<HTMLButtonElement>('button[data-tag]')
     if(!option||!session.buttons.includes(option))return
     const selection=session.selection
@@ -231,11 +300,11 @@ function installHeadingKeyboard(root:HTMLElement) {
       option.dispatchEvent(new Event('touchstart',{bubbles:true,cancelable:true}))
     }
   },true)
-  return {decorate, reset}
+  return {decorate, reset, update(show:boolean,pending:boolean){showActions=show;busy=pending;updateOptions()}}
 }
 
-export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:KeyboardEvent)=>boolean) {
-  const headingKeyboard=installHeadingKeyboard(root)
+export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:KeyboardEvent)=>boolean,runHeading:(action:HeadingAction)=>void) {
+  const headingKeyboard=installHeadingKeyboard(root,runHeading)
   // Chromium can collapse clicks on a narrow superscript just outside it.
   // Keep an ordinary, collapsed click on the actual footnote inside the mark.
   root.addEventListener('click',e=>{
@@ -311,12 +380,12 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
     if(menu?.style.display!=='block')return
     e.preventDefault()
     e.stopImmediatePropagation()
-    const trigger=menu.previousElementSibling
+    const trigger=menu.parentElement?.querySelector('button[data-type=headings]')
     // Move focus out before hiding the focused option. Hiding first can
     // make Chromium restore its prior editable focus on a zoomed IR frame.
     if(trigger instanceof HTMLElement)trigger.focus({preventScroll:true})
     headingKeyboard.reset()
     menu.style.display='none'
   },true)
-  return {decorate}
+  return {decorate,updateHeadingOptions:headingKeyboard.update}
 }

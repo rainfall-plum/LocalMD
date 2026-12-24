@@ -309,6 +309,11 @@ export class Journal {
     }
   }
 
+  hasDraftCheckpoint(doc:string,branch:string,editSeq:number,baseRev:string) {
+    return !!this.db.prepare('SELECT 1 FROM drafts WHERE doc=? AND branch=? AND editSeq=? AND baseRev=?')
+      .get(doc,branch,editSeq,baseRev);
+  }
+
   drafts(doc: string): Draft[] {
     return this.db.prepare('SELECT branch,text,baseText,baseRev,editSeq,updatedAt FROM drafts WHERE doc=? ORDER BY updatedAt DESC')
       .all(doc) as unknown as Draft[];

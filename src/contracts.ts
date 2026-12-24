@@ -17,3 +17,7 @@ export type LibraryPrefs = {
 // UTF-16 column and excerpt-relative offset identify the actual regex/whole-word match.
 export type Hit = {docId:string; line:number; excerpt:string; match:string; column?:number; excerptOffset?:number}
 export type FileAction = 'create'|'folder'|'copy'|'move'|'rename'|'trash'|'reveal'|'restore'
+// Proof for renaming a single open document without giving up its exact lease.
+export type ActiveRenameProof = {
+  token:string; epoch:number; tabId:string; baseRev:string; branch:string; editSeq:number; dirty:boolean
+}

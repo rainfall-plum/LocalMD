@@ -5,7 +5,8 @@ import path from 'node:path';
 import type { Config } from './config.js';
 import type { DiagnosticLog } from './logging.js';
 import { Catalog, type Emit, type Item } from './storage/catalog.js';
-import { checkPath, decode, durableCreate, encode, fail, fileError, hash, inside, replaceExisting, stableRead, validName } from './storage/files.js';
+import { checkPath, decode, durableCreate, encode, fail, fileError, hash, identity, inside, replaceExisting, stableRead, validName } from './storage/files.js';
+import type { ActiveRenameProof } from './contracts.js';
 import { Journal, type Draft, type Pending, type Result, type Submission } from './storage/journal.js';
 
 type Options = Submission & { text: string };
@@ -214,6 +215,22 @@ export class Storage {
       this.index.rememberPath(item,s);
       return item.filename;
     } catch (error) { fileError(error); }
+  }
+
+  // Called inside the existing library transaction and document lease queue.
+  // Verify the exact disk baseline and the durable recovery branch, not just a
+  // frontend status flag. No original content is written by this operation.
+  async verifyActiveRename(id:string,filename:string,proof:ActiveRenameProof) {
+    const item=this.index.get(id);
+    if(item.filename!==filename)fail(409,'SOURCE_CHANGED','文档位置已变化，请重新选择文档。');
+    this.assertWritable(item);
+    const disk=await this.current(item);
+    if(disk.baseRev!==proof.baseRev)fail(409,'CONFLICT','磁盘内容已变化，请先核对文档再重命名。');
+    if(disk.large||decode(disk.bytes,disk.large).warning||!(disk.stat.mode & 0o222n))
+      fail(403,'READ_ONLY','当前文档不可写，未重命名。');
+    if(proof.dirty&&!this.journal.hasDraftCheckpoint(id,proof.branch,proof.editSeq,proof.baseRev))
+      fail(409,'DRAFT_NOT_CONFIRMED','最新草稿未可靠保存，未重命名。请重试保存草稿。');
+    return identity(disk.stat);
   }
 
   private async readRecord(id: string) {

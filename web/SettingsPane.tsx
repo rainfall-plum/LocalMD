@@ -1,5 +1,7 @@
+import type {ContentWidthMetrics,DocumentWidthPercent} from '../shared/documentWidth'
+import {DocumentWidthRange,WidthTransparencyRange} from './SettingsWidth'
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type Ref } from 'react'
-import { Database, FolderOpen, Network, PanelsTopLeft, PencilLine, SunMoon } from 'lucide-react'
+import { Database, FolderOpen, MoveHorizontal, Network, PanelsTopLeft, PencilLine, SunMoon } from 'lucide-react'
 import type { ThemePreference } from './theme'
 import type { ToolbarMode } from './navPrefs'
 import { workspace as ws, type FileReceipt } from './workspace'
@@ -16,9 +18,12 @@ import {DocumentActions,useWorkspacePreferences,WorkspaceSettings,WritingSetting
 export interface WorkspacePreferences {
   theme: ThemePreference; setTheme: (theme: ThemePreference) => boolean
   fullWidth: boolean; setFullWidth: (wide: boolean) => boolean
+  documentWidthPercent:DocumentWidthPercent; setDocumentWidthPercent:(value:DocumentWidthPercent)=>boolean
+  widthPreviewTransparency:number; setWidthPreviewTransparency:(value:number)=>boolean
+  widthMetrics?:ContentWidthMetrics
   toolbar: ToolbarMode; setToolbar: (mode: ToolbarMode) => boolean
 }
-const categoryIcons = {appearance:SunMoon, editor:PencilLine, documents:FolderOpen, workspace:PanelsTopLeft, storage:Database, service:Network}
+const categoryIcons = {appearance:SunMoon, width:MoveHorizontal, editor:PencilLine, documents:FolderOpen, workspace:PanelsTopLeft, storage:Database, service:Network}
 const narrowQuery = '(max-width: 640px)'
 function readNarrow(){return window.matchMedia(narrowQuery).matches}
 function subscribeNarrow(listener:()=>void){
@@ -119,6 +124,15 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
         <span className="settings-switch-track" aria-hidden="true"/>
       </button>
     </div>
+    if(item.id==='documentWidthPercent') return <DocumentWidthRange key={key} id={id} p={p} change={value=>change(key,p.setDocumentWidthPercent(value),value===null?'已恢复推荐正文宽度':'正文宽度：'+value+'%')}/>
+    if(item.id==='widthPreviewTransparency') return <WidthTransparencyRange key={key} id={id} value={p.widthPreviewTransparency} change={value=>change(key,p.setWidthPreviewTransparency(value),'设置背景透明度：'+value+'%')}/>
+    if(item.id==='showHeadingActions') return <div className="settings-row" key={item.id} data-setting={item.id}>
+      <label className="settings-row-label" htmlFor={id}>{item.label}</label>
+      <button type="button" id={id} className="settings-switch" role="switch" aria-checked={ws.showHeadingActions}
+        onClick={()=>change(key,ws.setShowHeadingActions(!ws.showHeadingActions),'标题批量调整设置')}>
+        <span className="settings-switch-track" aria-hidden="true"/>
+      </button>
+    </div>
     if(item.id==='markdownConversion') {
       const helpId=id+'-help'
       return <div className="settings-row" key={item.id} data-setting={item.id}>
@@ -160,7 +174,8 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
     const next=e.key==='Home'?0:e.key==='End'?last:
       e.key===(narrow?'ArrowRight':'ArrowDown')?(index+1)%(last+1):
       e.key===(narrow?'ArrowLeft':'ArrowUp')?(index+last)%(last+1):
-      narrow&&(e.key==='ArrowDown'||e.key==='ArrowUp')?(index+3)%(last+1):undefined
+      narrow&&e.key==='ArrowDown'?(index+3<=last?index+3:index%3):
+      narrow&&e.key==='ArrowUp'?(index>=3?index-3:index%3+3*Math.floor((last-index%3)/3)):undefined
     if(next===undefined)return
     e.preventDefault()
     const id=settingsCategories[next]!.id
@@ -189,7 +204,7 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
   if(child)return <FileTools view={{action:child}} done={()=>setChild(undefined)}
     onComplete={receipt=>{if(child==='folder'){folderReceipt.current=receipt;setChild(undefined)}else{done();onNavigate()}}}/>
   return <Panel variant="settings" lightDismiss title="设置" onDismiss={done} returnFocus={opener}
-    initialFocus={returnAction.current?returnButton:undefined}>
+    initialFocus={returnAction.current?returnButton:undefined} widthPreviewTransparency={active==='width'?p.widthPreviewTransparency:undefined}>
   <div className="settings-surface">
     <div role="tablist" aria-label="设置分类" aria-orientation={narrow?'horizontal':'vertical'} className="settings-categories">
       {settingsCategories.map(({id,label},index)=>{
@@ -218,7 +233,7 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
               </button>}
             </div>}
           </>}
-          {category.preferences.map(preferenceRow)}
+          {category.id==='width'?<div className="settings-width-controls">{category.preferences.map(preferenceRow)}</div>:category.preferences.map(preferenceRow)}
           {category.id==='editor'&&<WritingSettings state={prefs} done={done}/>}
           {category.id==='workspace'&&<WorkspaceSettings state={prefs} done={done}/>}
           {category.id==='storage'&&<SettingsStorage done={done} categoryButton={()=>tabRefs.current.storage??null} setWriteBusy={setStorageBusy} logs={logs} scrollArea={content}/>}

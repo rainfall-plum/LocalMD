@@ -4,10 +4,12 @@ import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
 import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
 import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Mode, type Session } from './api'
-import { BufferDoc } from './BufferDoc'
+import { BufferDoc, closingLeaseMessage, releaseClosingTicket, type ClosingLeaseResult, type ClosingLeaseTicket } from './BufferDoc'
+import type { ActiveRenameProof } from '../src/contracts'
 import { asBool, readPref, tryWritePref } from './navPrefs'
 export { BufferDoc } from './BufferDoc'
 
+type PendingClosingLease={ticket:ClosingLeaseTicket;until:number;pending?:Promise<ClosingLeaseResult>}
 type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number }
 export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'images' | 'settings'
 export type FileReceipt = {label:string;file?:Entry}
@@ -25,7 +27,8 @@ class Workspace {
   active?: BufferDoc
   closeReview?: { docs: BufferDoc[]; busy: boolean; error: string; single: boolean }
   closedFiles: Entry[] = []
-  private closingReleases = new Map<string,Promise<boolean>>()
+  private closingReleases = new Map<string,PendingClosingLease[]>()
+  private closingCleanup?:number
   modal?: DialogKind
   notice?: Notice
   opening?: string
@@ -50,6 +53,13 @@ class Workspace {
   setAllowMarkdownConversion(value: boolean) {
     this.allowMarkdownConversion = value
     const persisted = tryWritePref('allowMarkdownConversion',value)
+    this.update()
+    return persisted
+  }
+  showHeadingActions = readPref('showHeadingActions',true,asBool)
+  setShowHeadingActions(value:boolean){
+    this.showHeadingActions=value
+    const persisted=tryWritePref('showHeadingActions',value)
     this.update()
     return persisted
   }
@@ -189,6 +199,11 @@ class Workspace {
         this.leasesSuspended = true
         this.rememberSession()
         for (const doc of this.tabs) { void doc.flush(); doc.release(event.persisted) }
+        // One bounded keepalive attempt for already closed tabs whose previous
+        // acknowledgement failed; no persistent token or background poll.
+        this.pruneClosingLeases()
+        for(const records of this.closingReleases.values())for(const record of records)
+          if(!record.pending)void this.retryClosingRecord(record,1)
       })
       window.addEventListener('pageshow', event => {
         if (!event.persisted) return
@@ -280,13 +295,14 @@ class Workspace {
     const byId = new Map(catalog.docs.map(item => [item.docId, item]))
     for (const tab of this.tabs) {
       const file = byId.get(tab.id)
-      if (!file) tab.missing = true
+      if (!file) {if(!tab.renaming)tab.missing = true}
       else {
         const changed = tab.missing || file.path!==tab.file.path || file.rootId!==tab.file.rootId || file.mtimeNs !== tab.file.mtimeNs || file.access !== tab.file.access
         tab.file = file
         if (changed) void tab.check()
       }
     }
+    this.syncActiveTitle()
     this.update()
     const linked = this.opened ? null : incomingDocument()
     const preference=this.opened?'':startup()
@@ -409,12 +425,15 @@ class Workspace {
     this.active = doc
     this.rememberSession()
     this.syncDocumentAddress()
-    if (doc) {
-      const filename = nameOf(doc.file)
-      const suffix = filename.lastIndexOf('.')
-      document.title = suffix > 0 ? filename.slice(0, suffix) : filename
-    } else document.title = 'LocalMD'
+    this.syncActiveTitle()
     this.update()
+  }
+  private syncActiveTitle(){
+    const doc=this.active
+    if(doc){
+      const filename=nameOf(doc.file),suffix=filename.lastIndexOf('.')
+      document.title=suffix>0?filename.slice(0,suffix):filename
+    }else document.title='LocalMD'
   }
   private canOpen(file: Entry) {
     if (this.recyclingIds.has(file.docId)) {
@@ -456,12 +475,12 @@ class Workspace {
       // Navigation finishes when the file is displayed, not when its independent edit lease settles.
       if (this.active === doc) onSelected?.()
       if (disk.access === 'edit') {
-        const closing=this.closingReleases.get(doc.id)
-        if(closing)await closing
+        const closed=await this.retryOwnClosingLease(doc.id)
         // A second Close while the old release is in flight must not acquire
         // an editor lease on an already removed buffer.
         if(!this.tabs.includes(doc))return true
-        if (this.leasesSuspended) doc.resumeLease()
+        if(closed!=='released')doc.waitForClosedLease(closed)
+        else if (this.leasesSuspended) doc.resumeLease()
         else await doc.acquire()
       }
       return true
@@ -493,7 +512,7 @@ class Workspace {
     this.rememberSession()
     this.update()
   }
-  closingBusy(doc: BufferDoc) { return doc.recycling || doc.saving || !!doc.uploading || doc.acquiring || doc.composing }
+  closingBusy(doc: BufferDoc) { return doc.recycling || doc.renaming || doc.saving || !!doc.uploading || doc.acquiring || doc.composing }
   rememberClosed(doc: BufferDoc) {
     this.closedFiles=[doc.file,...this.closedFiles.filter(f=>f.docId!==doc.id)].slice(0,20)
   }
@@ -506,22 +525,93 @@ class Workspace {
   matchesFileSource(root:string,source:string,docId:string){
     return this.catalog.docs.some(file=>file.docId===docId&&file.rootId===root&&file.path===source)
   }
+  private pruneClosingLeases(){
+    clearTimeout(this.closingCleanup)
+    this.closingCleanup=undefined
+    const now=Date.now()
+    let earliest=Infinity
+    for(const [id,records] of this.closingReleases){
+      const live=records.filter(r=>r.until>now)
+      if(!live.length)this.closingReleases.delete(id)
+      else {
+        this.closingReleases.set(id,live)
+        for(const r of live)earliest=Math.min(earliest,r.until)
+      }
+    }
+    // A single in-memory cleanup timer performs no network work.
+    if(Number.isFinite(earliest))this.closingCleanup=window.setTimeout(()=>this.pruneClosingLeases(),Math.max(1,earliest-now))
+  }
+  private retryClosingRecord(record:PendingClosingLease,attempts=2){
+    if(record.pending)return record.pending
+    const pending=releaseClosingTicket(record.ticket,attempts).then(state=>{
+      record.pending=undefined
+      if(state==='released'){
+        const id=record.ticket.docId,next=(this.closingReleases.get(id)??[]).filter(r=>r!==record)
+        if(next.length)this.closingReleases.set(id,next);else this.closingReleases.delete(id)
+        this.pruneClosingLeases()
+      }
+      return state
+    })
+    record.pending=pending
+    return pending
+  }
+  async retryOwnClosingLease(id:string):Promise<ClosingLeaseResult>{
+    if(!this.closingReleases.has(id))return 'released'
+    this.pruneClosingLeases()
+    const records=this.closingReleases.get(id)??[]
+    const results=await Promise.all(records.map(r=>this.retryClosingRecord(r)))
+    return results.includes('auth')?'auth':results.includes('retry')?'retry':'released'
+  }
   async awaitOwnClosingReleases(root:string,source:string,id?:string,folder=false) {
     const ids=id?[id]:this.catalog.docs.filter(file=>file.rootId===root &&
       (folder?file.path.startsWith(source+'/'):file.path===source)).map(file=>file.docId)
-    const tasks=ids.flatMap(docId=>{const pending=this.closingReleases.get(docId);return pending?[pending]:[]})
-    if(tasks.length && !(await Promise.all(tasks)).every(Boolean))
-      throw new Error('标签已关闭，但编辑权释放尚未确认。请稍后重试；不要接管其他页面。')
+    const results=await Promise.all(ids.filter(docId=>this.closingReleases.has(docId)).map(docId=>this.retryOwnClosingLease(docId)))
+    const failed=results.includes('auth')?'auth':results.includes('retry')?'retry':undefined
+    if(failed)throw new Error(closingLeaseMessage(failed))
   }
   private releaseClosed(doc:BufferDoc) {
-    const previous=this.closingReleases.get(doc.id)
-    const own=doc.release(false,true)
-    const pending=previous?Promise.all([previous,own]).then(results=>results.every(Boolean)):own
-    this.closingReleases.set(doc.id,pending)
-    void pending.then(ok=>{
-      if(this.closingReleases.get(doc.id)!==pending)return
-      this.closingReleases.delete(doc.id)
-      if(!ok)this.notify('标签已关闭，但编辑权释放尚未确认。稍后可再次操作。',true)
+    const tickets=doc.takeClosingLeases()
+    if(!tickets.length)return
+    const until=Date.now()+this.session.lease.ttlSeconds*1000+3000
+    const records=this.closingReleases.get(doc.id)??[]
+    const added=tickets.map(ticket=>({ticket,until}))
+    this.closingReleases.set(doc.id,[...records,...added])
+    this.pruneClosingLeases()
+    void Promise.all(added.map(r=>this.retryClosingRecord(r))).then(results=>{
+      const failed=results.includes('auth')?'auth':results.includes('retry')?'retry':undefined
+      if(failed)this.notify(closingLeaseMessage(failed),true)
+    })
+  }
+
+  async renameDocument(root:string,source:string,target:string,id:string|undefined,
+                       perform:(proof?:ActiveRenameProof)=>Promise<{file?:Entry}>){
+    await this.awaitOwnClosingReleases(root,source,id)
+    if(id&&!this.matchesFileSource(root,source,id))throw new Error('文档位置已变化，请重新选择文档。')
+    const opened=id?this.tabs.find(d=>d.id===id&&!d.lazy):undefined
+    if(!opened)return perform()
+    if(!opened.lease){
+      if(opened.dirty||opened.conflict||opened.acquiring||opened.leaseUncertain)
+        throw new Error('当前标签的内容或编辑权尚未核对。请先恢复编辑权、可靠保存内容后重命名。')
+      return perform()
+    }
+    if(source.split('/').slice(0,-1).join('/')!==target.split('/').slice(0,-1).join('/'))
+      throw new Error('打开的文档仅支持在原目录内重命名；移动前请关闭编辑标签。')
+    return opened.renameOpen(async proof=>{
+      if(!this.matchesFileSource(root,source,id!))throw new Error('文档位置已变化，请重新选择文档。')
+      const result=await perform(proof),entry=result.file
+      if(!entry||entry.docId!==id||entry.rootId!==root||entry.path!==target)
+        throw new Error('重命名结果尚未确认，请刷新目录核对。')
+      // The verified response is authoritative for this ID. Do not replace the
+      // live BufferDoc or select another tab; an older outstanding GET must
+      // not restore the stale name before the next full catalog refresh.
+      this.refreshSeq++
+      this.pendingEntries.delete(id!)
+      opened.file=entry
+      this.catalog={...this.catalog,docs:this.catalog.docs.map(f=>f.docId===entry.docId?entry:f)}
+      this.closedFiles=this.closedFiles.map(f=>f.docId===entry.docId?entry:f)
+      this.syncActiveTitle()
+      this.update()
+      return result
     })
   }
   async recycleDocument(root: string, source: string, expectedDocId?:string) {

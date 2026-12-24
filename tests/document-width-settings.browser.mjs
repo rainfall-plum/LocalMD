@@ -1,0 +1,133 @@
+// Real Windows owner browser: new editor width and preview-only transparency.
+import assert from 'node:assert/strict'
+import {mkdtemp,mkdir,writeFile,readFile,rm,realpath,stat} from 'node:fs/promises'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import {createHash} from 'node:crypto'
+import {chromium} from 'playwright'
+import {loadConfig} from '../dist/server/config.js'
+import {createServer} from '../dist/server/server.js'
+
+const tempRoot=await realpath(os.tmpdir()),temp=await mkdtemp(path.join(tempRoot,'LocalMD-width-settings-')),notes=path.join(temp,'notes'),out=process.env.LOCALMD_WIDTH_EVIDENCE
+const doc=path.join(notes,'列宽验证.md'),near=path.join(notes,'相邻文件.md'),q=String.fromCharCode(96).repeat(3)
+const body=['# 列宽验证','普通正文：选择适合自己的阅读距离。 This is the actual Markdown content column.','## 表格','| 甲 | 乙 | 丙 |\n| --- | --- | --- |\n| 1 | 2 | 3 |',q+'js\nconst message = "preserved source";\n'+q,...Array.from({length:70},(_,i)=>'正文 '+i+'。 内容宽度变更仅影响显示，不应改变文件、草稿或编辑权。')].join('\n\n')+'\n'
+const bytes=Buffer.from('\ufeff'+body.replaceAll('\n','\r\n')),nearBytes=Buffer.from('# untouched\n')
+const key='localmd.ui.documentWidthPercent',transKey='localmd.ui.widthPreviewTransparency'
+const records=[],errors=[],external=[],writes=[]
+let browser,service,context,port
+const modeLabels={wysiwyg:'所见即所得',ir:'即时渲染',sv:'分屏预览'}
+const approx=(v,w,label,t=3)=>assert.ok(Math.abs(v-w)<=t,label+': actual '+v+', expected '+w)
+const hash=b=>createHash('sha256').update(b).digest('hex')
+try{
+ await mkdir(notes);await writeFile(doc,bytes);await writeFile(near,nearBytes);if(out)await mkdir(out,{recursive:true})
+ const mt=(await stat(doc,{bigint:true})).mtimeNs,nt=(await stat(near,{bigint:true})).mtimeNs
+ const cfg=loadConfig('localmd.example.yaml');cfg.roots=[{id:'fixture',path:notes,access:'edit'}];cfg.storage.stateDir=path.join(temp,'state');cfg.storage.imageDir=path.join(temp,'images');cfg.lan.sharesFile=path.join(temp,'disabled.yaml');cfg.plantuml.enabled=false;cfg.save.mode='manual'
+ port=await new Promise((r,j)=>{const s=net.createServer().once('error',j).listen(0,'127.0.0.1',()=>{const n=s.address().port;s.close(()=>r(n))})})
+ assert.notEqual(port,17680);cfg.server.port=port
+ service=await createServer(cfg);await service.app.listen({host:'127.0.0.1',port})
+ browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true})
+ const matrix=[[1920,1080,'light'],[1440,900,'dark'],[1024,768,'light'],[390,844,'dark'],[320,568,'light']]
+ for(const [w,h,scheme]of matrix){
+  context=await browser.newContext({viewport:{width:w,height:h},colorScheme:scheme})
+  await context.route(u=>/^https?:/.test(u.href)&&u.origin!==service.origin,r=>{external.push(r.request().url());return r.abort()})
+  const p=await context.newPage(),fr=p.frameLocator('iframe.lmd-editor'),html=fr.locator('html')
+  p.setDefaultTimeout(7000);p.on('pageerror',e=>errors.push(e.message));p.on('response',r=>{if(r.request().method()==='PUT'&&r.url().endsWith('/content'))writes.push(r.status())})
+  const ready=()=>p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+  const btn=name=>p.getByRole('button',{name,exact:true})
+  const dialog=p.getByRole('dialog',{name:'设置',exact:true}),tab=name=>dialog.getByRole('tab',{name,exact:true})
+  const widthSlider=()=>dialog.getByRole('slider',{name:'正文宽度',exact:true}),alphaSlider=()=>dialog.getByRole('slider',{name:'设置背景透明度',exact:true})
+  const pane=(mode,reading=false)=>fr.locator(reading||mode==='sv'?'.vditor-preview > .vditor-reset:visible':mode==='ir'?'.vditor-ir > .vditor-reset:visible':'.vditor-wysiwyg > .vditor-reset:visible')
+  const openSettings=async()=>{const setting=btn('设置');if(await setting.isVisible())await setting.click();else{await btn('更多').click();await p.getByRole('menuitem',{name:'设置',exact:true}).click()}await dialog.waitFor();await tab('编辑区宽度').click()}
+  const closeSettings=async()=>{await p.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});await ready()}
+  const switchMode=async(mode)=>{await btn(modeLabels[mode]).click();await fr.locator('html[data-mode='+mode+']').waitFor({state:'attached'});await ready()}
+  const reading=async(on)=>{if(on){await btn('更多').click();await p.getByRole('menuitemcheckbox',{name:'阅读模式',exact:true}).click();await fr.locator('html[data-reading=yes]').waitFor({state:'attached'})}else{await btn('退出阅读模式').click();await fr.locator('html[data-reading=yes]').waitFor({state:'detached'})}await ready()}
+  const pref=()=>p.evaluate(([a,b])=>[localStorage.getItem(a),localStorage.getItem(b)], [key,transKey])
+  const widthStyle=()=>html.evaluate(e=>e.style.getPropertyValue('--body-max'))
+  const measure=async(mode,reading=false)=>pane(mode,reading).evaluate(el=>{const s=getComputedStyle(el),left=parseFloat(s.paddingLeft),right=parseFloat(s.paddingRight),frame=window.innerWidth
+    return {pane:el.clientWidth,column:el.clientWidth-left-right,left,right,frame,source:document.querySelector('textarea.vditor-sv')?.getBoundingClientRect().width??0,
+      overflow:el.scrollWidth-el.clientWidth,gutter:(modeOrReading())}
+    function modeOrReading(){return document.documentElement.dataset.reading==='yes'||document.documentElement.dataset.mode!=='sv'?frame<=660?17:Math.max(20,Math.min(52,frame*.04)):Math.max(14,Math.min(32,frame*.02))}
+  })
+  const expected=(m,percent)=>Math.min(m.pane-2*m.gutter,percent===null?960:Math.max(320,m.pane*percent/100))
+  const measured=async(mode,reading,percent)=>{const current=await measure(mode,reading);approx(current.column,expected(current,percent),mode+' effective column');approx(current.left,current.right,'centred padding',1);assert.ok(current.left>=current.gutter-1&&current.right>=current.gutter-1);return current}
+  const paint=()=>fr.locator('html').evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+  const changeWidth=async(percent)=>{const s=widthSlider();await s.focus();if(percent===40)await s.press('Home');else if(percent===100)await s.press('End');else{
+    const r=await s.boundingBox();assert.ok(r&&r.width>40);await p.mouse.click(r.x+8+(r.width-16)*(percent-40)/60,r.y+r.height/2)
+    for(let i=0;i<6&&Number(await s.inputValue())!==percent;i++)await s.press(Number(await s.inputValue())<percent?'ArrowRight':'ArrowLeft')
+  }assert.equal(Number(await s.inputValue()),percent);await p.waitForFunction(([k,v])=>localStorage.getItem(k)===String(v),[key,percent]);for(let i=0;i<20;i++){if((await widthStyle()).includes(percent+'%'))return;await p.waitForTimeout(35)}throw Error('appearance did not arrive')}
+  const restore=async()=>{await dialog.getByRole('button',{name:'恢复推荐',exact:true}).click();for(let i=0;i<20&&await widthStyle();i++)await p.waitForTimeout(35);assert.equal(await widthStyle(),'');assert.equal((await pref())[0],'null')}
+  const snap=async(label,value)=>{records.push({viewport:w+'x'+h,scheme,label,value});if(out)await p.screenshot({path:path.join(out,[w,h,scheme,label].join('-')+'.png'),animations:'disabled'})}
+  try{
+   await p.goto(service.ticket());await ready();await p.keyboard.press('Control+k');await p.getByRole('combobox').first().fill('列宽验证.md');await p.getByRole('option').filter({hasText:'列宽验证.md'}).first().click();await p.waitForFunction(()=>document.title==='列宽验证');await pane('wysiwyg').getByRole('heading',{name:'列宽验证',exact:true}).waitFor();await ready()
+   const original=await p.locator('iframe.lmd-editor').elementHandle()
+   assert.equal(await widthStyle(),'');const first=await measured('wysiwyg',false,null)
+   await openSettings()
+   assert.equal(await dialog.getByRole('tab').count(),7)
+   await p.waitForFunction(()=>document.querySelector('[data-setting=documentWidthPercent] .settings-width-effective')?.textContent.includes('当前正文'))
+   const ratio=Math.round(first.column*100/first.pane)
+   approx(Number(await widthSlider().inputValue()),Math.max(40,ratio),'recommended thumb',1)
+   await snap('recommended',first)
+   const shade=()=>dialog.evaluate(d=>{const css=getComputedStyle(d),overlay=getComputedStyle(document.querySelector('.workspace-shell'),'::after'),controls=getComputedStyle(d.querySelector('.settings-width-controls'));return {background:css.backgroundColor,opacity:css.opacity,overlay:overlay.backgroundColor,controls:controls.backgroundColor}})
+   const initialShade=await shade()
+   assert.equal(initialShade.opacity,'1');assert.equal(await alphaSlider().inputValue(),'35')
+   await alphaSlider().focus();await alphaSlider().press('Home');assert.equal(await alphaSlider().inputValue(),'0');const opaque=await shade()
+   await alphaSlider().press('End');assert.equal(await alphaSlider().inputValue(),'65');const translucent=await shade()
+   assert.notEqual(translucent.background,opaque.background);assert.equal(translucent.opacity,'1');assert.equal(opaque.controls,translucent.controls)
+   assert.equal((await pref())[1],'65');await snap('transparent',translucent)
+   const shellBox=await dialog.boundingBox();await tab('外观').click();assert.equal(await dialog.getAttribute('data-width-preview'),null)
+   const normal=await dialog.evaluate(d=>({bg:getComputedStyle(d).backgroundColor,overlay:getComputedStyle(document.querySelector('.workspace-shell'),'::after').backgroundColor}))
+   const rgb=async color=>p.evaluate(c=>{const ctx=document.createElement('canvas').getContext('2d');ctx.canvas.width=1;ctx.canvas.height=1;ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data)},color)
+   assert.deepEqual(await rgb(normal.bg),await rgb(opaque.background));assert.notEqual(normal.overlay,translucent.overlay);assert.deepEqual(await dialog.boundingBox(),shellBox)
+   await tab('编辑区宽度').click();assert.equal(await alphaSlider().inputValue(),'65')
+   await changeWidth(40);const a=await measured('wysiwyg',false,40)
+   await changeWidth(73);const c=await measured('wysiwyg',false,73)
+   await changeWidth(100);const bmax=await measured('wysiwyg',false,100)
+   assert.ok(a.column<=c.column+1&&c.column<=bmax.column+1);await changeWidth(73)
+   if(w===1920){
+     const range=widthSlider(),drag=await range.boundingBox(),x=n=>drag.x+8+(drag.width-16)*(n-40)/60,y=drag.y+drag.height/2
+     await p.mouse.move(x(73),y);await p.mouse.down();try{
+       await p.mouse.move(x(61),y,{steps:5});const mid=Number(await range.inputValue());assert.ok(mid<73&&mid>=57)
+       for(let i=0;i<30&&!(await widthStyle()).includes(mid+'%');i++)await p.waitForTimeout(25)
+       assert.ok((await widthStyle()).includes(mid+'%'),'width must update before pointer release');await measured('wysiwyg',false,mid)
+       await p.mouse.move(x(87),y,{steps:5});const end=Number(await range.inputValue());assert.ok(end>mid)
+       for(let i=0;i<30&&!(await widthStyle()).includes(end+'%');i++)await p.waitForTimeout(25)
+       assert.ok((await widthStyle()).includes(end+'%'),'second drag position applied while holding pointer');await measured('wysiwyg',false,end)
+       await snap('pointer-drag-before-release',{mid,end})
+     }finally{await p.mouse.up()}await changeWidth(73)
+   }
+   assert.ok(await original.evaluate(el=>el.isConnected&&el===document.querySelector('iframe.lmd-editor')),'slider must not remount the editor')
+   await snap('custom-73',await measured('wysiwyg',false,73))
+   const sw=dialog.getByRole('switch',{name:'全宽显示',exact:true});await sw.click();await fr.locator('html[data-width=full]').waitFor({state:'attached'});await paint();assert.ok(await widthSlider().isDisabled());assert.equal((await pref())[0],'73')
+   const wide=await measure('wysiwyg');approx(wide.column,wide.pane-2*wide.gutter,'full ignores custom')
+   const inactiveBox=await widthSlider().boundingBox();await p.mouse.click(inactiveBox.x+5,inactiveBox.y+inactiveBox.height/2);assert.equal((await pref())[0],'73')
+   await sw.click();await fr.locator('html[data-width=normal]').waitFor({state:'attached'});await paint();assert.equal(await widthSlider().inputValue(),'73');await measured('wysiwyg',false,73)
+   await closeSettings()
+   if(w>=1024){
+     await switchMode('ir');await openSettings();await measured('ir',false,73);await changeWidth(55);await snap('ir-55',await measured('ir',false,55));await closeSettings()
+     await switchMode('sv');const split=await measured('sv',false,55);await openSettings();await changeWidth(73);const split2=await measured('sv',false,73);approx(split2.source,split.source,'split raw source unchanged',1);await snap('split-73',split2);await closeSettings()
+     await reading(true);await openSettings();await changeWidth(55);await snap('reading-55',await measured('sv',true,55));await closeSettings();await reading(false)
+     await switchMode('wysiwyg');await openSettings();await restore();await measured('wysiwyg',false,null);await closeSettings()
+     const before=await measure('wysiwyg')
+     // Sidebar navigation width change triggers an actual iframe resize. Follow
+     // the recommended pane width by toggling the real sidebar control.
+     const hide=p.getByRole('button',{name:/收起侧栏|关闭侧栏|隐藏侧栏/}).first()
+     if(await hide.isVisible()){await hide.click();await paint();const after=await measured('wysiwyg',false,null);assert.ok(after.pane>=before.pane);records.push({viewport:w,scheme,label:'sidebar-change',before,after})}
+   }else{
+     const box=await pane('wysiwyg').boundingBox();assert.ok(box&&box.width<=w+1)
+     await openSettings();const shell=await dialog.boundingBox();assert.ok(shell.x>=0&&shell.x+shell.width<=w+1&&shell.y>=0&&shell.y+shell.height<=h+1)
+     const noOverflow=await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1&&d.querySelector('[role=tabpanel]:not([hidden])').scrollWidth<=d.querySelector('[role=tabpanel]:not([hidden])').clientWidth+1)
+     assert.ok(noOverflow);await alphaSlider().focus();await p.emulateMedia({forcedColors:'active'});await snap('narrow-forced-colors',await shade());await p.emulateMedia({forcedColors:'none'});await restore();await closeSettings()
+   }
+   await p.reload();await ready();await openSettings();assert.equal(await alphaSlider().inputValue(),'65');assert.equal((await pref())[0],'null');assert.equal(await widthStyle(),'');await closeSettings()
+   assert.equal(writes.length,0);assert.ok((await readFile(doc)).equals(bytes));assert.ok((await readFile(near)).equals(nearBytes));assert.equal((await stat(doc,{bigint:true})).mtimeNs,mt);assert.equal((await stat(near,{bigint:true})).mtimeNs,nt)
+  }finally{await context.close();context=null}
+ }
+ console.log(JSON.stringify({port,records,writes,errors,external,originalHash:hash(bytes)},null,2))
+ if(out)await writeFile(path.join(out,'width-results.json'),JSON.stringify({port,records,writes,errors,external,originalHash:hash(bytes)},null,2))
+ assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[])
+}finally{
+ await context?.close();await browser?.close();await service?.close()
+ const actual=await realpath(temp);if(path.dirname(actual)!==tempRoot||!path.basename(actual).startsWith('LocalMD-width-settings-'))throw Error('cleanup boundary')
+ await rm(actual,{recursive:true,force:true,maxRetries:3})
+}

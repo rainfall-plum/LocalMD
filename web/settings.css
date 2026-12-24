@@ -238,3 +238,61 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-route-link svg{color:var(--text-muted)}
 .md-panel-settings .settings-doc-actions{display:flex;flex-wrap:wrap;gap:3px 7px}
 @media(max-width:640px){.md-panel-settings .settings-doc-actions button,.md-panel-settings .settings-route-link,.md-panel-settings .settings-row-tools > button:not(.settings-switch){min-height:44px}}
+
+/* Width preview is a native modal, with its foreground controls fully opaque.
+   Only this category's surrounding surface lets the actual editor show through. */
+@media (forced-colors:none) {
+  dialog.md-panel-settings[data-width-preview] {
+    background:color-mix(in srgb,var(--bg-primary) calc(100% - var(--width-preview-transparency,35%)),transparent);
+  }
+  dialog.md-panel-settings[data-width-preview] > .panel-header { background:var(--bg-primary); }
+  /* A continuous foreground band prevents underlying writing from competing
+     with the labels. Leave the lower portion of the actual pane transparent. */
+  dialog.md-panel-settings[data-width-preview] .settings-content { padding-top:0; }
+  dialog.md-panel-settings[data-width-preview] .settings-category-title,
+  dialog.md-panel-settings[data-width-preview] .settings-width-controls,
+  dialog.md-panel-settings[data-width-preview] .settings-footnote {
+    margin:0 -26px; padding-inline:26px;
+    background:color-mix(in srgb,var(--bg-primary) 96%,transparent);
+  }
+  dialog.md-panel-settings[data-width-preview] .settings-category-title { padding-block:20px 13px; }
+  dialog.md-panel-settings[data-width-preview] .settings-footnote { padding-block:8px 12px; }
+  @media (max-width:640px) {
+    dialog.md-panel-settings[data-width-preview] .settings-category-title,
+    dialog.md-panel-settings[data-width-preview] .settings-width-controls,
+    dialog.md-panel-settings[data-width-preview] .settings-footnote { margin-inline:-16px; padding-inline:16px; }
+    dialog.md-panel-settings[data-width-preview] .settings-category-title { padding-top:15px; }
+  }
+  dialog.md-panel-settings[data-width-preview]::backdrop {
+    background:color-mix(in srgb,var(--overlay-bg) 20%,transparent);
+  }
+  @supports selector(:has(*)) {
+    .workspace-shell dialog.md-panel-settings[data-width-preview]::backdrop { background:transparent; }
+    .workspace-shell:has(dialog.md-panel-settings[open][data-width-preview])::after {
+      background:color-mix(in srgb,var(--overlay-bg) 20%,transparent);
+    }
+  }
+}
+.md-panel-settings .settings-width-controls { padding:1px 0; }
+.md-panel-settings[data-width-preview] .settings-content { scroll-padding-block:6px; }
+.md-panel-settings .settings-width-range {
+  margin:0; display:flex; flex-direction:column; gap:5px; padding:10px 0 12px;
+  border-top:1px solid color-mix(in srgb,var(--border-subtle) 55%,transparent);
+}
+.md-panel-settings .settings-width-range-head {
+  display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:2px 12px;
+}
+.md-panel-settings .settings-width-value { color:var(--text-primary); font-size:12px; font-variant-numeric:tabular-nums; }
+.md-panel-settings .settings-width-range input[type=range] { display:block; width:100%; min-width:0; min-height:36px; margin:0; scroll-margin-block:4px; accent-color:var(--focus); cursor:pointer; }
+.md-panel-settings .settings-width-range input[type=range]:disabled { cursor:default; }
+.md-panel-settings .settings-width-range input[type=range]:focus-visible { outline:2px solid var(--focus); outline-offset:2px; border-radius:4px; }
+.md-panel-settings .settings-width-effective { display:flex; align-items:center; justify-content:space-between; gap:2px 10px; flex-wrap:wrap; color:var(--text-muted); font-size:12px; }
+.md-panel-settings .settings-width-reset { min-height:32px; padding:3px 6px; text-decoration:underline; text-underline-offset:3px; }
+.md-panel-settings .settings-width-reset:disabled { opacity:.55; cursor:default; }
+@media (max-width:560px) {
+  .md-panel-settings .settings-width-range { padding:8px 0; }
+  .md-panel-settings .settings-width-range input[type=range], .md-panel-settings .settings-width-reset { min-height:44px; }
+}
+@media (forced-colors:active) {
+  .md-panel-settings .settings-width-range input[type=range]:focus-visible { outline-color:Highlight; }
+}

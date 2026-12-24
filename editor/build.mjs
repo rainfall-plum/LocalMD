@@ -52,7 +52,14 @@ const offline = {
         const js = original.replace(/\r\n/g,'\n')
         if (js.split(marker).length !== 2) throw new Error('Vditor Markdown insertion changed')
         patched.add('local-block-paste')
-        return result(js.replace(marker, `    public localInsertMarkdownBlock(md: string, paragraph: HTMLElement) {
+        return result(js.replace('import {execAfterRender, insertEmptyBlock} from "./ts/util/fixBrowserBehavior";', 'import {execAfterRender, insertEmptyBlock} from "./ts/util/fixBrowserBehavior";\nimport {renderToc} from "./ts/util/toc";').replace(marker, `    public localCommitHeadingChange() {
+            const v = this.vditor;
+            renderToc(v);
+            v.outline.render(v);
+            execAfterRender(v,{enableAddUndoStack:false,enableHint:false,enableInput:false});
+        }
+
+    public localInsertMarkdownBlock(md: string, paragraph: HTMLElement) {
             const v = this.vditor;
             const mode = v.currentMode;
             if (mode === "sv") return false;

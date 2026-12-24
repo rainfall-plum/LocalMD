@@ -244,6 +244,14 @@ try {
     await heads.click()
     await within(menu,'heading dropdown')
     assert.equal(await menu.locator('button[data-tag]').count(),6)
+    if(width===390){
+      const actions=await menu.locator('button[data-lmd-heading-action]').evaluateAll(nodes=>nodes.map(e=>{
+        const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
+        return {label:e.getAttribute('aria-label'),x:r.left,y:r.top,w:r.width,h:r.height,hit:!!hit&&e.contains(hit)}
+      }))
+      assert.deepEqual(actions.map(a=>a.label),['标题升档','标题降档','重置标题级别'])
+      assert.ok(actions.every((b,i)=>b.w>=44&&b.h>=44&&b.hit&&Math.abs(b.y-actions[0].y)<1&&(!i||b.x>=actions[i-1].x+actions[i-1].w-1)),'390px compact, reachable global heading buttons '+JSON.stringify(actions))
+    }
     if(shotDir)await frameElement.screenshot({path:resolve(shotDir,'editor-headings-'+theme+'.png')})
     // The menu may cover the paragraph used to place the caret on narrow
     // windows. Click an actual later paragraph below the dropdown instead.

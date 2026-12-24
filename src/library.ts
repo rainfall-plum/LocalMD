@@ -27,7 +27,10 @@ const prefs=z.strictObject({revision:z.number().int().nonnegative(),order,pinned
 const command=z.strictObject({
   action:z.enum(['create','folder','copy','move','rename','trash','restore','reveal']),
   root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:recycleToken.optional(),
-  expectedDocId:z.string().regex(/^[0-9a-f]{32}$/).optional()
+  expectedDocId:z.string().regex(/^[0-9a-f]{32}$/).optional(),
+  editor:z.strictObject({token:z.string().min(1).max(256),epoch:z.number().int().positive(),
+    tabId:z.string().min(1).max(256),baseRev:z.string().min(1).max(512),branch:z.string().min(1).max(100),
+    editSeq:z.number().int().nonnegative(),dirty:z.boolean()}).optional()
 })
 const query=z.strictObject({q:z.string().min(1).max(128),prefix:name,caseSensitive:z.boolean(),whole:z.boolean(),regex:z.boolean()})
 
@@ -42,10 +45,26 @@ async function available(file:string, message='目标已存在，请换一个名
   }
   fail(409,'EXISTS',message)
 }
-async function moveUnique(from:string,to:string) {
+async function moveUnique(from:string,to:string,expectedNative?:string) {
   // Exclusive creation on the same volume. Never overwrite a concurrently created file.
   await link(from,to)
-  try { await unlink(from) } catch(e) { await unlink(to).catch(()=>{}); throw e }
+  if(expectedNative===undefined){
+    try { await unlink(from) } catch(e) { await unlink(to).catch(()=>{}); throw e }
+    return
+  }
+  // Open-document rename carries a checked physical witness. If an external
+  // replacement races the link, do not unlink that replacement or bind its ID.
+  try {
+    const original=await lstat(from,{bigint:true}), linked=await lstat(to,{bigint:true})
+    if(identity(original)!==expectedNative||identity(linked)!==expectedNative)
+      fail(409,'SOURCE_CHANGED','源文件已变化，未确认重命名，请刷新后核对。')
+    await unlink(from)
+  } catch(e) {
+    const original=await lstat(from,{bigint:true}).catch(()=>undefined), linked=await lstat(to,{bigint:true}).catch(()=>undefined)
+    if(original&&linked&&identity(original)===identity(linked)&&original.nlink>1n)
+      await unlink(to).catch(()=>{})
+    throw e
+  }
 }
 
 const directoryWitness=(stat:BigIntStats)=>identity(stat)+':'+stat.mtimeNs+':'+stat.ctimeNs
@@ -132,7 +151,7 @@ async function requestExplorer(target:string,select:boolean,requestedAt:number,l
   }
   fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
 }
-export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,logDir?:string,log?:DiagnosticLog) {
+export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,cookieName:string,logDir?:string,log?:DiagnosticLog) {
   let cache:SearchCache|undefined
   app.addHook('onClose',async()=>cache?.close())
   const templates=path.resolve('templates/zh-CN')
@@ -290,7 +309,12 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     if(!root)fail(404,'ROOT','找不到文档根目录')
     const requestedAt=action==='reveal'?Date.now():0
     let reveal:{target:string;select:boolean}|undefined
-    const result=await files.libraryTask(async(index,journal)=>{
+    if(data.editor&&(action!=='rename'||!data.expectedDocId))
+      fail(400,'EDITOR_RENAME','仅支持当前编辑文档重命名。')
+    const owner=data.editor?{...data.editor,id:data.expectedDocId!,session:req.cookies[cookieName]!}:undefined
+    // Same lock ordering as save/restore: document queue first, storage
+    // transaction second. Never wait for the lease queue while holding storage.
+    const transact=()=>files.libraryTask(async(index,journal)=>{
       await index.requireOnlineRoot(root.id)
       if(root.access!=='edit' && action!=='reveal')fail(403,'READ_ONLY','目录只读')
       const checkDir=async(dir:string)=>{
@@ -313,6 +337,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       // retain the legacy path-based API for older callers and folder actions.
       if(data.expectedDocId!==undefined && doc?.docId!==data.expectedDocId)
         fail(409,'SOURCE_CHANGED','文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。')
+      if(owner&&(!doc||doc.docId!==owner.id))
+        fail(409,'SOURCE_CHANGED','文档位置已变化，请重新选择文档。')
       if(action==='reveal'){
         const dir=doc?path.dirname(from):from
         await checkDir(dir)
@@ -335,6 +361,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       if(entry)await requireRecycleBackup(data.token!)
       const target=action==='trash'?'':relative(entry?String(entry.original):data.target??'')
       const to=path.join(root.path,target)
+      if(owner&&path.dirname(from)!==path.dirname(to))fail(400,'EDITOR_RENAME','打开的文档仅支持在原目录内重命名。')
       const policy=await new LanPolicy(cfg.lan?.sharesFile??'localmd-shares.yaml').read()
       const privatePath=(p:string,currentPolicy=policy)=>{
         if(allows(currentPolicy,root.id,p))fail(409,'SHARED','该路径已共享，请先取消共享再操作。')
@@ -459,10 +486,12 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         }
         return locks.reserve(members.map(item=>item.docId),async()=>{
           const pairs=[]
+          let activeKeys:{from:string;to:string}|undefined
           const fileWitnesses=folderIds?new Map<string,{identity:string;from:string;to:string}>():undefined
           for(const item of members){
-            if(item.access!=='edit'||locks.occupied(item.docId)||journal.blocked.has(item.docId))
-              fail(409,'BUSY','请先关闭相关编辑标签并确认文档可写。')
+            if(item.access!=='edit')fail(409,'BUSY','文档只读，无法修改路径。')
+            if(journal.blocked.has(item.docId))fail(409,'BUSY','文档存在未决保存，请先核对保存状态。')
+            if(!owner&&locks.occupied(item.docId))fail(409,'BUSY','文档仍有编辑权未释放，请稍后重试。')
             privatePath(item.path)
             await files.pathFor(item.docId,true)
             if(target){
@@ -471,6 +500,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               const key=await claimPath(path.join(root.path,dest))
               const destId=index.baseId(key)
               const fromKey=await claimPath(path.join(root.path,item.path))
+              if(owner)activeKeys={from:fromKey,to:key}
               fileWitnesses?.set(item.docId,{identity:index.get(item.docId).fileIdentity,from:fromKey,to:key})
               if(fromKey!==key){
                 if(reserved(dest,key))fail(409,'RECYCLED','此路径仍有待还原的文档，请换一个名称。')
@@ -522,7 +552,19 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               await checkDir(doc?path.dirname(from):from)
               if(await caseAlias(from,to)!==casingEntry)fail(409,'EXISTS','目标已变化，请刷新后重试。')
             }
-            const move=doc && !casingEntry?moveUnique:rename
+            // Active rename is the only operation allowed while this exact
+            // lease is live. Revalidate after all other path/permission checks.
+            let expectedNative:string|undefined
+            if(owner) {
+              expectedNative=await files.verifyActiveRename(owner.id,from,owner)
+              locks.checkEditor(owner.id,owner.session,owner)
+              if(casingEntry&&casingEntry!==expectedNative)changed()
+            }
+            const move=doc && !casingEntry
+              ? (a:string,b:string)=>moveUnique(a,b,expectedNative)
+              : rename
+            if(activeKeys){index.pauseIdentity(activeKeys.from);index.pauseIdentity(activeKeys.to)}
+            try {
             if(folderIds)await renameWindowsDirectory(from,to,async budget=>{
               await index.requireOnlineRoot(root.id)
               if(identity(await checkRoot(path.dirname(from)))!==parentIdentity)changed()
@@ -563,21 +605,33 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
               // Check again immediately before attempting the actual rename.
               await targetFree()
             })
-            else await move(from,to)
+            else {
+              if(expectedNative&&identity(await lstat(from,{bigint:true}))!==expectedNative)changed()
+              await move(from,to)
+              // A competing external edit must not be silently attached to this ID.
+              if(expectedNative&&identity(await lstat(to,{bigint:true}))!==expectedNative)
+                fail(409,'SOURCE_CHANGED','重命名后文件身份变化，请在资源管理器核对两处文件。')
+            }
             if(pairs.length || renamed){
               let revision: number | undefined
               try {revision=journal.moveIdentities(pairs,renamed)}catch(e){await move(to,from);throw e}
               if(pairs.length)syncIdentities()
               if(revision!==undefined)files.publishPreferences(revision)
             }
+            } finally {
+              if(activeKeys){index.resumeIdentity(activeKeys.from,from);index.resumeIdentity(activeKeys.to,to)}
+            }
           }
           await index.reconcile()
-          return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
-        })
+          const file=index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)
+          if(owner&&file?.docId!==owner.id)fail(409,'SOURCE_CHANGED','重命名结果尚未核对，请刷新目录确认。')
+          return {file}
+        },owner)
       }
       await index.reconcile()
       return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
-    }).catch(e=>{if(e.statusCode)throw e;fileError(e)})
+    })
+    const result=await (owner?locks.run(owner.id,transact):transact()).catch(e=>{if(e.statusCode)throw e;fileError(e)})
     // Waiting for the desktop must not hold the document write queue.
     if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt,log)
     return result
