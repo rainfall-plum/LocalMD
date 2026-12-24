@@ -137,6 +137,29 @@ try{
         const manual=dialog.getByRole('button',{name:'全词匹配',exact:true})
         await manual.click();await remove(1);assert.ok(await focused(manual));assert.equal(await hits.count(),0)
         await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+        // Browser-local choices must remain visible even if this disposable
+        // browser refuses a storage write. Never silently reset on reopen.
+        await page.evaluate(()=>{
+          const set=Storage.prototype.setItem
+          window.searchDenied=['localmd.ui.searchAsYouType','localmd.ui.searchResultMode']
+          Storage.prototype.setItem=function(key,value){if(this===localStorage&&window.searchDenied.includes(key))throw new DOMException('Fixture storage denied','QuotaExceededError');return set.call(this,key,value)}
+        })
+        await open()
+        const live=dialog.locator('button.search-automatic'),mode=dialog.getByRole('group',{name:'打开结果模式'}).getByRole('button',{name:'即时渲染',exact:true})
+        assert.equal(await live.getAttribute('aria-pressed'),'false')
+        await live.click();await mode.click()
+        await dialog.getByText(/输入即搜、打开结果模式.*浏览器未保存/).waitFor()
+        assert.deepEqual(await page.evaluate(()=>[localStorage.getItem('localmd.ui.searchAsYouType'),localStorage.getItem('localmd.ui.searchResultMode')]),['false','"sv"'])
+        await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});await open()
+        assert.equal(await live.getAttribute('aria-pressed'),'true');assert.equal(await mode.getAttribute('aria-pressed'),'true')
+        await dialog.getByText(/浏览器未保存/).waitFor()
+        await page.evaluate(()=>{window.searchDenied=['localmd.ui.searchResultMode']})
+        await live.click();await live.click()
+        await dialog.getByText(/^打开结果模式.*浏览器未保存/).waitFor()
+        await page.evaluate(()=>{window.searchDenied=[]});await mode.click()
+        await dialog.getByText(/浏览器未保存/).waitFor({state:'hidden'})
+        assert.deepEqual(await page.evaluate(()=>[localStorage.getItem('localmd.ui.searchAsYouType'),localStorage.getItem('localmd.ui.searchResultMode')]),['true','"ir"'])
+        await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
       }
       assert.deepEqual(errors,[])
       verdicts.push([width,height,colorScheme,Math.round(empty.width),Math.round(empty.height),Math.round(many.height)])

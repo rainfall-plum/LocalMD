@@ -1,6 +1,7 @@
 import {isContentWidthMetrics,type ContentWidthMetrics,type DocumentWidthPercent} from '../shared/documentWidth'
 import { useEffect, useRef, useState } from 'react'
 import { isSaveShortcut } from '../shared/saveShortcut'
+import { readWritingPreferences } from '../web/navPrefs'
 import './frame.css'
 
 export type Mode = 'wysiwyg' | 'ir' | 'sv'
@@ -150,8 +151,7 @@ function IsolatedEditor(props: EditorProps) {
   function writingOptions(){
     if(!latest.current.onFullSearch)return
     try{
-      port.current?.postMessage({type:'writing',highlight:localStorage.getItem('localmd.ui.highlightLine')==='true',
-        align:JSON.parse(localStorage.getItem('localmd.ui.imageAlign')||'"left"')})
+      port.current?.postMessage({type:'writing',...readWritingPreferences()})
     }catch{}
   }
   useEffect(()=>{

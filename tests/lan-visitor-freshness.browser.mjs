@@ -9,7 +9,7 @@ import { chromium } from 'playwright'
 const web = resolve(process.argv[2] || 'dist/web')
 const a = { id:'1'.repeat(32), rootId:'夹具', path:'资料/第一篇.md', title:'第一篇' }
 const b = { id:'2'.repeat(32), rootId:'夹具', path:'资料/第二篇.md', title:'第二篇' }
-const bodies = new Map([[a.id,{etag:'"a1"',text:'# 版本一\n\n合成文档'}],[b.id,{etag:'"b1"',text:'# 其他文档'}]])
+const bodies = new Map([[a.id,{etag:'"a1"',text:'# 版本一\n\n合成文档\n\n[阅读第二篇](第二篇.md#target-end)\n\n[未共享文档](私有.md)'}],[b.id,{etag:'"b1"',text:'# 其他文档\n\n'+Array.from({length:24},(_,n)=>'合成正文 '+n+' 的内容。').join('\n\n')+'\n\n## Target End\n\n目标末章'}]])
 let visible = [a,b]
 let docFailure = 0
 let catalogFailure = 0
@@ -86,6 +86,22 @@ try {
   await title('版本一').waitFor()
   check(last(bodyRoute(a.id)).validator===undefined,'first document GET is unconditional')
   check(last(catalogRoute).validator===undefined,'first catalog GET is unconditional')
+  // Relative links use only the published catalog and the normal document GET.
+  await frame.getByRole('link',{name:'阅读第二篇',exact:true}).click()
+  await title('其他文档').waitFor()
+  check(new URL(page.url()).searchParams.get('doc')===b.id,'relative Markdown link opens the exact shared document')
+  const targetHeading=title('Target End')
+  await page.waitForFunction(()=>document.querySelector('iframe[title="Markdown 阅读器"]')?.getAttribute('aria-busy')==='false')
+  await targetHeading.waitFor()
+  for(let i=0;i<80;i++){const box=await targetHeading.boundingBox();if(box&&box.y>=0&&box.y<900)break;await page.waitForTimeout(50)}
+  const targetBox=await targetHeading.boundingBox()
+  check(!!targetBox&&targetBox.y>=0&&targetBox.y<900,'cross-document heading fragment is revealed')
+  await page.goBack()
+  await title('版本一').waitFor()
+  check(new URL(page.url()).searchParams.get('doc')===a.id,'browser Back returns to the original shared document')
+  await frame.getByRole('link',{name:'未共享文档',exact:true}).click()
+  await page.getByText('链接对应的文档不可访问。',{exact:true}).waitFor()
+  check(new URL(page.url()).searchParams.get('doc')===a.id,'unpublished link shows a generic notice without navigation')
   await reader.evaluate(el=>el.setAttribute('data-stability-marker','kept'))
   await waitCall(c=>c.route===catalogRoute && c.response===304 && c.validator==='"catalog-12"')
   await waitCall(c=>c.route===bodyRoute(a.id) && c.response===304 && c.validator==='"a1"')

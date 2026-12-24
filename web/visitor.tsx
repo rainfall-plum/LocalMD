@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { ChevronRight, FileText, Folder, FolderOpen, PanelLeftOpen, Search, Settings2, X } from 'lucide-react'
 import { incomingDocument } from './document-links'
 import VisitorReader from './VisitorReader'
+import { resolveSharedLink } from './visitor-links'
 import { BrandMark } from './BrandMark'
 import { useSharedCatalog, useSharedDocument, type SharedEntry } from './visitor-data'
 import './tokens.css'
@@ -130,6 +131,9 @@ function useMedia(query: string) {
 function GuestApp() {
   const catalog = useSharedCatalog()
   const [id, setId] = useState(incomingDocument)
+  const [jump, setJump] = useState<{ id: string; anchor: string; seq: number }>()
+  const jumpSequence = useRef(0)
+  const [linkNotice, setLinkNotice] = useState(0)
   const active = catalog.data.docs.find(d => d.id === id) ?? (id === null ? catalog.data.docs[0] : undefined)
   const loaded = useSharedDocument(active?.id)
   const [q, setQ] = useState('')
@@ -163,17 +167,29 @@ function GuestApp() {
     if (narrow && !drawer) { searchOnOpen.current = true; setDrawer(true); return }
     requestAnimationFrame(() => { input.current?.focus(); input.current?.select() })
   }, [settings,narrow,drawer])
-  function choose(next: string) {
+  function choose(next: string, anchor?: string) {
     if (incomingDocument() !== next) history.pushState(null, '', address(next))
-    setId(next); setDrawer(false)
+    setJump(anchor ? { id: next, anchor, seq: ++jumpSequence.current } : undefined)
+    setLinkNotice(0); setId(next); setDrawer(false)
   }
+  function follow(from: string, href: string) {
+    if (!shown || shown.id !== from || catalog.status !== 'ready') return
+    const target = resolveSharedLink(shown, href, catalog.data.docs)
+    if (target) choose(target.entry.id, target.anchor)
+    else setLinkNotice(n => n + 1)
+  }
+  useEffect(() => {
+    if (!linkNotice) return
+    const timer = window.setTimeout(() => setLinkNotice(0), 3000)
+    return () => clearTimeout(timer)
+  }, [linkNotice])
   function change(p: typeof prefs) {
     setPrefs(p)
     try { localStorage.setItem(prefKey, JSON.stringify(p)); setSaveFailed(false) }
     catch { setSaveFailed(true) }
   }
   useEffect(() => {
-    const pop = () => { setId(incomingDocument()); setDrawer(false) }
+    const pop = () => { setJump(undefined); setLinkNotice(0); setId(incomingDocument()); setDrawer(false) }
     function key(e: KeyboardEvent) {
       if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); search() }
     }
@@ -226,8 +242,11 @@ function GuestApp() {
         </div><span className="guest-readonly">只读</span>
         <button className="guest-icon" aria-label="阅读设置" title="阅读设置" onClick={() => setSettings(true)}><Settings2 size={18} aria-hidden="true"/></button>
       </header>
+      {linkNotice > 0 && <p className="guest-link-notice" role="status">链接对应的文档不可访问。</p>}
       {shown ? <>{shown.truncated && <p className="guest-notice" role="status">文档较大，仅显示开头部分。</p>}
-        <VisitorReader key={shown.id} docId={shown.id} value={shown.text} theme={theme} fullWidth={prefs.full} onSearch={search}/></> :
+        <VisitorReader key={shown.id} docId={shown.id} value={shown.text} theme={theme} fullWidth={prefs.full} onSearch={search}
+          onFollow={href => follow(shown.id, href)} jump={jump?.id === shown.id ? jump : undefined}
+          onJumpSent={seq => setJump(current => current?.seq === seq ? undefined : current)}/></> :
         <section className="guest-empty" aria-live="polite"><BrandMark size={26}/><h1>{message}</h1>
           {message === '文档未共享或已移除' && <p>从目录选择其他共享文档。</p>}
           {message === '暂时无法读取此文档' && <p>连接恢复后会自动重试，当前不显示旧内容。</p>}

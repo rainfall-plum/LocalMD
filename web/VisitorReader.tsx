@@ -6,6 +6,9 @@ type Props = {
   theme: 'dark' | 'light'
   fullWidth: boolean
   onSearch: () => void
+  onFollow: (href: string) => void
+  jump?: { anchor: string; seq: number }
+  onJumpSent: (seq: number) => void
 }
 
 /** Same offline sandbox as the editor, but a different host. It has no write or upload
@@ -44,6 +47,13 @@ export default function VisitorReader(props: Props) {
   useEffect(() => {
     current.current?.postMessage({ type: 'state', mode: 'sv', readOnly: true, value: props.value })
   }, [props.value])
+  const sentJump = useRef(0)
+  useEffect(() => {
+    if (!ready || !current.current || !props.jump || sentJump.current === props.jump.seq) return
+    sentJump.current = props.jump.seq
+    current.current.postMessage({ type: 'jump', ...props.jump })
+    props.onJumpSent(props.jump.seq)
+  }, [ready, props.jump, props.onJumpSent])
   useEffect(() => {
     if (!outline) return
     function close() { setOutline(false) }
@@ -75,6 +85,7 @@ export default function VisitorReader(props: Props) {
         case 'ready': setReady(true); break
         case 'failed': teardown(); setFailed(true); break
         case 'search': latest.current.onSearch(); break
+        case 'follow': if (typeof data.href === 'string') latest.current.onFollow(data.href); break
         case 'outlineToggle': setOutline(data.open === true); break
         case 'resource': {
           if (!Number.isSafeInteger(data.id)) return

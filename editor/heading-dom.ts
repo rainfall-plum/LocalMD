@@ -2,22 +2,35 @@ import {documentHeadings} from './document-anchors'
 
 // Change only h1…h6 wrappers and their IR syntax marker. Keep body nodes,
 // table/fold/resource identities and native selection endpoints in place.
-export function adjustHeadingDom(pane:HTMLElement, projected:string, levels:number[], ir:boolean){
-  const detached=document.createElement('div')
-  detached.innerHTML=projected
-  const prior=documentHeadings(pane), next=documentHeadings(detached)
-  if(prior.length!==levels.length||next.length!==levels.length||
-    next.some((h,i)=>Number(h.tagName[1])!==levels[i]))throw Error('无法准确匹配编辑区中的标题，原文未修改。')
+export function adjustHeadingDom(pane:HTMLElement, project:()=>string, levels:number[], ir:boolean, directAtx:boolean, beforeLevels:number[]){
+  const prior=documentHeadings(pane)
+  if(prior.length!==levels.length)throw Error('无法准确匹配编辑区中的标题，原文未修改。')
   const marker=(h:HTMLElement)=>h.querySelector<HTMLElement>(':scope > [data-type=heading-marker]')
+  // For source-verified ATX changes, an equivalent wrapper and IR delimiter
+  // can be obtained without rendering/sanitizing every unrelated paragraph.
+  // Anything unusual (Setext, marker mismatch, stale DOM) uses the original
+  // complete projection; the caller still verifies the complete source AST.
+  const direct=directAtx&&beforeLevels.length===prior.length&&prior.every((h,i)=>{
+    const old=Number(h.tagName[1]);if(old!==beforeLevels[i])return false
+    if(old===levels[i])return true
+    if(h.getAttribute('data-marker')!=='#')return false
+    return !ir||(h.querySelectorAll(':scope > [data-type=heading-marker]').length===1&&marker(h)?.textContent==='#'.repeat(old)+' ')
+  })
+  let next:HTMLElement[]|undefined
+  if(!direct){
+    const detached=document.createElement('div');detached.innerHTML=project();next=documentHeadings(detached)
+    if(next.length!==levels.length||next.some((h,i)=>Number(h.tagName[1])!==levels[i]))throw Error('无法准确匹配编辑区中的标题，原文未修改。')
+  }
   const plans=prior.flatMap((h,i)=>{
-    if(h.tagName===next[i]!.tagName)return []
-    const template=next[i]!, updated=document.createElement(template.tagName.toLowerCase())
+    if(Number(h.tagName[1])===levels[i])return []
+    const template=next?.[i],updated=document.createElement('h'+levels[i])
     for(const a of Array.from(h.attributes))updated.setAttribute(a.name,a.value)
-    const style=template.getAttribute('data-marker')
+    const style=direct?'#':template!.getAttribute('data-marker')
     if(style!==null)updated.setAttribute('data-marker',style);else updated.removeAttribute('data-marker')
-    const oldMark=ir?marker(h):null, freshMark=ir?marker(template)?.cloneNode(true) as HTMLElement|undefined:undefined
+    const oldMark=ir?marker(h):null, freshMark=ir?(direct?oldMark?.cloneNode(true):marker(template!)?.cloneNode(true)) as HTMLElement|undefined:undefined
     if(ir&&(!oldMark||!freshMark))throw Error('无法准确匹配即时渲染的标题符号，原文未修改。')
-    return [{old:h,updated,oldMark,freshMark,atEnd:!!(ir&&marker(template)===template.lastElementChild&&marker(template)===template.lastChild),oldNext:oldMark?.nextSibling??null}]
+    if(direct&&freshMark)freshMark.textContent='#'.repeat(levels[i]!)+' '
+    return [{old:h,updated,oldMark,freshMark,atEnd:!!(ir&&template&&marker(template)===template.lastElementChild&&marker(template)===template.lastChild),oldNext:oldMark?.nextSibling??null}]
   })
   const selection=document.getSelection(),scroll=pane.scrollTop
   const original=selection?.anchorNode&&selection.focusNode&&pane.contains(selection.anchorNode)&&pane.contains(selection.focusNode)

@@ -11,3 +11,9 @@ export function tryWritePref(key: string, value: unknown): boolean {
 export const asBool = (v: unknown) => typeof v === 'boolean'
 export type ToolbarMode = 'compact' | 'full' | 'hidden'
 export const asToolbar = (v: unknown) => v === 'compact' || v === 'full' || v === 'hidden'
+
+export type ImageAlignment = 'left' | 'center' | 'right'
+export const asImageAlignment = (v:unknown) => v==='left'||v==='center'||v==='right'
+export function readWritingPreferences(){
+  return {highlight:readPref('highlightLine',false,asBool),align:readPref<ImageAlignment>('imageAlign','left',asImageAlignment)}
+}

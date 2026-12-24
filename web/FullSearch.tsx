@@ -5,7 +5,8 @@ import { api, fullPath, message, nameOf, type Mode } from './api'
 import { workspace as ws } from './workspace'
 import { Panel } from './Panel'
 import { ChoiceSelect } from './ChoiceSelect'
-import { asBool, readPref, writePref } from './navPrefs'
+import { readPref, writePref } from './navPrefs'
+import { readSearchPreferences, saveSearchPreference } from './searchPreferences'
 import './fullSearch.css'
 
 type Props = {view: {root?:string;path?:string}; done:()=>void; onNavigate:()=>void}
@@ -26,8 +27,8 @@ export function FullSearch({view,done,onNavigate}:Props) {
   const [options,setOptions]=useState(initial)
   const [result,setResult]=useState<Result>()
   const [phase,setPhase]=useState<'ready'|'waiting'|'busy'|'done'|'error'|'stopped'>('ready')
-  const [automatic,setAutomatic]=useState(()=>readPref('searchAsYouType',true,asBool))
-  const [resultMode,setResultMode]=useState(()=>readPref<Mode>('searchResultMode','wysiwyg',v=>resultModes.some(([m])=>m===v)))
+  const [preferences,setPreferences]=useState(readSearchPreferences)
+  const {automatic,resultMode,failed:preferenceFailures}=preferences
   const [composing,setComposing]=useState(false)
   const [error,setError]=useState('')
   const [recent,setRecent]=useState(()=>readPref<string[]>('searches',[],v=>Array.isArray(v)&&v.every(x=>typeof x==='string')))
@@ -114,10 +115,15 @@ export function FullSearch({view,done,onNavigate}:Props) {
   }
   function toggleAutomatic(){
     const next=!automatic
-    cancel();suppressed.current=undefined;setAutomatic(next);writePref('searchAsYouType',next)
+    cancel();suppressed.current=undefined
+    const failed=saveSearchPreference('searchAsYouType',next)
+    setPreferences(previous=>({...previous,automatic:next,failed}))
     setPhase(next&&q.trim()?'waiting':result?'done':'ready');setError('')
   }
-  function changeResultMode(mode:Mode){setResultMode(mode);writePref('searchResultMode',mode)}
+  function changeResultMode(mode:Mode){
+    const failed=saveSearchPreference('searchResultMode',mode)
+    setPreferences(previous=>({...previous,resultMode:mode,failed}))
+  }
   function beginComposition(){composingNow.current=true;cancel();suppressed.current=undefined;setComposing(true);setPhase(result?'done':'ready')}
   function finishComposition(e:CompositionEvent<HTMLInputElement>){composingNow.current=false;changeQuery(e.currentTarget.value);setComposing(false)}
   function stop(){cancel();suppressed.current=queryKey;setPhase('stopped')}
@@ -146,6 +152,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
     previous?'搜索条件已更改。':result?(changed?'上次搜索「'+result.term+'」：':'')+resultSummary:
       options.regex?'正则模式每行检索前 2,048 个字符。':'搜索已保存的正文、标题和代码。'
   const showRecent=phase==='ready'&&!q.trim()&&recent.length>0
+  const failedPreferences=[preferenceFailures.automatic?'输入即搜':'',preferenceFailures.resultMode?'打开结果模式':''].filter(Boolean).join('、')
   return <Panel title="全文搜索" onDismiss={done} lightDismiss variant="search" initialFocus={input}>
     <div className="full-search">
       <form className="full-search-form" onSubmit={e=>{e.preventDefault();void run()}}>
@@ -175,6 +182,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
         </div>
       </div>
       <div className="search-summary">
+        {failedPreferences&&<p className="panel-error-text search-preference-error" role="status">{failedPreferences}：本次生效 · 浏览器未保存</p>}
         <p className={phase==='error'?'panel-error-text':undefined} role={phase==='error'?'alert':'status'}>{summary}</p>
         {previous && <p id={originId} className="search-result-origin">上次搜索「{previous.term}」：{resultSummary}</p>}
       </div>

@@ -7,6 +7,9 @@ type Candidate = {kind:'atx'|'setext'; level:number; markerStart:number; markerE
 type Heading = Candidate & {signature:string; id:string; left:string; right:string}
 type Edit = {start:number; end:number; value:string; affinity?:'before'}
 type Parser = (source:string)=>string
+// One accepted baseline per mounted editor. Only the title index and neutral
+// source strings are retained; the full parsed AST is never cached.
+export type HeadingBaselineCache={baseline?:{source:string;items:Heading[];neutral:string}}
 const uncertain='无法准确定位全部 Markdown 标题，原文未修改；请切换分屏核对。'
 const unsafe='标题的 Markdown 写法不能无损调整，原文未修改；请切换分屏核对。'
 function parse(source:string, render:Parser):Ast {
@@ -178,27 +181,37 @@ function levelEdits(source:string, rows:Line[], h:Heading, level:number):Edit[] 
   if(closing)result.push({start:title.end,end:title.end,value:' #',affinity:'before'})
   return result
 }
-export function changeHeadingLevels(source:string,baseline:string|undefined,action:HeadingAction,render:Parser) {
+export function changeHeadingLevels(source:string,baseline:string|undefined,action:HeadingAction,render:Parser,cache?:HeadingBaselineCache) {
   if(source.length>8*1024*1024 || (baseline?.length??0)>8*1024*1024)throw Error('文档超出标题调整的处理上限，原文未修改。')
+  // With no source difference, reset cannot change a heading. No parser or
+  // draft work is needed; levels are consumed only for changed operations.
+  if(action==='reset'&&baseline===source)return {text:source,changed:0,unmatched:0,levels:[] as number[],beforeLevels:[] as number[],directAtx:false,mapPosition:(offset:number)=>offset}
   const original=parse(source,render), {items,rows}=locate(source,original,render)
-  if(!items.length)return {text:source,changed:0,unmatched:0,levels:[] as number[],mapPosition:(offset:number)=>offset}
+  const beforeLevels=items.map(h=>h.level)
+  if(!items.length)return {text:source,changed:0,unmatched:0,levels:[] as number[],beforeLevels,directAtx:false,mapPosition:(offset:number)=>offset}
+  // Filling the existing accepted baseline index avoids parsing it again on
+  // a subsequent explicit reset, without adding any work to normal typing.
+  if(cache&&cache.baseline?.source!==baseline)cache.baseline=undefined
+  const makeIndex=(text:string,located:{items:Heading[];rows:Line[]})=>({source:text,items:located.items,neutral:neutral(text,located.items,located.rows)})
+  const remember=(entry:ReturnType<typeof makeIndex>)=>{if(cache&&entry.source.length<=1024*1024)cache.baseline=entry;return entry}
+  if(cache&&source===baseline&&source.length<=1024*1024&&!cache.baseline)remember(makeIndex(source,{items,rows}))
   let matches:Map<Heading,number>|undefined
   if(action==='reset'){
-    if(baseline===source)return {text:source,changed:0,unmatched:0,levels:items.map(h=>h.level),mapPosition:(offset:number)=>offset}
-    const text=baseline??'', before=parse(text,render), saved=locate(text,before,render)
-    matches=matchBaseline(items,saved.items,neutral(source,items,rows)===neutral(text,saved.items,saved.rows))
+    const text=baseline??''
+    const saved=cache?.baseline?.source===text?cache.baseline:remember(makeIndex(text,locate(text,parse(text,render),render)))
+    matches=matchBaseline(items,saved.items,neutral(source,items,rows)===saved.neutral)
   }
-  let changed=0,unmatched=0;const target:number[]=[],edits:Edit[]=[]
+  let changed=0,unmatched=0,directAtx=true;const target:number[]=[],edits:Edit[]=[]
   for(const h of items){
     const level=action==='reset'?matches!.get(h):Math.min(6,Math.max(1,h.level+(action==='promote'?-1:1)))
     if(level===undefined)unmatched++
     target.push(level??h.level)
-    if(level!==undefined&&h.level!==level){changed++;edits.push(...levelEdits(source,rows,h,level))}
+    if(level!==undefined&&h.level!==level){changed++;if(h.kind!=='atx')directAtx=false;edits.push(...levelEdits(source,rows,h,level))}
   }
-  if(!edits.length)return {text:source,changed,unmatched,levels:target,mapPosition:(offset:number)=>offset}
+  if(!edits.length)return {text:source,changed,unmatched,levels:target,beforeLevels,directAtx:false,mapPosition:(offset:number)=>offset}
   const next=replace(source,edits), parsed=parse(next,render), nextHeadings=headings(parsed)
   if(nextHeadings.length!==target.length||nextHeadings.some((h,i)=>h.HeadingLevel!==target[i])||semantic(parsed)!==semantic(original))throw Error(unsafe)
-  return {text:next,changed,unmatched,levels:target,mapPosition(offset:number){let delta=0;for(const e of edits){if(offset<e.start||(offset===e.start&&e.affinity==='before'))break;if(offset<e.end)return e.start+delta+Math.min(offset-e.start,e.value.length);delta+=e.value.length-(e.end-e.start)}return offset+delta}}
+  return {text:next,changed,unmatched,levels:target,beforeLevels,directAtx,mapPosition(offset:number){let delta=0;for(const e of edits){if(offset<e.start||(offset===e.start&&e.affinity==='before'))break;if(offset<e.end)return e.start+delta+Math.min(offset-e.start,e.value.length);delta+=e.value.length-(e.end-e.start)}return offset+delta}}
 }
 
 // Check a rich editor's local DOM update against its own pre-command serialization.

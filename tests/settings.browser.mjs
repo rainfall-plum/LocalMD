@@ -328,6 +328,21 @@ try{
     await page.evaluate(()=>{window.allowTestThemeWrite=true})
     await dialog.getByRole('radio',{name:'跟随系统',exact:true}).click()
     await dialog.getByText(/浏览器未保存/).waitFor({state:'hidden'})
+    await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+    // One broken stored value must not skip the other, valid writing preference.
+    for(const value of ['{broken','"diagonal"']){
+      await page.evaluate(value=>{localStorage.setItem('localmd.ui.highlightLine','true');localStorage.setItem('localmd.ui.imageAlign',value)},value)
+      await page.reload();await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+      await frame.locator('#editor.highlight-line[data-image-align="left"]').waitFor()
+    }
+    await page.evaluate(()=>localStorage.setItem('localmd.ui.imageAlign','"right"'))
+    await page.addInitScript(()=>{
+      if(self!==top)return
+      const get=Storage.prototype.getItem
+      Storage.prototype.getItem=function(key){if(this===localStorage&&key==='localmd.ui.highlightLine')throw new DOMException('Fixture read denied','SecurityError');return get.call(this,key)}
+    })
+    await page.reload();await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+    await frame.locator('#editor:not(.highlight-line)[data-image-align="right"]').waitFor()
   }finally{await context.close()}
 
   // Real read-only root: no creation or document editing actions should become

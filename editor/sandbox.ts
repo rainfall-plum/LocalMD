@@ -16,7 +16,7 @@ import { annotateContextPanel, fitSuggestion, installNativePopovers } from './na
 import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds'
 import { createPresentation } from './presentation'
 import {hasPossibleHeadingId,previewHeadingIds} from './document-anchors'
-import {changeHeadingLevels,sameHeadingDocument,type HeadingAction} from './heading-levels'
+import {changeHeadingLevels,sameHeadingDocument,type HeadingAction,type HeadingBaselineCache} from './heading-levels'
 import {adjustHeadingDom} from './heading-dom'
 import type { Mode } from './Editor'
 
@@ -89,6 +89,7 @@ const folds=installFolds(root,()=>mode)
 let blocked = false
 let openingConversion: { original: string; normalized: string } | undefined
 let headingBaseline: {rev:string;text:string} | undefined
+const headingBaselineCache:HeadingBaselineCache={}
 let headingActionsShown=true,headingActionsBusy=false
 // Exact source aliases are needed only when rich serialization changes the
 // spelling of the heading or already accepted source formatting. They follow
@@ -404,6 +405,9 @@ function flush(serialized?: string) {
     source = value
     channel.postMessage({type:'change', value})
   }
+  // A command that follows this flush can safely reuse the exact snapshot.
+  // Guarded/ambiguous states intentionally return undefined above.
+  return serializedValue
 }
 function headingSourceAliases(before:string, prior:string, after:string, next:string){
   const aliases=new Map(headingAliases)
@@ -419,14 +423,15 @@ function headingSourceAliases(before:string, prior:string, after:string, next:st
 function runHeadingAction(action:HeadingAction){
   if(!editor||blocked||readOnly||reading||loading||composing||headingActionsBusy||!headingActionsShown)return
   // Settle native typing first, including a pending Vditor history snapshot.
-  flush()
-  if(blocked||!editor)return
+  // Do not serialize the same rich DOM again within this synchronous command.
+  const oldNormalized=flush()
+  if(blocked||!editor||oldNormalized===undefined)return
   const current=editor,v=current.vditor, prior=source, render=(md:string)=>v.lute.RenderJSON(md)
   const snapshot=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
   const commitUndo=()=>{snapshot?.takePending?.(mode);snapshot?.addToUndoStack(v)}
   let rollback:(()=>void)|undefined
   try{
-    const result=changeHeadingLevels(prior,headingBaseline?.text,action,render)
+    const result=changeHeadingLevels(prior,headingBaseline?.text,action,render,headingBaselineCache)
     const note=result.unmatched?'；'+result.unmatched+' 个无法确认原级别的标题保留现状':''
     if(!result.changed){current.tip('没有需要调整的标题'+note,2500);return}
     if(mode==='sv'){
@@ -436,13 +441,17 @@ function runHeadingAction(action:HeadingAction){
       area.focus({preventScroll:true});area.setSelectionRange(result.mapPosition(start),result.mapPosition(end),direction);area.scrollTop=top
       commitUndo();flush()
     }else{
-      const oldNormalized=text(),pane=v[mode]!.element
+      const pane=v[mode]!.element
       if(ambiguousTableEdit)throw Error('当前 Markdown 格式尚未确认，原文未修改。')
-      const projected=mode==='ir'?v.lute.Md2VditorIRDOM(result.text):v.lute.Md2VditorDOM(result.text)
+      const project=()=>mode==='ir'?v.lute.Md2VditorIRDOM(result.text):v.lute.Md2VditorDOM(result.text)
       commitUndo()
-      const dom=adjustHeadingDom(pane,projected,result.levels,mode==='ir');rollback=dom.rollback
+      const dom=adjustHeadingDom(pane,project,result.levels,mode==='ir',result.directAtx,result.beforeLevels);rollback=dom.rollback
       const normalized=text()
-      if(ambiguousTableEdit||!sameHeadingDocument(oldNormalized,normalized,result.levels,render))throw Error('编辑区不能无损显示此标题调整，原文未修改；请切到分屏处理。')
+      // changeHeadingLevels already checked the full AST of precisely prior ->
+      // result.text. Reuse that proof only for exact serializer matches; any
+      // accepted normalization still receives the original complete AST check.
+      const sameVerifiedSource=oldNormalized===prior&&normalized===result.text
+      if(ambiguousTableEdit||(!sameVerifiedSource&&!sameHeadingDocument(oldNormalized,normalized,result.levels,render)))throw Error('编辑区不能无损显示此标题调整，原文未修改；请切到分屏处理。')
       const aliases=headingSourceAliases(oldNormalized,prior,normalized,result.text)
       ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
       dom.focus();commitUndo()
@@ -529,6 +538,7 @@ function mount(state: State) {
   source = state.value ?? source
   if(!headingBaseline)headingBaseline={rev:'',text:source}
   headingAliases.clear()
+  headingBaselineCache.baseline=undefined
   openingConversion = undefined
   mode = state.mode
   document.documentElement.dataset.mode=mode
@@ -634,7 +644,10 @@ window.addEventListener('message', e => {
     else if(data.type==='cancelTakeoverFocus')presentation.cancelTakeoverFocus()
     else if(data.type==='contextWatch')watchContextPointer(data.id)
     else if(data.type==='headingBaseline'){
-      if(typeof data.rev==='string'&&typeof data.text==='string')headingBaseline={rev:data.rev,text:data.text}
+      if(typeof data.rev==='string'&&typeof data.text==='string'){
+        if(headingBaseline?.rev!==data.rev||headingBaseline?.text!==data.text)headingBaselineCache.baseline=undefined
+        headingBaseline={rev:data.rev,text:data.text}
+      }
     }else if(data.type==='headingOptions'){
       headingActionsShown=data.show!==false;headingActionsBusy=!!data.busy
       nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||loading||composing)

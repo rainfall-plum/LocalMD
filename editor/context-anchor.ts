@@ -251,10 +251,24 @@ export function trackPanels(root:HTMLElement) {
     const panel=root.querySelector<HTMLElement>('.vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor]')
     const entry=panel && entries.get(panel)
     if(!entry || !panel || panel.style.display!=='block' || !(ev.target instanceof HTMLElement))return
-    // Let the focused field/picker or Vditor completion consume its own Escape.
-    if(!entry.area.contains(ev.target) && !ev.target.closest('.vditor-panel--none > button.vditor-icon'))return
+    // Native link field Escape only restores Vditor's range and leaves the
+    // properties visible. Dismiss that exact focused panel before any outer
+    // writing-mode Escape handler. Other input/picker semantics stay upstream.
+    const linkField=entry.target.tagName==='A' && ev.target instanceof HTMLInputElement &&
+      ev.target.classList.contains('vditor-input') && panel.contains(ev.target) &&
+      entry.area.isContentEditable && entry.area.contains(entry.target) &&
+      !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey
+    if(!linkField && !entry.area.contains(ev.target) && !ev.target.closest('.vditor-panel--none > button.vditor-icon'))return
     if(Array.from(root.querySelectorAll<HTMLElement>('.vditor-hint')).some(h=>h.offsetHeight>0))return
-    dismissed=entry.target;panel.style.display='none';entry.area.focus({preventScroll:true})
+    dismissed=entry.target
+    if(linkField){
+      // A changed display-text field can replace the original text node.
+      // Restore a still-live saved caret, or the end of the same link.
+      const selection=getSelection(), range=entry.caret?.cloneRange()??document.createRange()
+      if(!entry.caret || !entry.target.contains(range.startContainer)){range.selectNodeContents(entry.target);range.collapse(false)}
+      entry.area.focus({preventScroll:true});selection?.removeAllRanges();selection?.addRange(range)
+      panel.style.display='none'
+    }else{panel.style.display='none';entry.area.focus({preventScroll:true})}
     ev.preventDefault();ev.stopImmediatePropagation()
   },true)
   root.addEventListener('scroll',refresh,{capture:true,passive:true})

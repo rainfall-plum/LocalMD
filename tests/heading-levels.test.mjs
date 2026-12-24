@@ -37,6 +37,30 @@ it('matches unique title IDs and repeated titles by context; retains new text an
   const renamed='Left\n\n###### Changed text\n\nRight\n'
   expect(apply(renamed,'reset','Left\n\n## Original text\n\nRight\n').text).toBe('Left\n\n## Changed text\n\nRight\n')
 })
+it('an identical accepted reset never parses or changes the document',()=>{
+  const source='# Title\n\nUnchanged '.repeat(25000)
+  let parses=0
+  const r=changeHeadingLevels(source,source,'reset',()=>{parses++;throw Error('must not parse an identical baseline')})
+  expect(r.text).toBe(source);expect(r.changed).toBe(0);expect(r.unmatched).toBe(0);expect(parses).toBe(0)
+})
+it('fallback AST validation still rejects non-heading changes and wrong target levels',()=>{
+  const original='## Title\n\nKeep this body.\n',next='# Title\n\nKeep this body.\n'
+  expect(sameHeadingDocument(original,next,[1],render)).toBe(true)
+  expect(sameHeadingDocument(original,next.replace('Keep','Alter'),[1],render)).toBe(false)
+  expect(sameHeadingDocument(original,next,[2],render)).toBe(false)
+})
+it('reuses only the exact accepted baseline title index; still validates current/candidate AST',()=>{
+  const cache={},base='## A\n\nBefore.\n\n### B\n\nAfter.\n'
+  const promote=changeHeadingLevels(base,base,'promote',render,cache)
+  expect(promote.directAtx).toBe(true);expect(promote.beforeLevels).toEqual([2,3])
+  let calls=0;const counted=s=>{calls++;return render(s)}
+  expect(changeHeadingLevels(promote.text,base,'reset',counted,cache).text).toBe(base)
+  expect(calls).toBe(3) // current, verified offsets, final AST; baseline index already known
+  calls=0;const external=base.replace('## A','#### A')
+  expect(changeHeadingLevels(promote.text,external,'reset',counted,cache).text).toBe(external)
+  expect(calls).toBe(5) // changed accepted baseline must be re-parsed and re-probed
+  expect(changeHeadingLevels('Setext\n---\n',undefined,'demote',render).directAtx).toBe(false)
+})
 it('keeps heading adjustment bounded for ordinary multi-heading documents',()=>{
   const source=Array.from({length:250},(_,i)=>'## Heading '+i+'\n\nSynthetic body '+i+'\n').join('\n')
   const r=apply(source,'promote');expect(r.changed).toBe(250);expect(r.text).toBe(source.replaceAll('## Heading','# Heading'))
