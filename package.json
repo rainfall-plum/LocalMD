@@ -19,7 +19,7 @@
     "test:visual:extended": "node tests/table-visual.browser.mjs && node tests/fold-stress-matrix.browser.mjs",
     "test:stress": "node tests/stress-catalog.browser.mjs && node tests/stress-render.browser.mjs && node tests/stress-save.browser.mjs && node tests/stress-ui.browser.mjs && node tests/overlay-routing.browser.mjs",
     "test:undo": "node tests/rapid-editor-undo.browser.mjs",
-    "test:links": "node tests/document-links.browser.mjs && node tests/heading-anchors.browser.mjs && node tests/heading-anchor-persistence.browser.mjs && node tests/heading-levels.browser.mjs && node tests/toc-generation.browser.mjs && node tests/render-navigation-safety.browser.mjs",
+    "test:links": "node tests/document-links.browser.mjs && node tests/heading-anchors.browser.mjs && node tests/heading-anchor-persistence.browser.mjs && node tests/heading-levels.browser.mjs && node tests/heading-level-anchor.browser.mjs && node tests/toc-generation.browser.mjs && node tests/render-navigation-safety.browser.mjs",
     "test:lan": "node tests/lan-acceptance.browser.mjs",
     "test:lan:owner": "node tests/lan-owner.browser.mjs",
     "test:lan:server": "vitest run tests/lan-network.test.ts tests/lan-server.test.mjs",

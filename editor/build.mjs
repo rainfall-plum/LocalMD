@@ -110,6 +110,20 @@ const offline = {
         'sv/process.ts': ['sv', 'processTimeoutId'],
       }
       const relative = path.replaceAll('\\', '/').split('/src/ts/').at(-1)
+      // Vditor replaces the WYSIWYG heading wrapper on a native level change.
+      // Keep only the authored heading anchor when both wrappers are headings;
+      // a paragraph conversion must not acquire a hidden ID.
+      if (relative === 'wysiwyg/setHeading.ts') {
+        const source = original.replace(/\r\n/g, '\n')
+        const marker = 'const replaceBlockElement = (element: HTMLElement, tagName: string) => {\n    const blockElement = createBlockElement(element, tagName);'
+        if (source.split(marker).length !== 2) throw new Error('Vditor heading anchor adapter changed')
+        patched.add(relative)
+        return result(source.replace(marker, marker + `
+    if (/^H[1-6]$/.test(element.tagName) && /^h[1-6]$/i.test(tagName)) {
+        const anchor = element.getAttribute("data-id");
+        if (anchor !== null) blockElement.setAttribute("data-id", anchor);
+    }`))
+      }
       const snapshotTimer = snapshotTimers[relative]
       if (snapshotTimer) {
         const [mode, timer] = snapshotTimer
@@ -316,7 +330,7 @@ const output = await build({
   minify: true, legalComments: 'inline', define: {VDITOR_VERSION: JSON.stringify(version)},
   target: ['es2022'], plugins: [offline], loader: {'.less': 'empty'}
 })
-if (patched.size !== 14) throw new Error('离线补丁未完整应用')
+if (patched.size !== 15) throw new Error('离线补丁未完整应用')
 const parts = await Promise.all(['lute/lute.min', 'icons/ant', 'i18n/zh_CN'].map(name => read(root + '/dist/js/' + name + '.js')))
 const highlight = root + '/dist/js/highlight.js'
 const highlightLicense = await read(highlight + '/LICENSE')
