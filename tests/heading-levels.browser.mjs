@@ -56,6 +56,32 @@ async function action(mode,name,method='pointer',onTitle=false){
     assert.ok(rect.top>=0&&rect.left>=-1&&rect.bottom<=rect.h+1&&rect.right<=rect.w+1,'heading menu stays in editor viewport '+JSON.stringify(rect));await button(name).click()
   }
 }
+// Compare the opt-in menu to the ordinary H control. A native UA button
+// background/border or a narrower target should never return.
+async function toolbarStyle(){
+  return expand().evaluate(el=>{
+    const h=el.parentElement.querySelector('button[data-type=headings]')
+    const measure=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {x:r.x,y:r.y,w:r.width,h:r.height,background:s.backgroundColor,color:s.color,border:s.borderWidth,radius:s.borderRadius,shadow:s.boxShadow,cursor:s.cursor,outline:s.outlineWidth,focus:e.matches(':focus-visible'),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}}
+    const svg=el.querySelector('svg')?.getBoundingClientRect()
+    return {button:measure(el),heading:measure(h),icon:svg?{w:svg.width,h:svg.height,x:svg.x,y:svg.y}:null,expanded:el.getAttribute('aria-expanded'),disabled:el.disabled,theme:document.documentElement.dataset.theme}
+  })
+}
+function plainToolbar(s){
+  const b=s.button,h=s.heading,i=s.icon
+  assert.equal(b.w,h.w);assert.equal(b.h,h.h);assert.equal(b.w,29);assert.equal(b.h,29)
+  assert.ok(Math.abs(b.x-h.x-h.w)<1&&Math.abs(b.y-h.y)<1&&b.hit,JSON.stringify(s))
+  assert.equal(b.border,'0px');assert.equal(b.shadow,'none');assert.equal(b.radius,h.radius)
+  assert.ok(i&&i.w===14&&i.h===14&&Math.abs(i.x+i.w/2-b.x-b.w/2)<1&&Math.abs(i.y+i.h/2-b.y-b.h/2)<1,JSON.stringify(s))
+}
+async function theme(name,theme){
+  await page.setViewportSize({width:1440,height:900})
+  await page.getByRole('button',{name:'设置',exact:true}).first().click()
+  const dialog=page.getByRole('dialog',{name:'设置',exact:true})
+  await dialog.getByRole('tab',{name:'外观',exact:true}).click()
+  await dialog.getByRole('radio',{name,exact:true}).click()
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'})
+  await frame().locator('html[data-theme='+theme+']').waitFor({state:'attached'})
+}
 async function actualLevels(mode){
   if(mode==='sv'){
     const s=await surface(mode).inputValue()
@@ -115,10 +141,27 @@ try{
     await action(mode,'reset','pointer',true);await expectLevels(mode,[2,2,3,6])
     assert.deepEqual(await readFile(file),bytes(demotedRevised));mark(mode+' accepted saves advance reset baseline, original-file BOM/CRLF preserved')
   }
+  for(const [themeName,themeValue] of [['浅色','light'],['深色','dark']]){
+    await theme(themeName,themeValue)
+    for(const [mode,label] of modes){
+      await open(mode);await choose(mode,label);await points(mode)
+      await page.mouse.move(5,5)
+      const normal=await toolbarStyle();plainToolbar(normal);assert.equal(normal.theme,themeValue);assert.equal(normal.expanded,'false')
+      assert.equal(normal.button.background,normal.heading.background);assert.equal(normal.button.color,normal.heading.color);assert.equal(normal.button.cursor,'pointer')
+      await expand().hover();const hover=await toolbarStyle();assert.notEqual(hover.button.background,normal.button.background)
+      await expand().click();await menu().waitFor();assert.equal(await menu().locator('button[data-tag]').count(),6);assert.equal(await menu().locator('button[data-lmd-heading-action]:visible').count(),3)
+      await page.mouse.move(5,5);const opened=await toolbarStyle();plainToolbar(opened);assert.equal(opened.expanded,'true');assert.equal(opened.button.background,hover.button.background)
+      await page.keyboard.press('Escape');await menu().waitFor({state:'hidden'})
+      await htrigger().focus();await page.keyboard.press('Tab');const focused=await toolbarStyle();assert.ok(focused.button.focus&&parseFloat(focused.button.outline)>=2,JSON.stringify(focused))
+      await page.keyboard.press('ArrowDown');await menu().waitFor();await page.keyboard.press('Escape');await menu().waitFor({state:'hidden'});assert.equal((await toolbarStyle()).expanded,'false')
+      mark(mode+' '+themeValue+' ordinary toolbar geometry, hover/open, real Tab and Escape')
+    }
+  }
   // At narrow viewport, all three global actions share one easy-to-hit row.
   // Their accessible names stay complete, even with compact visual labels.
   await page.setViewportSize({width:1440,height:900});await open('narrow');await choose('wysiwyg','所见即所得')
   await page.setViewportSize({width:390,height:844});await ready('wysiwyg')
+  await points('wysiwyg');await page.mouse.move(5,5);plainToolbar(await toolbarStyle())
   for(const [name,label,want] of [
     ['promote','标题升档',[1,1,2,5]],['demote','标题降档',[2,2,3,6]],['reset','重置标题级别',[1,2,3,6]]
   ]){
@@ -140,6 +183,7 @@ try{
   let dialog=page.getByRole('dialog',{name:'设置',exact:true});await dialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()
   let toggle=dialog.getByRole('switch',{name:'显示标题批量调整',exact:true});assert.equal(await toggle.getAttribute('aria-checked'),'true');await toggle.click();await page.keyboard.press('Escape')
   await expand().waitFor({state:'hidden'});await page.reload();await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor();await expand().waitFor({state:'hidden'})
+  await ready('wysiwyg');await points('wysiwyg');await frame().locator('button[data-type=headings]:not(.vditor-menu--current)').waitFor();await htrigger().click();await menu().waitFor();assert.equal(await menu().locator('button[data-tag]:visible').count(),6);assert.equal(await menu().locator('button[data-lmd-heading-action]:visible').count(),0);await page.keyboard.press('Escape');await menu().waitFor({state:'hidden'})
   await page.getByRole('button',{name:'设置',exact:true}).first().click();dialog=page.getByRole('dialog',{name:'设置',exact:true});await dialog.getByRole('tab',{name:'编辑与保存',exact:true}).click()
   toggle=dialog.getByRole('switch',{name:'显示标题批量调整',exact:true});assert.equal(await toggle.getAttribute('aria-checked'),'false');await toggle.click();await page.keyboard.press('Escape');await expand().waitFor()
   mark('settings show/hide persists and preserves ordinary heading toolbar')
@@ -162,7 +206,7 @@ try{
   assert.equal(await surface('sv').inputValue(),'Left.\n\n### Setext # #\n\n### Last\n\nTail.\n')
   await action('sv','reset','keyboard');assert.match(await surface('sv').inputValue(),/## Setext # #/) // level restored without rolling back title
   mark('Setext title with a literal closing hash is preserved')
-  await open('read-only');await frame().locator('#editor.locked').waitFor();assert.ok(await expand().isDisabled());assert.deepEqual(await readFile(path.join(readonly,'read-only.md')),bytes(original));mark('read-only document refuses bulk edits')
+  await open('read-only');await frame().locator('#editor.locked').waitFor();assert.ok(await expand().isDisabled());const disabled=await toolbarStyle();assert.equal(disabled.button.border,'0px');assert.equal(disabled.button.w,disabled.heading.w);assert.equal(disabled.button.cursor,'default');assert.equal(disabled.expanded,'false');assert.deepEqual(await readFile(path.join(readonly,'read-only.md')),bytes(original));mark('read-only document refuses bulk edits')
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.ok(requests.every(x=>x===200||x===503));assert.equal(requests.filter(x=>x===503).length,1);console.log(JSON.stringify({browser:browser.version(),checks:records.length,writes:requests.length,errors,external}))
 }finally{
   await page?.close().catch(()=>{});await ctx?.close().catch(()=>{});await browser?.close().catch(()=>{});await service?.close().catch(()=>{})

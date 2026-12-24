@@ -207,10 +207,11 @@ function installHeadingKeyboard(root:HTMLElement, runHeading:(action:HeadingActi
       b.append(full,compact);group.append(b)
     }
     menu.append(group)
-    // Preserve H's existing remove-heading action while a small adjacent
+    // Preserve H's existing remove-heading action while an ordinary adjacent
     // chevron makes its menu reachable from the middle of any heading.
     const expand=document.createElement('button');expand.type='button';expand.className='lmd-heading-expand';expand.setAttribute('aria-label','展开标题级别菜单');expand.setAttribute('aria-haspopup','menu');expand.setAttribute('aria-controls',menu.id)
-    const icon=document.createElement('span');icon.setAttribute('aria-hidden','true');icon.textContent='⌄';expand.append(icon)
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('aria-hidden','true');icon.setAttribute('viewBox','0 0 16 16')
+    const chevron=document.createElementNS(icon.namespaceURI,'path');chevron.setAttribute('d','m4 6 4 4 4-4');chevron.setAttribute('fill','none');chevron.setAttribute('stroke','currentColor');chevron.setAttribute('stroke-width','1.5');chevron.setAttribute('stroke-linecap','round');chevron.setAttribute('stroke-linejoin','round');icon.append(chevron);expand.append(icon)
     menu.after(expand);expand.addEventListener('mousedown',e=>e.preventDefault())
     expand.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(menu.style.display==='block'){reset(true);menu.style.display='none'}else openMenu(trigger,menu,e.detail===0)})
     updateOptions()

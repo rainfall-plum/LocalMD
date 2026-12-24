@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {createHash} from 'node:crypto'
 import {chromium} from 'playwright'
+import sharp from 'sharp'
 import {loadConfig} from '../dist/server/config.js'
 import {createServer} from '../dist/server/server.js'
 
@@ -68,18 +69,74 @@ try{
    const ratio=Math.round(first.column*100/first.pane)
    approx(Number(await widthSlider().inputValue()),Math.max(40,ratio),'recommended thumb',1)
    await snap('recommended',first)
-   const shade=()=>dialog.evaluate(d=>{const css=getComputedStyle(d),overlay=getComputedStyle(document.querySelector('.workspace-shell'),'::after'),controls=getComputedStyle(d.querySelector('.settings-width-controls'));return {background:css.backgroundColor,opacity:css.opacity,overlay:overlay.backgroundColor,controls:controls.backgroundColor}})
+   const shade=()=>dialog.evaluate(d=>{const css=getComputedStyle(d),overlay=getComputedStyle(document.querySelector('.workspace-shell'),'::after'),controls=getComputedStyle(d.querySelector('.settings-width-controls')),label=getComputedStyle(d.querySelector('[data-setting=width] .settings-row-label')),range=getComputedStyle(d.querySelector('[data-setting=documentWidthPercent] input'));return {background:css.backgroundColor,opacity:css.opacity,overlay:overlay.backgroundColor,controls:controls.backgroundColor,textShadow:label.textShadow,foregroundOpacity:label.opacity,rangeOpacity:range.opacity}})
+   // A translucent shell can still look opaque when a child background stacks
+   // above it. Sample actual screenshot pixels in the blank middle of the
+   // width control row, not below the controls where the old bug was hidden.
+   // The temporary color probe lives in this isolated synthetic editor iframe,
+   // outside Vditor's Markdown DOM; it is removed before any normal screenshot.
+   const compositeProbe=async()=>{
+     const point=await dialog.locator('.settings-width-controls [data-setting=width]').evaluate(row=>{
+       const label=row.querySelector('.settings-row-label').getBoundingClientRect(),control=row.querySelector('[role=switch]').getBoundingClientRect(),r=row.getBoundingClientRect()
+       if(control.left-label.right<16)throw Error('no unobstructed point between label and switch')
+       return {x:Math.floor((label.right+control.left)/2),y:Math.floor(r.top+r.height/2)}
+     })
+     const frameRect=await p.locator('iframe.lmd-editor').boundingBox()
+     assert.ok(frameRect&&point.x>=frameRect.x+12&&point.x<frameRect.x+frameRect.width-12&&point.y>=frameRect.y+12&&point.y<frameRect.y+frameRect.height-12,'the width-control probe lies over the actual editor')
+     await html.evaluate((el,xy)=>{
+       const probe=el.ownerDocument.createElement('div');probe.dataset.widthAlphaProbe=''
+       Object.assign(probe.style,{position:'fixed',left:(xy.x-12)+'px',top:(xy.y-12)+'px',width:'24px',height:'24px',pointerEvents:'none',zIndex:'2147483000'})
+       el.ownerDocument.body.append(probe)
+     },{x:point.x-frameRect.x,y:point.y-frameRect.y})
+     try{
+       const sample=async color=>{
+         await html.evaluate((el,color)=>{el.ownerDocument.querySelector('[data-width-alpha-probe]').style.backgroundColor=color},color)
+         await paint()
+         const pixels=await sharp(await p.screenshot({type:'png',scale:'css',animations:'disabled'})).extract({left:point.x,top:point.y,width:1,height:1}).removeAlpha().raw().toBuffer()
+         return Array.from(pixels)
+       }
+       const red=await sample('#ff0000'),blue=await sample('#0000ff')
+       return {point,red,blue,delta:Math.max(...red.map((v,i)=>Math.abs(v-blue[i])))}
+     }finally{await html.evaluate(el=>el.ownerDocument.querySelector('[data-width-alpha-probe]')?.remove())}
+   }
    const initialShade=await shade()
    assert.equal(initialShade.opacity,'1');assert.equal(await alphaSlider().inputValue(),'35')
    await alphaSlider().focus();await alphaSlider().press('Home');assert.equal(await alphaSlider().inputValue(),'0');const opaque=await shade()
+   const opaquePixels=w>=1440?await compositeProbe():undefined
    await alphaSlider().press('End');assert.equal(await alphaSlider().inputValue(),'65');const translucent=await shade()
    assert.notEqual(translucent.background,opaque.background);assert.equal(translucent.opacity,'1');assert.equal(opaque.controls,translucent.controls)
+   assert.equal(translucent.foregroundOpacity,'1');assert.equal(translucent.rangeOpacity,'1');assert.notEqual(translucent.textShadow,'none','foreground labels retain a theme-matched readability edge')
+   if(opaquePixels){
+     const visiblePixels=await compositeProbe()
+     assert.ok(opaquePixels.delta<=3,'zero transparency must hide the editor probe: '+JSON.stringify(opaquePixels))
+     assert.ok(visiblePixels.delta>=95,'65% transparency must visibly expose the editor under the control row, not only below it: '+JSON.stringify(visiblePixels))
+     records.push({viewport:w+'x'+h,scheme,label:'actual-control-row-compositing',opaquePixels,visiblePixels})
+   }
+   assert.ok(await alphaSlider().evaluate(e=>e===document.activeElement),'pixel evidence must not divert slider focus')
    assert.equal((await pref())[1],'65');await snap('transparent',translucent)
    const shellBox=await dialog.boundingBox();await tab('外观').click();assert.equal(await dialog.getAttribute('data-width-preview'),null)
    const normal=await dialog.evaluate(d=>({bg:getComputedStyle(d).backgroundColor,overlay:getComputedStyle(document.querySelector('.workspace-shell'),'::after').backgroundColor}))
    const rgb=async color=>p.evaluate(c=>{const ctx=document.createElement('canvas').getContext('2d');ctx.canvas.width=1;ctx.canvas.height=1;ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data)},color)
+   assert.equal((await rgb(translucent.controls))[3],0,'right controls must not paint a second background over the preview')
    assert.deepEqual(await rgb(normal.bg),await rgb(opaque.background));assert.notEqual(normal.overlay,translucent.overlay);assert.deepEqual(await dialog.boundingBox(),shellBox)
    await tab('编辑区宽度').click();assert.equal(await alphaSlider().inputValue(),'65')
+   if(w===1920){
+     // Real pointer drag: the rendered dialog alpha must change before release.
+     const range=alphaSlider(),rect=await range.boundingBox(),x=n=>rect.x+8+(rect.width-16)*n/65,y=rect.y+rect.height/2
+     async function moving(){
+       const value=Number(await range.inputValue())
+       await p.waitForFunction(([key,v])=>localStorage.getItem(key)===String(v)&&document.querySelector('dialog[data-width-preview]')?.style.getPropertyValue('--width-preview-transparency')===v+'%',[transKey,value])
+       const alpha=(await rgb((await shade()).background))[3]
+       approx(alpha,255*(1-value/100),'live pointer alpha before release',2)
+       return {value,alpha}
+     }
+     await p.mouse.move(x(65),y);await p.mouse.down();try{
+       await p.mouse.move(x(21),y,{steps:5});const low=await moving();assert.ok(low.value>10&&low.value< 35)
+       await p.mouse.move(x(53),y,{steps:5});const high=await moving();assert.ok(high.value>low.value&&high.alpha<low.alpha)
+       await snap('transparency-drag-before-release',{low,high})
+     }finally{await p.mouse.up()}
+     await range.press('End');assert.equal(await range.inputValue(),'65')
+   }
    await changeWidth(40);const a=await measured('wysiwyg',false,40)
    await changeWidth(73);const c=await measured('wysiwyg',false,73)
    await changeWidth(100);const bmax=await measured('wysiwyg',false,100)
@@ -117,7 +174,10 @@ try{
      const box=await pane('wysiwyg').boundingBox();assert.ok(box&&box.width<=w+1)
      await openSettings();const shell=await dialog.boundingBox();assert.ok(shell.x>=0&&shell.x+shell.width<=w+1&&shell.y>=0&&shell.y+shell.height<=h+1)
      const noOverflow=await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1&&d.querySelector('[role=tabpanel]:not([hidden])').scrollWidth<=d.querySelector('[role=tabpanel]:not([hidden])').clientWidth+1)
-     assert.ok(noOverflow);await alphaSlider().focus();await p.emulateMedia({forcedColors:'active'});await snap('narrow-forced-colors',await shade());await p.emulateMedia({forcedColors:'none'});await restore();await closeSettings()
+     assert.ok(noOverflow);await alphaSlider().focus();await p.emulateMedia({forcedColors:'active'});const forced=await shade()
+     assert.equal((await rgb(forced.background))[3],255,'forced-colors must retain an opaque readable modal')
+     assert.equal(forced.textShadow,'none','forced-colors uses native text colors, no preview edge')
+     await snap('narrow-forced-colors',forced);await p.emulateMedia({forcedColors:'none'});await restore();await closeSettings()
    }
    await p.reload();await ready();await openSettings();assert.equal(await alphaSlider().inputValue(),'65');assert.equal((await pref())[0],'null');assert.equal(await widthStyle(),'');await closeSettings()
    assert.equal(writes.length,0);assert.ok((await readFile(doc)).equals(bytes));assert.ok((await readFile(near)).equals(nearBytes));assert.equal((await stat(doc,{bigint:true})).mtimeNs,mt);assert.equal((await stat(near,{bigint:true})).mtimeNs,nt)

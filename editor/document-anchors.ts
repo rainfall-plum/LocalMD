@@ -20,7 +20,7 @@ export function headingTitle(heading:HTMLElement):string {
   return visible(heading).replace(/\u200b/g,'').trim()
 }
 
-function explicitHeadingId(h:HTMLElement) {
+export function explicitHeadingId(h:HTMLElement) {
   const attr=h.getAttribute('data-id') ?? h.getAttribute('data-lmd-heading-id')
   // IR keeps the user's source token as an inactive Markdown marker.
   const marker=h.querySelector(':scope > .vditor-ir__marker[data-type=heading-id]')?.textContent?.trim()

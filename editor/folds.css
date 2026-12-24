@@ -14,7 +14,7 @@
 #lmd-fold-controls .lmd-disclosure[aria-expanded=true]::after {transform:rotate(90deg)}
 #lmd-fold-controls .lmd-disclosure:is(:hover,:focus-visible){background:var(--bg-hover);color:var(--text-primary)}
 #lmd-fold-controls .lmd-disclosure:focus-visible{outline:2px solid var(--accent);outline-offset:0}
-html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=lmd-fold]){display:none}
+html:is([data-toolbar=compact],[data-toolbar=full]):not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=lmd-fold]){display:none}
 
 /* Enlarge only the insertion glyph; the toolbar hit area and disclosure controls stay unchanged. */
 #editor .vditor-toolbar__item > button[data-type="lmd-fold"] > svg{width:20px;height:20px}

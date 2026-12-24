@@ -33,9 +33,10 @@ button:focus-visible, summary:focus-visible {outline:2px solid var(--accent)!imp
 #editor .vditor-toolbar__item > button:not(.vditor-menu--disabled):hover,#editor .vditor-toolbar__item > .vditor-menu--current{color:var(--text-primary);background:var(--bg-hover)}
 #editor .vditor-toolbar__divider{margin:0 6px;border-color:var(--border-subtle);height:14px}
 #editor .lmd-more-tools{border:0;background:transparent;color:var(--text-muted);font:12px var(--sans);border-radius:var(--control-radius);padding:4px 8px;cursor:pointer}
+#editor.locked .lmd-more-tools{display:none}
 #editor .lmd-more-tools:hover{background:var(--bg-hover);color:var(--text-primary)}
-html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__divider,
-html[data-toolbar=compact]:not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=strike],>[data-type=ordered-list],>[data-type=check],>[data-type=inline-code],>[data-type=upload],>[data-type=table],>[data-type=line]){display:none}
+html:is([data-toolbar=compact],[data-toolbar=full]):not([data-tools-expanded=yes]) #editor .vditor-toolbar__divider,
+html:is([data-toolbar=compact],[data-toolbar=full]):not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=strike],>[data-type=ordered-list],>[data-type=check],>[data-type=inline-code],>[data-type=upload],>[data-type=table],>[data-type=line]){display:none}
 html[data-toolbar=hidden] #editor .vditor-toolbar{display:none}
 #editor .vditor-reset {
  color:var(--text-primary);background:var(--bg-primary);font:400 16px/1.78 var(--sans);text-rendering:optimizeLegibility;caret-color:var(--accent);
@@ -240,8 +241,11 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #editor .vditor-toolbar__item > .vditor-hint > button[data-tag=h2]{font-weight:600}
 #editor .vditor-toolbar__item:has(>button[data-type=headings]){position:relative}
 #editor .vditor-toolbar__item:has(>.lmd-heading-expand:not([hidden])){display:inline-flex;align-items:center}
-#editor .vditor-toolbar__item > button.lmd-heading-expand{width:17px;color:var(--text-muted);font:14px/1 var(--sans)}
-#editor .vditor-toolbar__item > button.lmd-heading-expand span{transform:translateY(-2px)}
+/* The extra heading menu is an ordinary 29px toolbar control, not a native
+   browser button or a framed, narrow dropdown attached to H. */
+#editor .vditor-toolbar__item > button.lmd-heading-expand{appearance:none;border:0;background:transparent;box-shadow:none;color:var(--toolbar-icon-color);cursor:pointer}
+#editor .vditor-toolbar__item > button.lmd-heading-expand[aria-expanded=true]:not(:disabled){color:var(--text-primary);background:var(--bg-hover)}
+#editor .vditor-toolbar__item > button.lmd-heading-expand:disabled{color:var(--toolbar-icon-color);background:transparent;cursor:default}
 #editor .lmd-heading-actions{border-top:1px solid var(--border-subtle);margin-top:4px;padding-top:4px}
 #editor .lmd-heading-actions>button{display:block;width:100%;text-align:left}
 #editor .lmd-heading-actions>button:disabled{opacity:.45;cursor:default}

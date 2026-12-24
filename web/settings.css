@@ -246,17 +246,24 @@ dialog.md-panel-settings {
     background:color-mix(in srgb,var(--bg-primary) calc(100% - var(--width-preview-transparency,35%)),transparent);
   }
   dialog.md-panel-settings[data-width-preview] > .panel-header { background:var(--bg-primary); }
-  /* A continuous foreground band prevents underlying writing from competing
-     with the labels. Leave the lower portion of the actual pane transparent. */
+  /* The right pane must use the dialog's one adjustable alpha, not an
+     additional foreground sheet. Stacked 96% bands made a 65% preview only
+     2.6% transparent where the user was actually adjusting its controls. */
   dialog.md-panel-settings[data-width-preview] .settings-content { padding-top:0; }
   dialog.md-panel-settings[data-width-preview] .settings-category-title,
   dialog.md-panel-settings[data-width-preview] .settings-width-controls,
   dialog.md-panel-settings[data-width-preview] .settings-footnote {
     margin:0 -26px; padding-inline:26px;
-    background:color-mix(in srgb,var(--bg-primary) 96%,transparent);
+    background:transparent;
   }
   dialog.md-panel-settings[data-width-preview] .settings-category-title { padding-block:20px 13px; }
   dialog.md-panel-settings[data-width-preview] .settings-footnote { padding-block:8px 12px; }
+  /* Protect the glyph edges against writing visible behind the modal, without
+     placing another wide opaque surface over it or fading any actual control. */
+  dialog.md-panel-settings[data-width-preview] :is(.settings-category-title,.settings-row-label,
+    .settings-width-value,.settings-width-effective,.settings-width-reset,.settings-detail,.settings-footnote) {
+    text-shadow:-1px 0 var(--bg-primary),1px 0 var(--bg-primary),0 -1px var(--bg-primary),0 1px var(--bg-primary);
+  }
   @media (max-width:640px) {
     dialog.md-panel-settings[data-width-preview] .settings-category-title,
     dialog.md-panel-settings[data-width-preview] .settings-width-controls,

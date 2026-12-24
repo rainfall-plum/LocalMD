@@ -1,6 +1,6 @@
 import {documentColumnLimit} from '../shared/documentWidth'
 import {updateStandaloneImages} from './standalone-images'
-import {documentHeadings,headingTitle,installDocumentAnchors,revealHeading} from './document-anchors'
+import {documentHeadings,headingTitle,explicitHeadingId,installDocumentAnchors,revealHeading} from './document-anchors'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
@@ -75,6 +75,9 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
       toggle(false,true)
   },true)
   let headings:HTMLElement[]=[], signature='', displayed=-1, timer=0, scrollFrame=0
+  // Store the authored identity independently of live DOM wrappers. Global
+  // heading level changes can replace all wrappers without changing names.
+  let outlineIdentity:readonly (readonly [number,string,string])[]=[]
   // Keep all headings in the navigation list so a click can reveal a folded
   // section. Scroll tracking searches only laid-out headings; collapsed
   // descendants have a zero rect and would break the sorted-position search.
@@ -99,11 +102,16 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     rail.querySelector('.is-current')?.classList.remove('is-current'); rail.children[Math.min(idx,rail.children.length-1)]?.classList.add('is-current')
     displayed=idx
   }
-  const expandTools=button('更多格式',()=>{
-    const expanded=html.dataset.toolsExpanded!=='yes';html.dataset.toolsExpanded=expanded?'yes':'no'
+  let toolbarPreference: 'compact'|'full'|'hidden'|undefined
+  function setToolsExpanded(expanded:boolean){
+    html.dataset.toolsExpanded=expanded?'yes':'no'
     expandTools.textContent=expanded?'收起':'更多格式';expandTools.setAttribute('aria-expanded',String(expanded))
+  }
+  const expandTools=button('更多格式',()=>{
+    if(html.dataset.reading==='yes'||root.classList.contains('locked')||html.dataset.toolbar==='hidden')return
+    setToolsExpanded(html.dataset.toolsExpanded!=='yes')
   })
-  expandTools.className='lmd-more-tools';expandTools.setAttribute('aria-expanded','false')
+  expandTools.className='lmd-more-tools';setToolsExpanded(false)
   const guard=document.getElementById('guard')
   const accessTools=document.createElement('div');accessTools.className='localmd-access-tools'
   const accessNote=document.createElement('span');accessNote.className='localmd-access-note'
@@ -120,7 +128,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   if(guard)observeControls.observe(guard)
   function positionTools() {
     const bar=root.querySelector('.vditor-toolbar')
-    if(html.dataset.toolbar==='compact'){if(bar && expandTools.parentNode!==bar)bar.append(expandTools)}
+    if(html.dataset.reading!=='yes'&&(html.dataset.toolbar==='compact'||html.dataset.toolbar==='full')){if(bar && expandTools.parentNode!==bar)bar.append(expandTools)}
     else if(expandTools.isConnected)expandTools.remove()
     if(bar && accessNote.textContent){if(accessTools.parentNode!==bar||bar.lastElementChild!==accessTools)bar.append(accessTools)}else accessTools.remove()
     if(toolbar!==bar){
@@ -134,10 +142,27 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   // previous one while Vditor rebuilds (split preview is asynchronous).
   function resetHeadings(){
     hideOutlineTitle()
-    clearTimeout(timer);timer=0;headings=[];visibleIndexes=undefined;signature='';displayed=-1
+    clearTimeout(timer);timer=0;headings=[];outlineIdentity=[];visibleIndexes=undefined;signature='';displayed=-1
     if(list.contains(document.activeElement))outline.focus({preventScroll:true})
     list.replaceChildren();const pending=document.createElement('p');pending.textContent='正在读取标题…';list.append(pending)
     rail.replaceChildren();rail.hidden=true;list.setAttribute('aria-busy','true')
+  }
+  function jumpOutline(index:number){
+    const current=pane()
+    if(!current)return
+    let heading=headings[index]
+    if(!heading?.isConnected||!current.contains(heading)){
+      // A real click may arrive during the debounce after the editor rebuilt
+      // its DOM. Refresh once only on this stale path; the common click uses
+      // the existing element. Do not use the index in an unrelated revision.
+      const previous=outlineIdentity
+      clearTimeout(timer);rebuild()
+      if(current!==pane()||previous.length!==outlineIdentity.length||
+         previous.some((item,i)=>item[1]!==outlineIdentity[i]?.[1]||item[2]!==outlineIdentity[i]?.[2]))return
+      heading=headings[index]
+    }
+    if(!heading?.isConnected||!current.contains(heading))return
+    revealHeading(heading);visibleIndexes=undefined;mark()
   }
   function rebuild() {
     list.removeAttribute('aria-busy')
@@ -145,14 +170,15 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     positionTools()
     headings=documentHeadings(pane())
     visibleIndexes=undefined
-    const descriptors=headings.map(h=>[Number(h.tagName[1]),headingTitle(h)] as const)
+    const descriptors=headings.map(h=>[Number(h.tagName[1]),headingTitle(h),explicitHeadingId(h)] as const)
+    outlineIdentity=descriptors
     const next=JSON.stringify(descriptors); const same=signature===next
     if(!same) {
       hideOutlineTitle()
       signature=next;displayed=-1
       const frag=document.createDocumentFragment(); const focused=list.contains(document.activeElement)?Array.prototype.indexOf.call(list.children,document.activeElement):-1
       descriptors.forEach(([level,text],index)=>{
-        const b=button(text||'无标题',()=>{const h=headings[index];if(h)revealHeading(h);visibleIndexes=undefined;mark()})
+        const b=button(text||'无标题',()=>jumpOutline(index))
         b.style.setProperty('--level',String(level));frag.append(b)
       }); list.replaceChildren(frag)
       if(!outline.hidden && (focused>=0 || document.activeElement===outline)){
@@ -295,7 +321,12 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     html.dataset.reading=reader
     html.dataset.theme=a.theme==='dark'?'dark':'light';html.dataset.width=a.fullWidth?'full':'normal'
     setWidthPercent(a.documentWidthPercent)
-    html.dataset.toolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'
+    const nextToolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'
+    // The setting chooses the default; local expand/collapse is temporary.
+    // Other appearance updates and a temporary reading-mode hide must not
+    // overwrite that choice. An actual preference change starts a new default.
+    if(reader==='no'&&toolbarPreference!==nextToolbar){toolbarPreference=nextToolbar;setToolsExpanded(nextToolbar==='full')}
+    html.dataset.toolbar=reader==='yes'?'hidden':nextToolbar
     accessNote.textContent=a.accessNote||'';accessNote.title=a.accessNote||''
     if (!a.canTakeover || reader==='yes') cancelTakeoverFocus()
     copyAction.hidden=!a.canAccessCopy;takeover.hidden=!a.canTakeover

@@ -41,6 +41,8 @@ try{
   await search.fill('排班');await search.press('Enter')
   await page.frameLocator('iframe[title="Markdown 阅读器"]').getByRole('heading',{name:'本周排班'}).waitFor()
   assert.equal(await page.getByRole('button',{name:/保存文档|接管编辑|所见即所得/}).count(),0)
+  assert.equal(await page.getByRole('button',{name:/更多格式|收起/}).count(),0)
+  assert.equal(await page.frameLocator('iframe[title="Markdown 阅读器"]').locator('.vditor-toolbar:visible,.lmd-more-tools:visible,.lmd-heading-expand:visible').count(),0)
   const settings=page.getByRole('button',{name:'阅读设置',exact:true})
   await settings.click();await page.getByRole('dialog').waitFor();await page.keyboard.press('Escape')
   assert.deepEqual(errors,[])
