@@ -7,6 +7,7 @@ import * as filesystem from '../src/storage/files'
 import {loadConfig} from '../src/config'
 import {createServer} from '../src/server'
 import {Storage} from '../src/storage'
+import {Catalog} from '../src/storage/catalog'
 import {createVisitorRoutes} from '../src/lan-server'
 import {LanPolicy} from '../src/lan-policy'
 import {generatedMarkdown,validGeneratedMarkdown} from '../src/storage/generated-index-markdown'
@@ -494,3 +495,137 @@ test('folder replacement during generated-sync wait is rejected using the origin
    }finally{release();await pending?.catch(()=>{});hook.mockRestore();queueHook.mockRestore()}
  })
 },30000)
+
+
+test('native batch rename/add/delete waits for a complete immediate directory snapshot and writes only one durable index revision',async()=>{
+ await fixture(async({root,cfg,call,start,stop})=>{
+   await stop();cfg.scan.settleMs=1000;await start()
+   const response=await create(call);expect(response.statusCode,response.body).toBe(200)
+   const id=response.json().indexDocId,group=path.join(root,'Group'),file=path.join(group,'Group.md')
+   await new Promise(r=>setTimeout(r,1500))
+   const original=await readFile(file,'utf8'),a=await stat(path.join(group,'A.md'),{bigint:true}),raw=await readFile(path.join(group,'A.md'))
+   const operations=()=>{const db=new DatabaseSync(path.join(cfg.storage.stateDir,'state.sqlite'),{readOnly:true})
+     try{return db.prepare('SELECT COUNT(*) AS n FROM operations WHERE doc=? AND pending IS NULL').get(id)!.n as number}finally{db.close()}}
+   const before=operations(),samples:string[]=[]
+   await nativeMove(path.join(group,'A.md'),path.join(group,'A renamed.md'))
+   await writeFile(path.join(group,'New.md'),'native new')
+   await unlink(path.join(group,'B.md'))
+   await waitFor(async()=>{
+     const text=await readFile(file,'utf8');samples.push(text)
+     const r=await call('GET','/docs/'+id)
+     return r.statusCode===200&&!r.json().warning&&r.json().text===text&&
+       text.includes('- [A renamed.md](./A%20renamed.md)')&&text.includes('- [New.md](./New.md)')&&!text.includes('[B.md]')
+   })
+   const final=await readFile(file,'utf8')
+   await new Promise(r=>setTimeout(r,1500))
+   expect(await readFile(file,'utf8')).toBe(final)
+   expect(operations()-before).toBe(1)
+   expect(samples.every(s=>s===original||s===final)).toBe(true)
+   expect(await readFile(path.join(group,'A renamed.md'))).toEqual(raw)
+   expect((await stat(path.join(group,'A renamed.md'),{bigint:true})).mtimeNs).toBe(a.mtimeNs)
+ })
+},20000)
+
+test('a pending child member scan does not downgrade the still-valid parent link or rewrite its index',async()=>{
+ await fixture(async({root,cfg,call,start,stop})=>{
+   await stop()
+   const group=path.join(root,'Group'),sub=path.join(group,'Sub')
+   await writeFile(path.join(sub,'A.md'),'keep original\r\n')
+   await writeFile(path.join(sub,'B.md'),'remove fixture\r\n')
+   cfg.scan.settleMs=1000;await start()
+   const response=await create(call);expect(response.statusCode,response.body).toBe(200)
+   const cat=await catalog(call),parentId=response.json().indexDocId,childId=cat.docs.find((d:any)=>d.path==='Group/Sub/Sub.md').docId
+   const parentFile=path.join(group,'Group.md'),childFile=path.join(sub,'Sub.md')
+   await new Promise(r=>setTimeout(r,1500))
+   const parentRaw=await readFile(parentFile),parentMtime=(await stat(parentFile,{bigint:true})).mtimeNs,original=await readFile(childFile,'utf8')
+   expect(parentRaw.toString()).toContain('- [Sub](./Sub/Sub.md)')
+   const ops=(id:string)=>{const db=new DatabaseSync(path.join(cfg.storage.stateDir,'state.sqlite'),{readOnly:true})
+     try{return db.prepare('SELECT COUNT(*) AS n FROM operations WHERE doc=? AND pending IS NULL').get(id)!.n as number}finally{db.close()}}
+   const parentCount=ops(parentId),childCount=ops(childId),samples:string[]=[]
+   await nativeMove(path.join(sub,'A.md'),path.join(sub,'A renamed.md'))
+   await writeFile(path.join(sub,'New.md'),'native new')
+   await unlink(path.join(sub,'B.md'))
+   await waitFor(async()=>{
+     samples.push(await readFile(childFile,'utf8'))
+     expect(await readFile(parentFile)).toEqual(parentRaw)
+     const r=await call('GET','/docs/'+childId)
+     return r.statusCode===200&&!r.json().warning&&r.json().text.includes('- [A renamed.md](./A%20renamed.md)')&&
+       r.json().text.includes('- [New.md](./New.md)')&&!r.json().text.includes('[B.md]')&&r.json().text===samples.at(-1)
+   })
+   const final=await readFile(childFile,'utf8')
+   await new Promise(r=>setTimeout(r,1500))
+   expect(await readFile(parentFile)).toEqual(parentRaw)
+   expect((await stat(parentFile,{bigint:true})).mtimeNs).toBe(parentMtime)
+   expect(ops(parentId)-parentCount).toBe(0)
+   expect(ops(childId)-childCount).toBe(1)
+   expect(samples.every(s=>s===original||s===final)).toBe(true)
+ })
+},20000)
+
+test('directory moved during member verification cannot publish an index into a same-name empty replacement',async()=>{
+ await fixture(async({root,call})=>{
+   const group=path.join(root,'Group'),empty=path.join(group,'Sub'),moved=path.join(group,'Moved')
+   const before=await stat(empty,{bigint:true}),actual=Catalog.prototype.directoryMembersMatch
+   let entered!:()=>void,release!:()=>void
+   const ready=new Promise<void>(r=>{entered=r}),gate=new Promise<void>(r=>{release=r})
+   let paused=false
+   const hook=vi.spyOn(Catalog.prototype,'directoryMembersMatch').mockImplementation(async function(this:Catalog,...args){
+     const result=await actual.apply(this,args)
+     if(!paused&&args[1]==='Group/Sub'&&!args[3]){paused=true;expect(result).toBe(true);entered();await gate}
+     return result
+   })
+   const response=create(call,'Group/Sub')
+   try{
+     await Promise.race([ready,response.then(r=>{throw Error('generation completed before gate '+r.body)})])
+     await nativeMove(empty,moved);await mkdir(empty)
+     const replacement=await stat(empty,{bigint:true})
+     expect([replacement.ino,replacement.birthtimeNs]).not.toEqual([before.ino,before.birthtimeNs])
+     release()
+     const result=await response;expect(result.statusCode,result.body).toBe(200)
+     expect(result.json()).toMatchObject({createdCount:0,failedCount:1,generated:false,failures:[{code:'DIRECTORY_CHANGED'}]})
+     // Neither the replacement nor the moved original should acquire a
+     // physical document from the rejected operation.
+     expect(await readdir(empty)).toEqual([])
+     expect(await readdir(moved)).toEqual([])
+     await waitFor(async()=>(await catalog(call)).folders.some((f:any)=>f.path==='Group/Moved'))
+     expect((await catalog(call)).docs.some((d:any)=>d.generatedIndex)).toBe(false)
+   }finally{release();await response.catch(()=>{});hook.mockRestore()}
+ })
+},15000)
+
+test('a child index physically replaced during member verification cannot be linked by a newly published parent index',async()=>{
+ await fixture(async({root,call})=>{
+   const response=await create(call);expect(response.statusCode,response.body).toBe(200)
+   const g=path.join(root,'Group'),parent=path.join(g,'Group.md'),child=path.join(g,'Sub','Sub.md'),id=response.json().indexDocId
+   expect(await readFile(parent,'utf8')).toContain('- [Sub](./Sub/Sub.md)')
+   await new Promise(r=>setTimeout(r,750))
+   const actual=Catalog.prototype.directoryMembersMatch,replace=filesystem.replaceExisting
+   let entered!:()=>void,release!:()=>void
+   const ready=new Promise<void>(r=>{entered=r}),gate=new Promise<void>(r=>{release=r})
+   let paused=false
+   const writes:string[]=[]
+   const hook=vi.spyOn(Catalog.prototype,'directoryMembersMatch').mockImplementation(async function(this:Catalog,...args){
+     const result=await actual.apply(this,args)
+     if(!paused&&args[1]==='Group'&&args[3]===id&&result){paused=true;entered();await gate}
+     return result
+   })
+   const writeHook=vi.spyOn(filesystem,'replaceExisting').mockImplementation(async(...args)=>{
+     if(args[0]===parent)writes.push(await readFile(args[1],'utf8'))
+     return replace(...args)
+   })
+   const replacement=Buffer.from('# ordinary external replacement\r\n')
+   try{
+     await writeFile(path.join(g,'New.md'),'new ordinary')
+     await Promise.race([ready,new Promise((_,reject)=>setTimeout(()=>reject(Error('parent write gate not reached')),8000))])
+     await unlink(child);await writeFile(child,replacement)
+     release()
+     await waitFor(async()=>{
+       const raw=await readFile(parent,'utf8'),r=await call('GET','/docs/'+id)
+       return r.statusCode===200&&!r.json().warning&&r.json().text===raw&&raw.includes('- [New.md](./New.md)')&&raw.includes('- [Sub](./Sub/)')
+     })
+     expect(writes.length).toBeGreaterThan(0)
+     expect(writes.every(raw=>!raw.includes('./Sub/Sub.md'))).toBe(true)
+     expect(await readFile(child)).toEqual(replacement)
+   }finally{release();hook.mockRestore();writeHook.mockRestore()}
+ })
+},20000)

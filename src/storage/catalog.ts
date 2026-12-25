@@ -557,6 +557,44 @@ export class Catalog {
     return item;
   }
 
+
+  // Before publishing a changed directory index, check only the immediate
+  // members against the snapshot that produced it. Chokidar may publish an
+  // unlink before the corresponding stable add; writing that partial tree
+  // makes an unnecessary durable replacement and can expose a false link.
+  // Keep the normal scan/exclusion/identity rules. Never recurse or read note
+  // contents, and never use this observation to authorize editing a document.
+  async directoryMembersMatch(rootId:string,relative:string,expected:{docs:Entry[];folders:Folder[]},ownDocId?:string) {
+    const root=this.config.roots.find(r=>r.id===rootId),key=this.online.get(rootId);
+    if(!root||!key)return false;
+    const dir=path.join(root.path,...relative.split('/').filter(Boolean));
+    const docs=new Map(expected.docs.filter(d=>d.docId!==ownDocId).map(d=>[path.posix.basename(d.path),d.docId]));
+    const folders=new Map(expected.folders.map(f=>[path.posix.basename(f.path),f.folderId]));
+    for(const child of await readdir(dir,{withFileTypes:true})){
+      if(child.isSymbolicLink()||!validName(child.name)||this.exclude.has(norm(child.name)))continue;
+      const filename=path.join(dir,child.name);
+      if(child.isDirectory()&&this.config.scan.recursive){
+        const s=await lstat(filename,{bigint:true});
+        if(!s.isDirectory()||s.isSymbolicLink()||!folders.has(child.name)||folders.get(child.name)!==knownFolderId(rootId,s))return false;
+        folders.delete(child.name);
+      }
+      if(child.isFile()&&this.markdown(child.name)){
+        const item=await this.inspect(root,key,filename);
+        if(!item||!this.identityMatches(item))continue;
+        if(item.meta.docId===ownDocId){
+          // Only ignore this exact currently bound physical index. A new file
+          // at its previous name during a rename is not an index exclusion.
+          const own=this.entries.get(ownDocId);
+          if(!own||own.filename!==item.filename||own.fileIdentity!==item.fileIdentity||own.birthtimeNs!==item.birthtimeNs)return false;
+          continue;
+        }
+        if(docs.get(child.name)!==item.meta.docId)return false;
+        docs.delete(child.name);
+      }
+    }
+    return !docs.size&&!folders.size&&this.online.get(rootId)===key;
+  }
+
   directoryChildren(rootId:string,dir:string) {
     const prefix=dir?dir+'/':'';
     const immediate=(relative:string)=>relative.startsWith(prefix)&&relative.length>prefix.length&&relative.indexOf('/',prefix.length)===-1;

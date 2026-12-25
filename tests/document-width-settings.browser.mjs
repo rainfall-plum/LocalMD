@@ -101,8 +101,11 @@ try{
    }
    // Real Chrome screenshot probes, not inferred CSS alpha: sample the
    // empty header/rail/body and actual ink pixels in their three text labels,
-   // plus the OFF switch thumb and close icon. Choose foreground pixels at
+   // plus the OFF switch thumb and close icon. Choose multiple foreground pixels at
    // 0% transparency by their paint color and keep those exact coordinates.
+    // Chromium may rasterize the glyph edges differently in the opaque vs
+    // composited layer. The signed differences isolate actual group opacity;
+    // a multiple-core-pixel paint median avoids a single antialiasing artifact.
    // An inspection-only swatch beneath the native top layer works whether the
    // modal covers the real editor iframe or surrounding workspace chrome.
    let foreground
@@ -132,34 +135,71 @@ try{
      const distance=(a,b)=>Math.max(...a.map((v,i)=>Math.abs(v-b[i])))
      const colorBytes=async rgb=>p.evaluate(c=>{const ctx=document.createElement('canvas').getContext('2d');ctx.canvas.width=1;ctx.canvas.height=1;ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3)},rgb)
      try{
-       const red=await sample('red'),blue=await sample('blue'),points=geometry.points
-       if(!foreground){
-         assert.equal(level,0,'choose foreground from the opaque modal')
-         foreground={}
-         for(const [name,{rect,color}] of Object.entries(geometry.targets)){
-           const expected=await colorBytes(color),hist=new Map()
-           let nearest
-           for(let y=Math.max(0,Math.ceil(rect.top));y<Math.min(red.info.height,Math.floor(rect.bottom));y++)
-             for(let x=Math.max(0,Math.ceil(rect.left));x<Math.min(red.info.width,Math.floor(rect.right));x++){
-               const ink=pixel(red,[x,y]),key=ink.join(','),d=distance(ink,expected)
-               hist.set(key,(hist.get(key)??0)+1)
-               if(!nearest||d<nearest.d)nearest={point:[x,y],ink,d}
-             }
-           assert.ok(nearest&&nearest.d<=35,name+' exact painted foreground could not be found: '+JSON.stringify(nearest))
-           const background=name==='switchThumb'?pixel(red,points.body):[...hist].sort((a,b)=>b[1]-a[1])[0][0].split(',').map(Number)
-           assert.ok(distance(nearest.ink,background)>=35,name+' probe must be visible ink, not an empty surface')
-           foreground[name]={point:nearest.point,ink:nearest.ink}
-         }
-       }
-       const delta=Object.fromEntries(Object.entries(points).map(([k,point])=>[k,distance(pixel(red,point),pixel(blue,point))]))
-       const ink=Object.fromEntries(Object.entries(foreground).map(([name,{point,ink}])=>{
-         const a=pixel(red,point),b=pixel(blue,point)
-         for(const [real,under] of [[a,[255,0,0]],[b,[0,0,255]]]){
-           for(let c=0;c<3;c++)approx(real[c],ink[c]*(1-level/100)+under[c]*level/100,level+'% '+name+' group blend channel '+c,5)
-         }
-         return [name,{point,opaque:ink,red:a,blue:b,delta:distance(a,b)}]
-       }))
-       return {delta,ink}
+        const red=await sample('red'),blue=await sample('blue'),green=await sample('#00ff00'),points=geometry.points
+        const swatches=[[red,[255,0,0]],[blue,[0,0,255]],[green,[0,255,0]]]
+        const median=values=>{const a=[...values].sort((a,b)=>a-b),n=a.length;return n%2?a[n>>1]:(a[n/2-1]+a[n/2])/2}
+        const checkDifference=(point,label)=>{
+          const values=swatches.map(([img])=>pixel(img,point)),alpha=level/100
+          // Difference under two distinct underlays cancels glyph paint.
+          // Check every signed channel for all pairs at every retained pixel.
+          for(let i=0;i<swatches.length;i++)for(let j=i+1;j<swatches.length;j++)
+            for(let c=0;c<3;c++)approx(values[i][c]-values[j][c],(swatches[i][1][c]-swatches[j][1][c])*alpha,level+'% '+label+' signed underlay channel '+c,5)
+          return values
+        }
+        if(!foreground){
+          assert.equal(level,0,'choose foreground from the opaque modal')
+          foreground={}
+          for(const [name,{rect,color}] of Object.entries(geometry.targets)){
+            const expected=await colorBytes(color),hist=new Map(),candidates=[]
+            for(let y=Math.max(0,Math.ceil(rect.top));y<Math.min(red.info.height,Math.floor(rect.bottom));y++)
+              for(let x=Math.max(0,Math.ceil(rect.left));x<Math.min(red.info.width,Math.floor(rect.right));x++){
+                const ink=pixel(red,[x,y]),key=ink.join(','),d=distance(ink,expected)
+                hist.set(key,(hist.get(key)??0)+1)
+                candidates.push({point:[x,y],ink,d})
+              }
+            const background=name==='switchThumb'?pixel(red,points.body):[...hist].sort((a,b)=>b[1]-a[1])[0][0].split(',').map(Number)
+            const visible=candidates.filter(c=>c.d<=35&&distance(c.ink,background)>=35).sort((a,b)=>a.d-b.d)
+            assert.ok(visible.length>=3,name+' at least three actual painted foreground pixels required: '+visible.length)
+            const best=visible[0].d,core=visible.filter(c=>c.d<=Math.min(35,best+8))
+            // Choose strong fill pixels, spread across the label, entirely
+            // from the opaque capture. No selection based on translucent output.
+            const pool=core.length>=4?core:visible
+            const seen=[],spread=[...pool],targetCount=Math.min(20,pool.length)
+            seen.push(spread.shift())
+            while(seen.length<targetCount){
+              let bestIndex=0,bestScore=-1
+              for(let i=0;i<spread.length;i++){
+                const {point:[x,y]}=spread[i],score=Math.min(...seen.map(({point:[u,v]})=>(x-u)**2+(y-v)**2))
+                if(score>bestScore){bestScore=score;bestIndex=i}
+              }
+              seen.push(spread.splice(bestIndex,1)[0])
+            }
+            assert.ok(seen.length>=3,name+' foreground sampling is too sparse')
+            foreground[name]=seen
+          }
+        }
+        const delta=Object.fromEntries(Object.entries(points).map(([k,point])=>{
+          for(const [dx,dy] of [[0,0],[2,0],[0,2]])checkDifference([point[0]+dx,point[1]+dy],k+' surface')
+          return [k,distance(pixel(red,point),pixel(blue,point))]
+        }))
+        const ink=Object.fromEntries(Object.entries(foreground).map(([name,chosen])=>{
+          const result=chosen.map(({point,ink})=>{
+            const values=checkDifference(point,name)
+            const errors=values.map((real,i)=>real.map((v,c)=>Math.abs(v-(ink[c]*(1-level/100)+swatches[i][1][c]*level/100))))
+            return {point,opaque:ink,red:values[0],blue:values[1],green:values[2],delta:distance(values[0],values[1]),errors}
+          })
+          const channelMedian=[]
+          for(let i=0;i<3;i++)for(let c=0;c<3;c++){
+            const value=median(result.map(v=>v.errors[i][c]))
+            approx(value,0,level+'% '+name+' median paint error, swatch '+i+' channel '+c,5)
+            channelMedian.push(value)
+          }
+          const maxError=Math.max(...result.flatMap(v=>v.errors.flat()))
+          // Retain individual outliers rather than silently discard an
+          // antialiasing edge. Signed swatch checks above remain per-pixel.
+          return [name,{samples:result.length,delta:median(result.map(v=>v.delta)),channelMedian,maxError,points:result}]
+        }))
+        return {delta,ink}
      }finally{await p.evaluate(()=>document.querySelector('[data-width-surface-probe]')?.remove())}
    }
    const checkSurfaces=async(level,label='whole-dialog-compositing')=>{

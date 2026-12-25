@@ -247,6 +247,7 @@ function App(){
   const [documentWidthPercent,setDocumentWidthPercent]=useState<DocumentWidthPercent>(()=>readPref<DocumentWidthPercent>('documentWidthPercent',null,isDocumentWidthPercent))
   const [widthPreviewTransparency,setWidthPreviewTransparency]=useState(()=>readPref('widthPreviewTransparency',defaultWidthPreviewTransparency,isWidthPreviewTransparency))
   const [widthMeasurement,setWidthMeasurement]=useState<{docId:string;value:ContentWidthMetrics}>()
+  const [folderWidthMeasurement,setFolderWidthMeasurement]=useState<{key:string;value:ContentWidthMetrics}>()
   const [toolbar,setToolbar]=useState<ToolbarMode>(()=>readPref('toolbar','compact',asToolbar))
   const [outline,setOutline]=useState(false)
   const [reading,setReading]=useState(false)
@@ -321,6 +322,14 @@ function App(){
   const endPointer=(e:React.PointerEvent<HTMLDivElement>)=>finishDrag(e.currentTarget,e.pointerId)
   const searchRef=useRef(search);searchRef.current=search
   const doc=ws.active
+  const directoryKey=ws.directory&&(ws.directory.folderId??(ws.directory.root+'/'+ws.directory.path))
+  const measureDirectoryWidth=useCallback((value:ContentWidthMetrics)=>{
+    const current=ws.directory
+    // A deferred observer report from a closed folder cannot replace the new
+    // folder or the isolated Markdown editor's width measurement.
+    if(!directoryKey||!current||directoryKey!==(current.folderId??(current.root+'/'+current.path)))return
+    setFolderWidthMeasurement(prior=>prior?.key===directoryKey&&prior.value.pane===value.pane&&prior.value.column===value.column?prior:{key:directoryKey,value})
+  },[directoryKey])
   useEffect(()=>{if(ws.directory){setReading(false);setFocusMode(false)}},[!!ws.directory])
   function toggleReading(){
     if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}
@@ -401,11 +410,11 @@ function App(){
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
       {!!ws.catalog.pathConflicts?.length&&<PathConflictNotice rows={ws.catalog.pathConflicts}/>}
       {!focusMode&&<Tabs/>}
-      {ws.directory?<FolderView key={ws.directory.folderId??(ws.directory.root+'/'+ws.directory.path)} folder={ws.currentFolder} full={full} percent={documentWidthPercent}/>:doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {ws.directory?<FolderView key={directoryKey} folder={ws.currentFolder} full={full} percent={documentWidthPercent} onContentWidth={measureDirectoryWidth}/>:doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>
-    <Dialogs onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}} preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference,documentWidthPercent,setDocumentWidthPercent:updateDocumentWidth,widthPreviewTransparency,setWidthPreviewTransparency:updateWidthTransparency,widthMetrics:widthMeasurement?.docId===doc?.id&&widthMeasurement?.value.mode===doc?.mode&&widthMeasurement?.value.reading===reading?widthMeasurement.value:undefined}}/>
+    <Dialogs onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}} preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference,documentWidthPercent,setDocumentWidthPercent:updateDocumentWidth,widthPreviewTransparency,setWidthPreviewTransparency:updateWidthTransparency,widthMetrics:ws.directory?(ws.currentFolder?.online&&folderWidthMeasurement&&folderWidthMeasurement.key===directoryKey?folderWidthMeasurement.value:undefined):widthMeasurement?.docId===doc?.id&&widthMeasurement?.value.mode===doc?.mode&&widthMeasurement?.value.reading===reading?widthMeasurement.value:undefined}}/>
     {ws.notice&&<Toast notice={ws.notice}/>}
   </div>
 }

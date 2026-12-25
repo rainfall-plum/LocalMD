@@ -1,7 +1,7 @@
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {access,constants,lstat,link,rename,unlink} from 'node:fs/promises'
-import {lstatSync,type BigIntStats} from 'node:fs'
+import {lstatSync,realpathSync,type BigIntStats} from 'node:fs'
 import type {FastifyInstance} from 'fastify'
 import {z} from 'zod'
 import type {Config} from './config.js'
@@ -49,7 +49,7 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
   let pending=false,generation='',retries=0,explicitBusy=false
   const signatures=new Map<string,string>()
   const activeSyncs=new Map<string,Promise<boolean>>()
-  const transient=new Set(['BUSY','EBUSY','EPERM','EACCES','PENDING','CONFLICT','IDENTITY_RECHECK','DIRECTORY_CHANGED','FILE_MOVING','NOT_FOUND','FORBIDDEN'])
+  const transient=new Set(['BUSY','EBUSY','EPERM','EACCES','PENDING','CONFLICT','IDENTITY_RECHECK','DIRECTORY_CHANGED','FILE_MOVING','NOT_FOUND','FORBIDDEN','INDEX_MEMBERS_PENDING'])
   let lan:LanPolicy|undefined
   // Only the last verified live index of that physical child directory may
   // become a file link. Unmaterialized, moved, invalid or conflicted indexes
@@ -123,6 +123,33 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
     children.sort((a,b)=>rank(a)-rank(b))
     return children
   }
+
+  function requireFolderWitness(rootId:string,dir:string,folderId:string){
+    const observed=lstatSync(dir,{bigint:true})
+    if(!observed.isDirectory()||observed.isSymbolicLink()||directoryIdentity(rootId,observed)!==folderId||norm(realpathSync(dir))!==norm(dir))
+      fail(409,'DIRECTORY_CHANGED','目录身份已变化。')
+  }
+
+  async function requireMatchingChildren(rootId:string,rel:string,folderId:string,tree?:Tree,ownDocId?:string){
+    const {index}=files.directoryContext()
+    const before=await getFolder(rootId,rel)
+    if(before.id!==folderId)fail(409,'DIRECTORY_CHANGED','目录身份已变化。')
+    const members=tree?tree.groups.get(scoped(rootId,rel))??{docs:[],folders:[]}:index.directoryChildren(rootId,rel)
+    let matches=false
+    try{
+      matches=await index.directoryMembersMatch(rootId,rel,members,ownDocId)
+    }catch(e){
+      if(!['ENOENT','ENOTDIR','EACCES','EPERM','EBUSY'].includes((e as NodeJS.ErrnoException).code??''))throw e
+    }
+    // Even two empty directories have distinct physical identities. Recheck
+    // the entire authorized path after the asynchronous member observation,
+    // before creating or replacing an index in a possibly reused pathname.
+    const after=await getFolder(rootId,rel)
+    if(after.id!==folderId||after.rootIdentity!==before.rootIdentity||after.dir!==before.dir)
+      fail(409,'DIRECTORY_CHANGED','目录身份已变化。')
+    if(!matches)fail(409,'INDEX_MEMBERS_PENDING','目录结构正在同步，请稍后重试。')
+  }
+
   function protectTarget(rootId:string,wanted:string,key:string,docId:string){
     const {journal,index}=files.directoryContext()
     if(journal.recycled().some(r=>r.root===rootId&&(r.pathKey===key||norm(r.original)===norm(wanted)))||
@@ -172,9 +199,10 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
       if(plan.kind==='existing')return {docId:plan.binding.docId,created:false}
       const {f,title,wanted,target,key,docId,existing}=plan
       return locks.reserve([docId],async()=>{
-        if((await getFolder(input.root,input.path)).id!==f.id)fail(409,'DIRECTORY_CHANGED','目录身份已变化。')
+        await requireMatchingChildren(input.root,input.path,f.id,tree)
         const token=randomUUID(),bytes=Buffer.from(generatedMarkdown(token,title,childrenOf(input.root,input.path,tree)))
         if(bytes.length>cfg.ui.maxFileMiB*1048576)fail(413,'SIZE','目录索引超过文件大小限制。')
+        requireFolderWitness(input.root,f.dir,f.id)
         index.pauseIdentity(key)
         let disk:Awaited<ReturnType<typeof stableRead>>
         try{
@@ -266,10 +294,21 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
       const observed=hash(v.body.text)
       if(binding.preparedDigest!==null&&binding.preparedDigest!==undefined)journal.confirmGeneratedIndex(binding.docId,observed)
       if(v.body.text!==desired){
+        await requireMatchingChildren(binding.rootId,rel,binding.folderId,tree,binding.docId)
+        // The direct folder can be unchanged while the child's index inside
+        // it is physically replaced. Never publish a .md link calculated
+        // before the asynchronous member check (nor while waiting to commit).
+        const checkLinks=()=>{
+          requireFolderWitness(binding.rootId,v.f.dir,binding.folderId)
+          if(generatedMarkdown(binding.token,v.title,childrenOf(binding.rootId,rel,tree))!==desired)
+            fail(409,'INDEX_MEMBERS_PENDING','目录结构正在同步，请稍后重试。')
+        }
+        checkLinks()
         for(const c of v.children)if(c.docId&&!index.witnessOf(c.docId)){try{index.rememberPath(index.get(c.docId))}catch{}}
         const next=hash(desired);journal.prepareGeneratedIndex(binding.docId,next)
         const result=await files.saveGeneratedIndex(binding.docId,{baseRev:v.body.baseRev,requestId:randomUUID(),branch:'generated-index',editSeq:1,text:desired},()=>{
           if(files.directoryContext().journal.generatedIndex(binding.folderId)?.docId!==binding.docId)fail(409,'DIRECTORY_CHANGED','索引绑定已变化。')
+          checkLinks()
         })
         if('pending' in result)fail(423,'PENDING','索引更新待确认。')
         journal.confirmGeneratedIndex(binding.docId,next);changed=true
@@ -333,8 +372,12 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
   }
   function reportProblem(binding:GeneratedIndexBinding|undefined,error:unknown){
     if(!binding)return
-    verifiedTargets.delete(binding.folderId);signatures.delete(binding.folderId)
     const e=error as {code?:string;message?:string}
+    // A delayed member snapshot does not make a previously verified index
+    // file invalid. Keep its parent link if childTarget still verifies that
+    // exact physical file and directory; other failures revoke the cache.
+    if(e.code!=='INDEX_MEMBERS_PENDING')verifiedTargets.delete(binding.folderId)
+    signatures.delete(binding.folderId)
     if(['INDEX_EDITED','INDEX_OCCUPIED','INDEX_MOVED','INDEX_MISSING','READ_ONLY'].includes(e.code??''))
       files.reportGeneratedIssue(binding.docId,e.message)
   }
