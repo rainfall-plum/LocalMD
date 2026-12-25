@@ -239,47 +239,13 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-doc-actions{display:flex;flex-wrap:wrap;gap:3px 7px}
 @media(max-width:640px){.md-panel-settings .settings-doc-actions button,.md-panel-settings .settings-route-link,.md-panel-settings .settings-row-tools > button:not(.settings-switch){min-height:44px}}
 
-/* Width preview is a native modal, with its foreground controls fully opaque.
-   Only this category's surrounding surface lets the actual editor show through. */
+/* Composite the width preview once, as a whole native dialog: the fonts,
+   icons and nested surfaces fade by the same amount. Keep the normal opaque
+   paints within that group; alpha on each surface would multiply instead.
+   Other categories and forced-colors retain the normal fully opaque modal. */
 @media (forced-colors:none) {
   dialog.md-panel-settings[data-width-preview] {
-    background:color-mix(in srgb,var(--bg-primary) calc(100% - var(--width-preview-transparency,35%)),transparent);
-  }
-  /* The shell alone controls transparency, including the header and category
-     rail. A second full-size surface anywhere would mask the editor below. */
-  dialog.md-panel-settings[data-width-preview] > .panel-header,
-  dialog.md-panel-settings[data-width-preview] .settings-categories {
-    background:transparent;
-  }
-  dialog.md-panel-settings[data-width-preview] .settings-categories > button:is(:hover,[aria-selected="true"]) {
-    background:transparent; text-decoration:underline; text-underline-offset:3px;
-  }
-  dialog.md-panel-settings[data-width-preview] .settings-categories > button[aria-selected="true"] {
-    box-shadow:inset 2px 0 var(--focus);
-  }
-  /* The right pane must use the dialog's one adjustable alpha, not an
-     additional foreground sheet. Stacked 96% bands made a 65% preview only
-     2.6% transparent where the user was actually adjusting its controls. */
-  dialog.md-panel-settings[data-width-preview] .settings-content { padding-top:0; }
-  dialog.md-panel-settings[data-width-preview] .settings-category-title,
-  dialog.md-panel-settings[data-width-preview] .settings-width-controls,
-  dialog.md-panel-settings[data-width-preview] .settings-footnote {
-    margin:0 -26px; padding-inline:26px;
-    background:transparent;
-  }
-  dialog.md-panel-settings[data-width-preview] .settings-category-title { padding-block:20px 13px; }
-  dialog.md-panel-settings[data-width-preview] .settings-footnote { padding-block:8px 12px; }
-  /* Protect the glyph edges against writing visible behind the modal, without
-     placing another wide opaque surface over it or fading any actual control. */
-  dialog.md-panel-settings[data-width-preview] :is(.panel-heading,.settings-categories button,.settings-category-title,.settings-row-label,
-    .settings-width-value,.settings-width-effective,.settings-width-reset,.settings-detail,.settings-footnote) {
-    text-shadow:-1px 0 var(--bg-primary),1px 0 var(--bg-primary),0 -1px var(--bg-primary),0 1px var(--bg-primary);
-  }
-  @media (max-width:640px) {
-    dialog.md-panel-settings[data-width-preview] .settings-category-title,
-    dialog.md-panel-settings[data-width-preview] .settings-width-controls,
-    dialog.md-panel-settings[data-width-preview] .settings-footnote { margin-inline:-16px; padding-inline:16px; }
-    dialog.md-panel-settings[data-width-preview] .settings-category-title { padding-top:15px; }
+    opacity:calc(100% - var(--width-preview-transparency,35%));
   }
   dialog.md-panel-settings[data-width-preview]::backdrop {
     background:transparent;

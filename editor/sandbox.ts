@@ -5,6 +5,7 @@ import {bindStandaloneImageSelection} from './image-selection'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import { wholePasteParagraph } from './block-paste'
+import { crossTocBoundary } from './toc-boundary'
 import { mergeBeforeSoftLines, simpleClipboardLines, partialPlainPaste } from './paragraph-break'
 import { lossyCodeClipboard, pasteRichCode, pasteImmediateCode } from './code-paste'
 import {serializeIrTasks} from './ir-task-spacing'
@@ -224,7 +225,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: [standaloneImageAttr,'style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id'],
+    FORBID_ATTR: [standaloneImageAttr,'style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id','data-lmd-toc-marker'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')
@@ -239,6 +240,11 @@ function clean(markup: string) {
       const text = document.createElement('span')
       text.textContent = literal
       preview.replaceChildren(text)
+      // Generated TOC delimiters remain the original inert HTML source.
+      // CSS hides only a matched pair on either side of a generated link
+      // list, not regular HTML or marker-looking examples in code.
+      const toc=/^<!-- localmd:toc:(start|end) -->(?:\n)?$/.exec(literal)
+      if(toc)item.setAttribute('data-lmd-toc-marker',toc[1])
     } else preview.textContent = literal
   }
   return t.innerHTML
@@ -737,6 +743,19 @@ bindFenceClick(root,()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!comp
 bindStandaloneImageSelection(()=>mode==='wysiwyg'&&!readOnly&&!blocked&&!reading&&!loading&&!composing?editor?.vditor.wysiwyg?.element:undefined,
   ()=>editor?.deleteValue())
 const paneForDrop=()=>mode==='wysiwyg'?editor?.vditor.wysiwyg?.element:mode==='ir'?editor?.vditor.ir?.element:undefined
+function tocBoundary(e:Event,backwards:boolean){
+  const pane=mode==='wysiwyg'&&!readOnly&&!blocked&&!reading&&!loading&&!composing&&editor?.vditor.wysiwyg?.element
+  if(pane&&e.cancelable&&e.target instanceof Node&&pane.contains(e.target)&&crossTocBoundary(pane,backwards)){
+    e.preventDefault();e.stopImmediatePropagation();return true
+  }
+  return false
+}
+window.addEventListener('keydown',e=>{
+  if(!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&
+     (e.key==='Backspace'||e.key==='Delete'||e.key==='ArrowLeft'||e.key==='ArrowRight'))
+    tocBoundary(e,e.key==='Backspace'||e.key==='ArrowLeft')
+},true)
+
 // Native editing across a painted fence boundary can discard unselected
 // source lines. Stop before input/upload/serialization, never after writing.
 function rejectMixedFenceEdit(e:Event, silent=false) {
@@ -767,6 +786,7 @@ for(const type of ['keydown','keyup'] as const)window.addEventListener(type,e=>{
   }
 },true)
 window.addEventListener('beforeinput',e=>{
+  if(!e.isComposing&&(e.inputType==='deleteContentBackward'||e.inputType==='deleteContentForward')&&tocBoundary(e,e.inputType==='deleteContentBackward'))return
   if(e.inputType.startsWith('insert')||e.inputType.startsWith('delete'))rejectMixedFenceEdit(e)
 },true)
 let localTextDrag=false

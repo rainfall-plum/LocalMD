@@ -7,6 +7,7 @@ import { createServer } from '../src/server'
 import { randomUUID } from 'node:crypto'
 import { allowedNote,directoryMarkdown,parseDirectoryMarkdown,retargetNotes,type DirectoryChild } from '../src/storage/directory-markdown'
 import { Storage } from '../src/storage'
+import * as filesystem from '../src/storage/files'
 import { createVisitorRoutes } from '../src/lan-server'
 import { LanPolicy } from '../src/lan-policy'
 
@@ -222,6 +223,46 @@ test.skipIf(process.platform!=='win32').each([false,true])('NTFS ReplaceFile pub
      expect(await readFile(unconfirmed)).toEqual(kept);await expect(stat(desired)).rejects.toMatchObject({code:'ENOENT'})
    }
  })
+},45000)
+
+test.skipIf(process.platform!=='win32').each(['none','external-edit','staged-edit','namesake'])('parent renamed after staging before ReplaceFile (change=%s)',async(change)=>{
+  await fixture(async({root,call,restart})=>{
+    const get=async(p:string)=>(await call(endpoint+'?root=root&path='+encodeURIComponent(p))).json()
+    const put=async(v:any,body:string)=>call(endpoint,'PUT',{root:v.root,path:v.path,revision:v.revision,notes:[{after:null,text:body}]})
+    let v=await get('Group');const first=await put(v,'original note');expect(first.statusCode,first.body).toBe(200);v=first.json()
+    const old=path.join(root,'Group'),next=path.join(root,'Moved'),live=path.join(next,'Group.md'),target=path.join(next,'Moved.md')
+    const replace=filesystem.replaceExisting
+    let moved=false,staged:string|undefined,previousBytes:Buffer|undefined,stagedBytes:Buffer|undefined
+    const hook=vi.spyOn(filesystem,'replaceExisting').mockImplementationOnce(async(...args)=>{
+      await nativeMove(old,next);moved=true;staged=path.join(next,path.basename(args[1]))
+      if(change==='external-edit')await writeFile(live,(await readFile(live,'utf8')).replace('original note','external edit'))
+      if(change==='staged-edit')await writeFile(staged,'unexpected stage contents')
+      if(change==='namesake')await writeFile(target,'ordinary original of a different file')
+      previousBytes=await readFile(live);stagedBytes=await readFile(staged)
+      await expect(stat(path.join(next,path.basename(args[2])))).rejects.toMatchObject({code:'ENOENT'})
+      await replace(...args)
+    })
+    try{
+      const attempt=await put(v,'not committed yet');expect(moved).toBe(true);expect(attempt.statusCode,attempt.body).toBe(423)
+    }finally{hook.mockRestore()}
+    if(change==='none'){
+      await waitFor(async()=>(await readFile(target,'utf8')).includes('# Moved')).catch(async error=>{
+        const page=await get('Moved');throw Error(error.message+' '+JSON.stringify({page,catalog:(await call('/catalog')).json()}))
+      })
+      const page=await get('Moved');expect(page.indexDocId).toBe(v.indexDocId);expect(page.notes).toEqual([{after:null,text:'original note'}])
+      expect(await readFile(target,'utf8')).not.toContain('not committed yet')
+      await expect(stat(staged!)).rejects.toMatchObject({code:'ENOENT'});await expect(stat(live)).rejects.toMatchObject({code:'ENOENT'})
+    }else if(change==='namesake'){
+      await waitFor(async()=>{const g=await get('Moved');return g.indexDocId===v.indexDocId&&!g.writable&&g.notice?.includes('占用')})
+      expect(await readFile(live)).toEqual(previousBytes)
+      expect(await readFile(target,'utf8')).toBe('ordinary original of a different file')
+    }else{
+      await restart();expect((await get('Moved')).writable).toBe(false)
+      expect(await readFile(live)).toEqual(previousBytes);expect(await readFile(staged!)).toEqual(stagedBytes)
+      await expect(stat(target)).rejects.toMatchObject({code:'ENOENT'})
+      expect((await put(await get('Moved'),'do not overwrite')).statusCode).toBe(409)
+    }
+  })
 },45000)
 
 test('owner directory workflow: lazy create, CAS, order, source bytes, history, inner/outer rename, external edit, persistence',async()=>{

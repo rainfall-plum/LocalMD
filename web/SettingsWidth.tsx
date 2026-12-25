@@ -38,6 +38,6 @@ export function WidthTransparencyRange({id,value,change}:{id:string;value:number
     </div>
     <input type="range" id={id} min={0} max={maxWidthPreviewTransparency} step={1} value={value}
       aria-describedby={id+'-help'} aria-valuetext={value===0?'不透明':value+'% 透明'} onChange={e=>change(e.currentTarget.valueAsNumber)}/>
-    <p className="settings-detail" id={id+'-help'}>拖动可透过整个设置窗查看正文宽度，最高 95%。离开此分类后恢复不透明。</p>
+    <p className="settings-detail" id={id+'-help'}>整个设置窗（含文字与控件）同步变透明，便于查看正文宽度，最高 95%。离开此分类后恢复不透明。</p>
   </section>
 }

@@ -208,19 +208,38 @@ export function registerDirectoryPages(app:FastifyInstance,cfg:Config,files:Stor
           journal.recycled().some(r=>r.doc===destination||r.pathKey===to)||
           journal.preferences()?.favorites?.includes(destination)||journal.preferences()?.tabs?.includes(destination))return
       await locks.reserve([destination],async()=>{
-        const bak=path.join(f.dir,'.localmd-'+p.token+'.bak'),max=cfg.ui.maxFileMiB*1048576
+        const bak=path.join(f.dir,'.localmd-'+p.token+'.bak'),tmp=path.join(f.dir,'.localmd-'+p.token+'.tmp'),max=cfg.ui.maxFileMiB*1048576
         const live=await stableRead(f.root.path,target,max,undefined,index.checkResolvedDocument)
-        const old=await stableRead(f.root.path,bak,max)
-        if(live.large||old.large||old.baseRev!==p.baseRev||hash(live.bytes)!==p.candidate||hash(old.bytes)!==p.previous||
-            identity(old.stat)!==w.fileIdentity||String(old.stat.birthtimeNs)!==w.birthtimeNs||
-            !parseDirectoryMarkdown(row.token,live.bytes.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'))||
-            !parseDirectoryMarkdown(row.token,old.bytes.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')))return
-        // Check both physical names and the directory witness again immediately
-        // before moving the identity in SQLite. No disk rename/overwrite here.
-        const s=await lstat(target,{bigint:true}),b=await lstat(bak,{bigint:true})
-        if(idFor(f.root,await checkRoot(f.dir))!==row.folderId||
-           identity(s)!==identity(live.stat)||s.ctimeNs!==live.stat.ctimeNs||
-           identity(b)!==identity(old.stat)||b.ctimeNs!==old.stat.ctimeNs)return
+        const valid=(d:typeof live)=>!d.large&&!!parseDirectoryMarkdown(row.token,d.bytes.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'))
+        if(!valid(live))return
+        const oldIdentity=(d:typeof live)=>identity(d.stat)===w.fileIdentity&&String(d.stat.birthtimeNs)===w.birthtimeNs
+        const unchanged=(d:typeof live)=>d.baseRev===p.baseRev&&hash(d.bytes)===p.previous&&oldIdentity(d)
+        const observed=new Map<string,typeof live>([[target,live]]), absent:string[]=[]
+        const backup=await statIf(bak)
+        if(backup){
+          const old=await stableRead(f.root.path,bak,max)
+          if(!valid(old)||!unchanged(old)||hash(live.bytes)!==p.candidate)return
+          observed.set(bak,old)
+        }else{
+          // The parent can move after staging, before ReplaceFile publishes
+          // anything. No backup plus the original inode AND exact old revision
+          // prove that the live note did not change. Recover cancels that
+          // uncommitted operation; it does not resume or apply its candidate.
+          if(!unchanged(live))return
+          absent.push(bak)
+          if(!await statIf(tmp))return
+          const staged=await stableRead(f.root.path,tmp,max)
+          if(!valid(staged)||hash(staged.bytes)!==p.candidate)return
+          observed.set(tmp,staged)
+        }
+        // Check all observed names, physical state, and the folder witness
+        // immediately before moving the alias. No disk rename/overwrite here.
+        for(const [filename,disk] of observed){
+          const current=await lstat(filename,{bigint:true})
+          if(identity(current)!==identity(disk.stat)||current.ctimeNs!==disk.stat.ctimeNs||current.mtimeNs!==disk.stat.mtimeNs)return
+        }
+        for(const filename of absent)if(await statIf(filename))return
+        if(idFor(f.root,await checkRoot(f.dir))!==row.folderId)return
         journal.moveIdentities([{from:w.pathKey,to,doc:row.docId}]);index.syncIdentities(journal.aliases(),journal.recycled())
         await index.reconcile()
         if(index.get(row.docId).filename!==target)return

@@ -424,3 +424,13 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 @media (forced-colors: active) {
   #lmd-image-selection {border-color: Highlight;background:transparent}
 }
+
+/* The generated contents list is the visible content. Its two source-only
+   delimiters remain in the WYSIWYG DOM for Markdown serialization. Require
+   a matched pair around the bullet-link list: lone markers, ordinary HTML,
+   quoted/fenced examples and IR source are not hidden. This sibling selector
+   also handles native reparse/undo without a global scan. */
+#editor .vditor-wysiwyg>.vditor-reset>[data-lmd-toc-marker="start"]:has(+ul[data-marker="-"]>li>a[href^="#"]):has(+ul[data-marker="-"]+[data-lmd-toc-marker="end"]),
+#editor .vditor-wysiwyg>.vditor-reset>[data-lmd-toc-marker="start"]:has(+ul[data-marker="-"]>li>a[href^="#"])+ul[data-marker="-"]+[data-lmd-toc-marker="end"] {
+  display:none!important;
+}

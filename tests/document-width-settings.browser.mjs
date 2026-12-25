@@ -99,32 +99,77 @@ try{
        return {point,red,blue,delta:Math.max(...red.map((v,i)=>Math.abs(v-blue[i])))}
      }finally{await html.evaluate(el=>el.ownerDocument.querySelector('[data-width-alpha-probe]')?.remove())}
    }
-   // Sample all three surfaces together. For a narrow modal the header or
-   // category rail may sit over shell chrome rather than the editor iframe;
-   // an inert test swatch behind the native top layer is comparable in both.
-   const surfaceProbe=async()=>{
-     const points=await dialog.evaluate(d=>{
+   // Real Chrome screenshot probes, not inferred CSS alpha: sample the
+   // empty header/rail/body and actual ink pixels in their three text labels,
+   // plus the OFF switch thumb and close icon. Choose foreground pixels at
+   // 0% transparency by their paint color and keep those exact coordinates.
+   // An inspection-only swatch beneath the native top layer works whether the
+   // modal covers the real editor iframe or surrounding workspace chrome.
+   let foreground
+   const surfaceProbe=async(level)=>{
+     const geometry=await dialog.evaluate(d=>{
        const box=s=>d.querySelector(s).getBoundingClientRect(),h=box('.panel-header'),n=box('.settings-categories'),b=box('.settings-content:not([hidden])')
-       return {header:[Math.floor(h.left+h.width*.62),Math.floor(h.top+5)],sidebar:[Math.floor(n.left+3),Math.floor(n.top+3)],body:[Math.floor(b.left+4),Math.floor(b.top+4)]}
+       const text=s=>{
+         const node=d.querySelector(s);if(!node)throw Error('Missing foreground target '+s);const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT)
+         let leaf;while((leaf=walker.nextNode())&&!leaf.textContent.trim()){}
+         if(!leaf)throw Error('No rendered text in '+s)
+         const range=document.createRange();range.selectNodeContents(leaf)
+         return {rect:range.getBoundingClientRect().toJSON(),color:getComputedStyle(leaf.parentElement).color}
+       }
+       const sw=d.querySelector('[data-setting=width] .settings-switch-track'),track=sw.getBoundingClientRect(),thumb=getComputedStyle(sw,'::before')
+       const icon=d.querySelector('.panel-close svg')
+       return {points:{header:[Math.floor(h.left+h.width*.62),Math.floor(h.top+5)],sidebar:[Math.floor(n.left+3),Math.floor(n.top+3)],body:[Math.floor(b.left+4),Math.floor(b.top+4)]},
+         targets:{headerText:text('.panel-heading h2'),sidebarText:text('.settings-categories > button[aria-selected=true]'),bodyText:text('[data-setting=width] .settings-row-label'),
+          switchThumb:{rect:{left:track.left+parseFloat(thumb.left)+1,top:track.top+parseFloat(thumb.top)+1,right:track.left+parseFloat(thumb.left)+parseFloat(thumb.width)+1,bottom:track.top+parseFloat(thumb.top)+parseFloat(thumb.height)+1},color:thumb.backgroundColor},
+          closeIcon:{rect:icon.getBoundingClientRect().toJSON(),color:getComputedStyle(icon).color}}}
      })
      const sample=async(color)=>{
-       await p.evaluate(c=>{let e=document.querySelector('[data-width-surface-probe]');if(!e){e=document.createElement('div');e.dataset.widthSurfaceProbe='';Object.assign(e.style,{position:'fixed',inset:'0',zIndex:'2147483646',pointerEvents:'none'});document.body.append(e)}e.style.background=c},color)
+       await p.evaluate(c=>{let e=document.querySelector('[data-width-surface-probe]');if(!e){e=document.createElement('div');e.dataset.widthSurfaceProbe='';Object.assign(e.style,{position:'fixed',inset:'0',zIndex:'2147483646',pointerEvents:'none',forcedColorAdjust:'none'});document.body.append(e)}e.style.background=c},color)
        await paint()
-       const img=await sharp(await p.screenshot({type:'png',scale:'css',animations:'disabled'})).removeAlpha().raw().toBuffer({resolveWithObject:true})
-       return Object.fromEntries(Object.entries(points).map(([k,[x,y]])=>{const i=(y*img.info.width+x)*img.info.channels;return [k,Array.from(img.data.subarray(i,i+3))]}))
+       return await sharp(await p.screenshot({type:'png',scale:'css',animations:'disabled'})).removeAlpha().raw().toBuffer({resolveWithObject:true})
      }
+     const pixel=(img,[x,y])=>{assert.ok(x>=0&&x<img.info.width&&y>=0&&y<img.info.height);const i=(y*img.info.width+x)*img.info.channels;return Array.from(img.data.subarray(i,i+3))}
+     const distance=(a,b)=>Math.max(...a.map((v,i)=>Math.abs(v-b[i])))
+     const colorBytes=async rgb=>p.evaluate(c=>{const ctx=document.createElement('canvas').getContext('2d');ctx.canvas.width=1;ctx.canvas.height=1;ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3)},rgb)
      try{
-       const red=await sample('red'),blue=await sample('blue')
-       return Object.fromEntries(Object.keys(points).map(k=>[k,Math.max(...red[k].map((v,i)=>Math.abs(v-blue[k][i])))]))
+       const red=await sample('red'),blue=await sample('blue'),points=geometry.points
+       if(!foreground){
+         assert.equal(level,0,'choose foreground from the opaque modal')
+         foreground={}
+         for(const [name,{rect,color}] of Object.entries(geometry.targets)){
+           const expected=await colorBytes(color),hist=new Map()
+           let nearest
+           for(let y=Math.max(0,Math.ceil(rect.top));y<Math.min(red.info.height,Math.floor(rect.bottom));y++)
+             for(let x=Math.max(0,Math.ceil(rect.left));x<Math.min(red.info.width,Math.floor(rect.right));x++){
+               const ink=pixel(red,[x,y]),key=ink.join(','),d=distance(ink,expected)
+               hist.set(key,(hist.get(key)??0)+1)
+               if(!nearest||d<nearest.d)nearest={point:[x,y],ink,d}
+             }
+           assert.ok(nearest&&nearest.d<=35,name+' exact painted foreground could not be found: '+JSON.stringify(nearest))
+           const background=name==='switchThumb'?pixel(red,points.body):[...hist].sort((a,b)=>b[1]-a[1])[0][0].split(',').map(Number)
+           assert.ok(distance(nearest.ink,background)>=35,name+' probe must be visible ink, not an empty surface')
+           foreground[name]={point:nearest.point,ink:nearest.ink}
+         }
+       }
+       const delta=Object.fromEntries(Object.entries(points).map(([k,point])=>[k,distance(pixel(red,point),pixel(blue,point))]))
+       const ink=Object.fromEntries(Object.entries(foreground).map(([name,{point,ink}])=>{
+         const a=pixel(red,point),b=pixel(blue,point)
+         for(const [real,under] of [[a,[255,0,0]],[b,[0,0,255]]]){
+           for(let c=0;c<3;c++)approx(real[c],ink[c]*(1-level/100)+under[c]*level/100,level+'% '+name+' group blend channel '+c,5)
+         }
+         return [name,{point,opaque:ink,red:a,blue:b,delta:distance(a,b)}]
+       }))
+       return {delta,ink}
      }finally{await p.evaluate(()=>document.querySelector('[data-width-surface-probe]')?.remove())}
    }
-   const checkSurfaces=async level=>{
-     const delta=await surfaceProbe()
+   const checkSurfaces=async(level,label='whole-dialog-compositing')=>{
+     const {delta,ink}=await surfaceProbe(level)
      for(const [k,v] of Object.entries(delta))approx(v,255*level/100,level+'% '+k+' is uniformly translucent',5)
-     records.push({viewport:w+'x'+h,scheme,label:'whole-dialog-compositing',level,delta})
+     for(const [k,v] of Object.entries(ink))approx(v.delta,255*level/100,level+'% '+k+' is equally translucent',5)
+     records.push({viewport:w+'x'+h,scheme,label,level,delta,ink})
    }
    const initialShade=await shade()
-   assert.equal(initialShade.opacity,'1');assert.equal(await alphaSlider().inputValue(),'35')
+   approx(Number(initialShade.opacity),.65,'default group opacity',.00001);assert.equal(await alphaSlider().inputValue(),'35')
    await alphaSlider().focus();await alphaSlider().press('Home');assert.equal(await alphaSlider().inputValue(),'0');const opaque=await shade()
    await checkSurfaces(0)
    const opaquePixels=w>=1440?await compositeProbe():undefined
@@ -135,8 +180,8 @@ try{
      assert.equal(await alphaSlider().inputValue(),'65');await checkSurfaces(65)
      await alphaSlider().press('End');assert.equal(await alphaSlider().inputValue(),'95')
    }
-   assert.notEqual(translucent.background,opaque.background);assert.equal(translucent.opacity,'1');assert.equal(opaque.controls,translucent.controls)
-   assert.equal(translucent.foregroundOpacity,'1');assert.equal(translucent.rangeOpacity,'1');assert.notEqual(translucent.textShadow,'none','foreground labels retain a theme-matched readability edge')
+   assert.equal(translucent.background,opaque.background);approx(Number(translucent.opacity),.05,'95% group opacity',.00001);assert.equal(opaque.controls,translucent.controls)
+   assert.equal(translucent.foregroundOpacity,'1');assert.equal(translucent.rangeOpacity,'1');assert.equal(translucent.textShadow,'none','foreground fades with its parent without an additional opaque edge')
    if(opaquePixels){
      const visiblePixels=await compositeProbe()
      assert.ok(opaquePixels.delta<=3,'zero transparency must hide the editor probe: '+JSON.stringify(opaquePixels))
@@ -146,10 +191,10 @@ try{
    assert.ok(await alphaSlider().evaluate(e=>e===document.activeElement),'pixel evidence must not divert slider focus')
    assert.equal((await pref())[1],'95');await snap('transparent',translucent)
    const shellBox=await dialog.boundingBox();await tab('外观').click();assert.equal(await dialog.getAttribute('data-width-preview'),null)
-   const normal=await dialog.evaluate(d=>({bg:getComputedStyle(d).backgroundColor,overlay:getComputedStyle(document.querySelector('.workspace-shell'),'::after').backgroundColor}))
+   const normal=await dialog.evaluate(d=>({bg:getComputedStyle(d).backgroundColor,opacity:getComputedStyle(d).opacity,overlay:getComputedStyle(document.querySelector('.workspace-shell'),'::after').backgroundColor}))
    const rgb=async color=>p.evaluate(c=>{const ctx=document.createElement('canvas').getContext('2d');ctx.canvas.width=1;ctx.canvas.height=1;ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data)},color)
    assert.equal((await rgb(translucent.controls))[3],0,'right controls must not paint a second background over the preview')
-   assert.deepEqual(await rgb(normal.bg),await rgb(opaque.background));assert.notEqual(normal.overlay,translucent.overlay);assert.deepEqual(await dialog.boundingBox(),shellBox)
+   assert.equal((await rgb(translucent.background))[3],255,'no second alpha on dialog paint');assert.equal(normal.opacity,'1','leaving width restores the whole settings window');assert.deepEqual(await rgb(normal.bg),await rgb(opaque.background));assert.notEqual(normal.overlay,translucent.overlay);assert.deepEqual(await dialog.boundingBox(),shellBox)
    await tab('编辑区宽度').click();assert.equal(await alphaSlider().inputValue(),'95')
    if(w===1920){
      // Real pointer drag: the rendered dialog alpha must change before release.
@@ -157,8 +202,10 @@ try{
      async function moving(){
        const value=Number(await range.inputValue())
        await p.waitForFunction(([key,v])=>localStorage.getItem(key)===String(v)&&document.querySelector('dialog[data-width-preview]')?.style.getPropertyValue('--width-preview-transparency')===v+'%',[transKey,value])
-       const alpha=(await rgb((await shade()).background))[3]
+       const live=await shade(),alpha=255*Number(live.opacity)
        approx(alpha,255*(1-value/100),'live pointer alpha before release',2)
+       assert.equal((await rgb(live.background))[3],255,'drag must not introduce another alpha')
+       await checkSurfaces(value,'pointer-drag-compositing-before-release')
        return {value,alpha}
      }
      await p.mouse.move(x(95),y);await p.mouse.down();try{
@@ -206,7 +253,7 @@ try{
      await openSettings();const shell=await dialog.boundingBox();assert.ok(shell.x>=0&&shell.x+shell.width<=w+1&&shell.y>=0&&shell.y+shell.height<=h+1)
      const noOverflow=await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1&&d.querySelector('[role=tabpanel]:not([hidden])').scrollWidth<=d.querySelector('[role=tabpanel]:not([hidden])').clientWidth+1)
      assert.ok(noOverflow);await alphaSlider().focus();await p.emulateMedia({forcedColors:'active'});const forced=await shade()
-     assert.equal((await rgb(forced.background))[3],255,'forced-colors must retain an opaque readable modal')
+     assert.equal((await rgb(forced.background))[3],255,'forced-colors must retain an opaque readable modal');assert.equal(forced.opacity,'1','forced-colors retains the entire native dialog')
      assert.equal(forced.textShadow,'none','forced-colors uses native text colors, no preview edge')
      await snap('narrow-forced-colors',forced);await p.emulateMedia({forcedColors:'none'});await restore();await closeSettings()
    }

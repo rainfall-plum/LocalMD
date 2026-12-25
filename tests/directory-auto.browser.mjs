@@ -40,6 +40,10 @@ try{
  assert.equal(count.put,1);assert.ok((await readFile(index,'utf8')).includes(txt));reports.push('idle automatic save with exact Markdown bytes')
  // Re-open after switching to a child. No explicit save dialog in auto mode.
  await dir.getByRole('button',{name:'A.md',exact:true}).click();await editor.waitFor();await section.click();await title('Section').waitFor()
+ // NotePreview is rendered asynchronously; the heading can appear one
+ // paint before its Markdown text. Wait for this specific slot, not a title
+ // or an unrelated note, while retaining all disk/PUT/identity assertions.
+ await slot(after).getByText('automatic',{exact:true}).waitFor({state:'visible',timeout:3000})
  assert.ok((await slot(after).innerText()).includes('automatic'));reports.push('saved note survives navigation without extra PUT or a manual prompt')
  assert.equal(count.put,1)
  // Real transport/API refusal prevents navigation from silently losing the pending note.
@@ -55,6 +59,7 @@ try{
  assert.ok((await slot(after).innerText()).includes('retained after failure'));assert.equal(await p.getByRole('dialog',{name:'保存目录说明后离开？'}).count(),0)
  await p.unroute('**/api/library/directory-page');await dir.getByRole('button',{name:'保存说明',exact:true}).click();await writeComplete()
  await dir.getByRole('button',{name:'A.md',exact:true}).click();await editor.waitFor();await section.click();await title('Section').waitFor()
+ await slot(after).getByText('retained after failure').first().waitFor({state:'visible',timeout:3000})
  assert.ok((await slot(after).innerText()).includes('retained after failure'));assert.ok((await readFile(index,'utf8')).includes(more))
  // Workspace history uses all the same identity checks without requiring a URL parameter.
  const panel=p.getByRole('dialog',{name:'设置'})
