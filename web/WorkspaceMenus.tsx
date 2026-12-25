@@ -58,7 +58,6 @@ function FolderActions({folder,run,info}:{folder:Folder;run:(f:()=>void)=>void;i
   const disabled=!folder.id||!share.data||share.busy||!!share.data.inherited||!folder.online
   return <>
     <div className="menu-caption" title={folder.key}>{folder.label}</div>
-    <button role="menuitem" disabled={!folder.online} onClick={()=>run(()=>void ws.openFolder({root:folder.rootId,path:folder.path}))}><FolderOpen/>打开目录页</button>
     <button role="menuitem" onClick={()=>run(info)}><Folder/>目录信息</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(folder.label))}><Clipboard/>复制目录名称</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(folder.rootId,folder.path)))}><Clipboard/>复制目录路径</button>
@@ -221,13 +220,13 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
         buttons[n]?.focus()
       }}>
       {target.type==='file'&&file&&<>
-        {!doc&&<button role="menuitem" onClick={()=>run(()=>void ws.open(file))}><FolderOpen/>{file.directoryPage?'打开目录页':'打开文档'}</button>}
+        {!doc&&<button role="menuitem" onClick={()=>run(()=>void ws.open(file))}><FolderOpen/>打开文档</button>}
         <button role="menuitem" data-favorite={favorite} onClick={()=>run(()=>void ws.library.toggle(file.docId,'favorites'))}><Star aria-hidden="true"/>{favorite?'取消收藏':'添加收藏'}</button>
-        {!file.directoryPage&&<DocumentActions file={file} currentLabel={false} run={run} onPanel={((stamp)=> (type,d)=>{if(version.current===stamp)setPanel({type,doc:d})})(version.current)}/>}
+        <DocumentActions file={file} currentLabel={false} run={run} onPanel={((stamp)=> (type,d)=>{if(version.current===stamp)setPanel({type,doc:d})})(version.current)}/>
         <button role="menuitem" onClick={()=>run(()=>locate(file))}><LocateFixed/>在目录中定位</button>
       </>}
       {doc&&(target.type==='tabs'||(target.type==='file'&&target.tab))&&<TabActions doc={doc} current={target.type==='tabs'} run={run}/>}
-      {target.type==='file'&&file&&<FileCommands protectedIndex={file.directoryPage} root={file.rootId} path={file.path} expectedDocId={file.docId} run={run}/>}
+      {target.type==='file'&&file&&<FileCommands root={file.rootId} path={file.path} expectedDocId={file.docId} run={run}/>}
       {folder&&<FolderActions key={folder.key} folder={folder} run={run} info={()=>setPanel({type:'folder',folder})}/>}
     </div>}
     {panel?.type==='info'&&<DocumentInfo doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}

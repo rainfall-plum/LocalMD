@@ -64,16 +64,10 @@ export interface Pending extends Submission {
   time: number;
 }
 
-export type DirectoryBinding={folderId:string;docId:string;rootId:string;token:string}
 export class Journal {
-  private directoryByFolder=new Map<string,DirectoryBinding>();
-  readonly directoryDocs=new Set<string>();
-  directoryBinding(id:string){return this.directoryByFolder.get(id)}
-  directoryBindings(){return Array.from(this.directoryByFolder.values())}
-  bindDirectory(row:DirectoryBinding){
-    this.db.prepare('INSERT INTO directory_pages(folderId,docId,rootId,token) VALUES(?,?,?,?)').run(row.folderId,row.docId,row.rootId,row.token);
-    this.directoryByFolder.set(row.folderId,row);this.directoryDocs.add(row.docId);
-  }
+  // Compatibility only: previously generated directory notes stay private on LAN.
+  // Do not create, migrate, modify, or remove the retired table.
+  readonly legacyPrivateDirectoryDocs = new Map<string,{rootId:string;folderId:string}>();
   private db: DatabaseSync;
   private objects: string;
   private limits: Config['history'];
@@ -89,7 +83,6 @@ export class Journal {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 3000;
-      CREATE TABLE IF NOT EXISTS directory_pages(folderId TEXT PRIMARY KEY,docId TEXT UNIQUE NOT NULL,rootId TEXT NOT NULL,token TEXT UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS document_path_conflicts(pathKey TEXT PRIMARY KEY,docId TEXT NOT NULL,rootId TEXT NOT NULL,paths TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS document_conflicts_doc ON document_path_conflicts(docId);
@@ -126,9 +119,11 @@ export class Journal {
     const witnessColumns=new Set(db.prepare('PRAGMA table_info(document_path_witnesses)').all().map(r=>String(r.name)));
     if(!witnessColumns.has('birthtimeNs'))db.exec('ALTER TABLE document_path_witnesses ADD COLUMN birthtimeNs TEXT');
     if(!witnessColumns.has('detached'))db.exec('ALTER TABLE document_path_witnesses ADD COLUMN detached INTEGER NOT NULL DEFAULT 0');
-    for(const raw of db.prepare('SELECT * FROM directory_pages').all()){
-      const row=raw as unknown as DirectoryBinding;
-      this.directoryByFolder.set(row.folderId,row);this.directoryDocs.add(row.docId);
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='directory_pages'").get()) {
+      for (const row of db.prepare('SELECT docId,rootId,folderId FROM directory_pages').all()) {
+        if (typeof row.docId === 'string' && typeof row.rootId === 'string' && typeof row.folderId === 'string')
+          this.legacyPrivateDirectoryDocs.set(row.docId,{rootId:row.rootId,folderId:row.folderId});
+      }
     }
     db.prepare('DELETE FROM operations WHERE pending IS NULL AND time < ?').run(Date.now() - 30 * 86400000);
     db.prepare('DELETE FROM saved_sequences WHERE updatedAt < ?').run(Date.now() - 30 * 86400000);

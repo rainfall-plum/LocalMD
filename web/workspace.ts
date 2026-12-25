@@ -1,4 +1,3 @@
-import { DirectoryBuffer, parentPath, readRememberedFolder, locateFolder, sameFolder, type FolderState } from './directoryPageState'
 import { generateContents } from './outlineText'
 import { LibraryState, remember, resume, startup } from './libraryState'
 import { watchEvents } from './watch-events'
@@ -16,152 +15,7 @@ export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'image
 export type FileReceipt = {label:string;file?:Entry}
 export type Notice = { text: string; error: boolean; file?: Entry; receipt?: FileReceipt; catalogRetry?: 'available'|'pending' }
 
-function historyStep(){
-  const n=history.state?.localmdHistoryStep
-  return typeof n==='number'&&Number.isSafeInteger(n)&&n>=0?n:undefined
-}
-function historyFolder():FolderState|undefined{
-  const info=history.state?.localmdFolder
-  return info&&typeof info.root==='string'&&typeof info.path==='string'?info:undefined
-}
 class Workspace {
-  folder?:DirectoryBuffer
-  directoryHeading=readPref<number>('directoryHeading',1,v=>Number.isInteger(v)&&Number(v)>=1&&Number(v)<=6)
-  setDirectoryHeading(value:number){
-    if(!Number.isInteger(value)||value<1||value>6)return false
-    this.directoryHeading=value;this.update();return tryWritePref('directoryHeading',value)
-  }
-  private folderReads?:AbortController
-  private folderTimer?:number
-  private folderNav=false
-  private browserStep=0
-  private folderHistorySerial=0
-  private pushFolderHistory(state:Record<string,unknown>){
-    this.browserStep++
-    history.pushState({...state,localmdHistoryStep:this.browserStep},'')
-  }
-  private folderState(){
-    if(!this.folder)return undefined
-    const {root,path,indexDocId,folderId}=this.folder.data
-    return {root,path,indexDocId,folderId}
-  }
-  private syncFolderHistory(){
-    const f=this.folderState();if(!f)return
-    const prev=historyFolder()
-    if(!prev||!sameFolder(f,prev)||f.indexDocId!==prev.indexDocId||f.folderId!==prev.folderId)
-      history.replaceState({...history.state,localmdFolder:f},'')
-    this.syncDocumentAddress()
-  }
-  private folderLeaving=false
-  folderLeavePrompt?:{resolve:(save:boolean)=>void}
-  chooseFolderLeave(save:boolean){
-    const prompt=this.folderLeavePrompt
-    if(!prompt)return
-    this.folderLeavePrompt=undefined;this.update();prompt.resolve(save)
-  }
-  private async saveFolderBeforeLeaving(){
-    const folder=this.folder
-    if(!folder)return true
-    if(folder.composing){this.notify('请先完成正在输入的目录说明。');return false}
-    if(this.folderLeaving){this.notify('正在保存目录说明，请稍后再切换。');return false}
-    if(!folder.dirty&&!folder.saving)return true
-    this.folderLeaving=true
-    try{
-      // Manual mode never turns a navigation click into an implicit .md write.
-      // Unsaved directory notes are tab-local (not SQLite drafts).
-      if(this.session.save.mode!=='auto'&&folder.dirty&&!folder.saving){
-        if(!await new Promise<boolean>(resolve=>{this.folderLeavePrompt={resolve};this.update()}))return false
-        if(this.folder!==folder)return false
-      }
-      const ok=await folder.save()
-      if(!ok||folder.dirty){this.notify('目录说明尚未保存，已留在当前目录。',true);return false}
-      return true
-    }finally{this.folderLeaving=false}
-  }
-  private queueFolderRefresh(){
-    if(!this.folder||this.folderTimer)return
-    this.folderTimer=window.setTimeout(()=>{
-      this.folderTimer=undefined
-      const f=this.folder;if(!f)return
-      void f.refresh(this.findRememberedFolder(f.data))
-    },140)
-  }
-  private findRememberedFolder(loc:FolderState):FolderState{
-    return locateFolder(loc,this.catalog)
-  }
-  async openFolder(loc:FolderState,replace=false,stillWanted?:()=>boolean){
-    if(stillWanted&&!stillWanted())return false
-    if(this.folder&&sameFolder(this.folder.data,loc)&&(!loc.folderId||loc.folderId===this.folder.data.folderId)&&!this.folder.error&&(!loc.path||this.catalog.folders?.some(f=>f.rootId===loc.root&&f.path===loc.path&&f.folderId===this.folder?.data.folderId))){this.folderReads?.abort();this.openingSeq++;this.opening=undefined;this.syncFolderHistory();this.update();return true}
-    if(this.active?.composing||this.active?.uploading){this.notify('请先完成当前编辑或上传。');return false}
-    // Avoid yielding a microtask for clean pages: the most recent explicit navigation wins.
-    if(this.folder&&(this.folder.dirty||this.folder.saving||this.folder.composing)&&!await this.saveFolderBeforeLeaving())return false
-    if(stillWanted&&!stillWanted())return false
-    this.folderReads?.abort()
-    const ctl=this.folderReads=new AbortController(),serial=++this.openingSeq
-    this.opening=undefined
-    try{
-      const data=await readRememberedFolder(loc,this.catalog,ctl.signal)
-      if(serial!==this.openingSeq||ctl.signal.aborted||(stillWanted&&!stillWanted()))return false
-      if(this.active?.composing||this.active?.uploading||this.folder?.dirty||this.folder?.composing){
-        this.notify('编辑内容刚发生变化，请完成后再切换。');return false
-      }
-      if(loc.folderId&&loc.folderId!==data.folderId){
-        this.notify('原目录已被替换，请从侧栏重新选择。',true);return false
-      }
-      if(!replace&&!this.navigating&&!this.folderNav)this.recordLocation()
-      if(!replace&&!this.folderNav){
-        // Preserve the document even in the user's URL-without-document mode.
-        history.replaceState({...history.state,localmdDoc:this.active?.id},'')
-        this.pushFolderHistory({...history.state,localmdFolder:undefined,localmdDoc:undefined})
-      }
-      void this.active?.flush()
-      this.viewSeq++;this.opened=true;this.modal=undefined;this.active=undefined
-      this.folder?.dispose()
-      let knownMeta=data
-      this.folder=new DirectoryBuffer(data,()=>{
-        if(this.folder&&this.folder.data!==knownMeta){
-          knownMeta=this.folder.data;if(!this.folderNav)this.syncFolderHistory();this.syncActiveTitle()
-        }
-        this.update()
-      },this.session.save.mode==='auto'?this.session.save.idleMs:undefined)
-      this.syncFolderHistory();this.syncActiveTitle();this.update();return true
-    }catch(e){if(!ctl.signal.aborted&&serial===this.openingSeq)this.notify(message(e),true);return false}
-  }
-  private currentLocation(){
-    return this.folder?'dir:'+JSON.stringify(this.folderState()):this.active?.id
-  }
-  private recordLocation(){
-    const current=this.currentLocation()
-    if(current){this.back=[...this.back.slice(-99),current];this.forward=[]}
-  }
-  private async restoreFolderHistory(){
-    const target=historyFolder(),doc=incomingDocument()||history.state?.localmdDoc,step=historyStep()
-    if(!target&&!this.folder&&step===undefined)return
-    const attempt=++this.folderHistorySerial,stillWanted=()=>attempt===this.folderHistorySerial
-    this.chooseFolderLeave(false)
-    this.folderReads?.abort();this.openingSeq++
-    if(step===this.browserStep){ // Returning to the previous entry after an aborted traversal.
-      this.folderNav=false;this.syncFolderHistory();return
-    }
-    this.folderNav=true
-    try{
-      let ok=false
-      if(target){
-        ok=await this.openFolder(this.findRememberedFolder(target),true,stillWanted)
-      }else{
-        const file=this.catalog.docs.find(x=>x.docId===doc)
-        if(file)ok=await this.open(file,false,undefined,stillWanted)
-        else if(doc)this.notify('历史文档已不可用，未打开其他文档。',true)
-        else if(await this.saveFolderBeforeLeaving()&&stillWanted()){this.select();ok=true}
-      }
-      if(!stillWanted())return
-      if(ok){if(step!==undefined)this.browserStep=step;return}
-      // A rejected identity or a cancelled manual-save prompt must not replace
-      // the saved history item with the current folder. Restore the cursor.
-      if(step!==undefined&&step!==this.browserStep)history.go(this.browserStep-step)
-      else this.syncFolderHistory()
-    }finally{if(stillWanted())this.folderNav=false}
-  }
   session!: Session
   catalog: Catalog = { roots: [], docs: [] }
   loading = true
@@ -185,7 +39,7 @@ class Workspace {
   get documentLinkOverride() { return this.linkPreference }
   get documentLinks() { return this.linkPreference ?? this.session?.ui.documentLinks ?? true }
   private syncDocumentAddress() {
-    showDocumentInAddress(this.documentLinks ? this.folder?.data.indexDocId??this.active?.id : undefined)
+    showDocumentInAddress(this.documentLinks ? this.active?.id : undefined)
   }
   setDocumentLinks(value: boolean | null) {
     const configDefault = this.session?.ui.documentLinks ?? true
@@ -283,8 +137,8 @@ class Workspace {
     const {rootId,path,access,mtimeNs,size}=data
     const current=this.catalog.docs.find(d=>d.docId===id)
     // New paths may include new ancestors or permission changes. Reconcile those in one batch.
-    if(!current || current.path!==path || current.access!==access || (data.directoryPage!==undefined&&data.directoryPage!==current.directoryPage))return false
-    this.pendingEntries.set(id,{...current,docId:id,rootId,path,access,mtimeNs,size})
+    if(!current || current.path!==path || current.access!==access)return false
+    this.pendingEntries.set(id,{docId:id,rootId,path,access,mtimeNs,size})
     if(this.pendingEntries.size===1)window.setTimeout(()=>{
       if(!this.pendingEntries.size)return
       const docs=this.catalog.docs.map(d=>this.pendingEntries.get(d.docId)??d)
@@ -295,15 +149,13 @@ class Workspace {
       }
       this.pendingEntries.clear()
       this.catalog={...this.catalog,docs}
-      this.queueFolderRefresh();this.update()
+      this.update()
     },100)
     return true
   }
   async init() {
     try {
       this.session = await startSession()
-      this.browserStep=historyStep()??0
-      history.replaceState({...history.state,localmdHistoryStep:this.browserStep},'')
       await this.library.load().catch(e=>this.notify(message(e),true))
       watchEvents({
         connected: () => {
@@ -337,7 +189,7 @@ class Workspace {
           if (data.type === 'lease.revoked') {
             doc?.onLeaseRevoked(data.epoch)
           } else {
-            if (data.type === 'doc.changed') {void doc?.check();if(this.folder?.data.indexDocId===data.docId)this.queueFolderRefresh();return}
+            if (data.type === 'doc.changed') {void doc?.check();return}
             if (continuous && data.type==='catalog.upsert' && this.applyDelta(data))return
             this.scheduleCatalog()
           }
@@ -360,7 +212,6 @@ class Workspace {
         this.resync()
       })
       await this.refresh()
-      window.addEventListener('popstate',()=>void this.restoreFolderHistory())
       window.addEventListener('storage', event => {
         if (event.key === DOCUMENT_LINK_PREFERENCE_KEY || event.key === null) {
           this.linkPreference = documentLinkOverride()
@@ -382,7 +233,7 @@ class Workspace {
         else this.resync()
       })
       window.addEventListener('beforeunload', event => {
-        if (this.folder?.dirty||this.folder?.saving||this.tabs.some(d => d.saving || (d.dirty && d.draftSeq !== d.seq))) {
+        if (this.tabs.some(d => d.saving || (d.dirty && d.draftSeq !== d.seq))) {
           event.preventDefault()
           event.returnValue = true
         }
@@ -453,12 +304,6 @@ class Workspace {
     }
     this.syncActiveTitle()
     this.update()
-    this.queueFolderRefresh()
-    const startupFolder=!this.opened&&historyFolder()
-    if(startupFolder){
-      this.opened=true
-      await this.openFolder(this.findRememberedFolder(startupFolder),true);return
-    }
     const linked = this.opened ? null : incomingDocument()
     const preference=this.opened?'':startup()
     if(linked===null && preference.startsWith('doc:')){
@@ -508,13 +353,7 @@ class Workspace {
   private navigating=false
   async travel(direction:number) {
     const [from,to]=direction<0?[this.back,this.forward]:[this.forward,this.back]
-    const target=from.pop(), previous=this.currentLocation()
-    if(target?.startsWith('dir:')){
-      const saved=JSON.parse(target.slice(4)) as FolderState
-      this.navigating=true
-      try{if(await this.openFolder(this.findRememberedFolder(saved))){if(previous)to.push(previous)}else from.push(target)}finally{this.navigating=false;this.update()}
-      return
-    }
+    const target=from.pop(), previous=this.active?.id
     const file=this.catalog.docs.find(d=>d.docId===target)
     if(!file)return this.notify('该文档已不可用')
     this.navigating=true
@@ -576,19 +415,6 @@ class Workspace {
       this.notify('请先完成正在输入的文字，再切换文档。')
       return
     }
-    if(this.folder){
-      if(this.folder.dirty||this.folder.saving||this.folder.composing){
-        const current=this.folder
-        void this.saveFolderBeforeLeaving().then(ok=>{
-          if(ok&&this.folder===current&&(!doc||this.tabs.includes(doc)))this.select(doc)
-        })
-        return
-      }
-      if(!this.navigating&&!this.folderNav)this.recordLocation()
-      this.folder.dispose();this.folder=undefined
-      const state={...history.state};delete state.localmdFolder
-      if(!this.folderNav)this.pushFolderHistory(state);else history.replaceState(state,'')
-    }
     this.viewSeq++
     if(!this.navigating && this.active && doc && this.active!==doc){
       this.back=[...this.back.slice(-99),this.active.id]
@@ -597,10 +423,6 @@ class Workspace {
     if (this.active !== doc) void this.active?.flush()
     this.modal = undefined
     this.active = doc
-    // Store the identity in history.state too; the URL may intentionally be
-    // a link to the workspace only, with no document identifier.
-    if(history.state?.localmdDoc!==(doc?.id??null))
-      history.replaceState({...history.state,localmdDoc:doc?.id??null},'')
     this.rememberSession()
     this.syncDocumentAddress()
     this.syncActiveTitle()
@@ -608,14 +430,12 @@ class Workspace {
   }
   private syncActiveTitle(){
     const doc=this.active
-    if(this.folder){document.title=this.folder.data.title;return}
     if(doc){
       const filename=nameOf(doc.file),suffix=filename.lastIndexOf('.')
       document.title=suffix>0?filename.slice(0,suffix):filename
     }else document.title='LocalMD'
   }
   private canOpen(file: Entry) {
-    if(this.folder&&(this.folder.dirty||this.folder.saving||this.folder.composing)){this.notify('目录说明尚未保存，请再次确认后切换。',true);return false}
     if (this.recyclingIds.has(file.docId)) {
       this.notify('文档正在移到回收站，请稍后重试。')
       return false
@@ -631,14 +451,7 @@ class Workspace {
     return true
   }
   async open(file: Entry, silent = false, onSelected?: () => void, stillWanted?: () => boolean) {
-    if(file.directoryPage){
-      const ok=await this.openFolder({root:file.rootId,path:parentPath(file.path),indexDocId:file.docId},this.loading,stillWanted)
-      if(ok)onSelected?.()
-      return ok
-    }
-    if(this.folder&&(this.folder.dirty||this.folder.saving||this.folder.composing)&&!await this.saveFolderBeforeLeaving())return false
-    if ((stillWanted&&!stillWanted())||!this.canOpen(file)) return false
-    this.folderReads?.abort()
+    if (!this.canOpen(file)) return false
     const serial = ++this.openingSeq
     this.opening = undefined
     const existing = this.tabs.find(doc => doc.id === file.docId)

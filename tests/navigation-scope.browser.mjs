@@ -47,15 +47,13 @@ try{
   await p.goto(service.ticket());await p.frameLocator('iframe').getByRole('heading',{name:'当前项目'}).waitFor()
   await check('打开最新文档及标签标题',async()=>{assert.equal(await crumb.getAttribute('title'),homePath);assert.equal(await p.title(),'总览')})
   await check('面包屑仅列出真实所属的根与子目录',async()=>{
-   const btn=crumb.getByRole('button',{name:chapter,exact:true});await btn.focus();await btn.press('Enter');const page=p.getByRole('region',{name:'目录页'});await page.getByRole('heading',{name:chapter,exact:true}).waitFor();await stable()
-   const names=await page.locator('.directory-entry').allTextContents();await snap('folder-scope')
-   assert.deepEqual(new Set(names),new Set([home,'同名.md']));assert.equal(await list.count(),0);return names
+   const btn=crumb.getByRole('button',{name:chapter,exact:true});await btn.focus();await btn.press('Enter');await list.waitFor();await stable()
+   const paths=await list.locator('small').allTextContents();await snap('folder-scope')
+   assert.deepEqual(new Set(paths),new Set([homePath,label+'/'+chapter+'/同名.md']));return paths
   });await dismiss()
   await check('上层面包屑也限定根目录；归档结果不能混入',async()=>{
-   const btn=crumb.getByRole('button',{name:label,exact:true});await btn.focus();await btn.press('Enter');const page=p.getByRole('region',{name:'目录页'});await page.getByRole('heading',{name:path.basename(notes),exact:true}).waitFor()
-   assert.deepEqual(new Set(await page.locator('.directory-entry').allTextContents()),new Set([chapter,'甲组','乙组']))
-   assert.equal(await list.count(),0);await page.getByRole('button',{name:chapter,exact:true}).click()
-   await page.getByRole('button',{name:home,exact:true}).click();await p.frameLocator('iframe').getByRole('heading',{name:'当前项目'}).waitFor()
+   const btn=crumb.getByRole('button',{name:label,exact:true});await btn.focus();await btn.press('Enter');await p.locator('.search-results').waitFor()
+   assert.equal(await total(),'138 个')
   });await dismiss()
   await check('带引号原生路径可直达正确的根与文档',async()=>{
    await open('"'+path.join(old,chapter,'同名.md')+'"');assert.equal(await total(),'1 个');assert.equal(await selected().locator('small').innerText(),archive+'/'+chapter+'/同名.md')
