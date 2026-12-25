@@ -8,12 +8,13 @@ import { DocumentActions, type DocPanel } from './documentActions'
 import { CopyPath, copyValue, nativePath } from './filePaths'
 import { Panel, DocumentInfo, ImageLibrary } from './Dialogs'
 import { useOwnerSetting } from './lanControls'
+import { folderAt } from './folderView'
 
 // Pointer exit uses CSS pixels and a short grace period to tolerate hand jitter.
 const leaveMargin = 24
 const leaveDelay = 140
 
-type Surface = { trigger:HTMLElement; point?:{x:number;y:number} } & ({type:'folder'; key:string}|{type:'file';file:Entry;tab:boolean}|{type:'tabs';file:Entry})
+type Surface = { trigger:HTMLElement; point?:{x:number;y:number} } & ({type:'folder'; key:string; identity?:string}|{type:'file';file:Entry;tab:boolean}|{type:'tabs';file:Entry})
 type Folder = { key:string; id:string; rootId:string; path:string; label:string; count:number; children:number; modified:string; online:boolean; access:string }
 function getFolder(key:string):Folder|undefined {
   const root=ws.catalog.roots.find(r=>key===r.id||key.startsWith(r.id+'/'))
@@ -34,7 +35,7 @@ function getFolder(key:string):Folder|undefined {
     count,children:dirs.size,modified,online:root.online,access:root.access==='edit'?'可编辑':'只读'}
 }
 type FolderState={shared:boolean;explicit:boolean;inherited:boolean}
-function FolderActions({folder,run,info}:{folder:Folder;run:(f:()=>void)=>void;info:()=>void}){
+function FolderActions({folder,identity,run,info}:{folder:Folder;identity?:string;run:(f:()=>void)=>void;info:()=>void}){
   const share=useOwnerSetting<FolderState>(folder.id?'/lan/folders/'+encodeURIComponent(folder.id):'','shared')
   const [confirm,setConfirm]=useState(false)
   const [sorting,setSorting]=useState(false)
@@ -56,8 +57,15 @@ function FolderActions({folder,run,info}:{folder:Folder;run:(f:()=>void)=>void;i
       <button role="menuitem" tabIndex={-1} key={by} onClick={()=>run(()=>window.dispatchEvent(new CustomEvent('localmd:sort',{detail:{key:folder.key,by}})))}><Icon/>{label}</button>)}
   </div>
   const disabled=!folder.id||!share.data||share.busy||!!share.data.inherited||!folder.online
+  const actual=folderAt(ws.catalog,{root:folder.rootId,path:folder.path})
+  const index=actual?.boundIndex,match=!!identity&&actual?.folderId===identity
+  const creating=ws.generatingDirectory(identity)
   return <>
     <div className="menu-caption" title={folder.key}>{folder.label}</div>
+    <button role="menuitem" disabled={!folder.online||!actual} onClick={()=>run(()=>void ws.openFolder({root:folder.rootId,path:folder.path,folderId:identity}))}><FolderOpen/>打开目录页</button>
+    <button role="menuitem" disabled={!actual?.writable||!match||!!index||creating} onClick={()=>run(()=>void ws.generateIndex({root:folder.rootId,path:folder.path,folderId:identity}))}>
+      <FileText/>{index?'生成目录索引（已生成）':creating?'正在生成目录索引…':'生成目录索引'}
+    </button>
     <button role="menuitem" onClick={()=>run(info)}><Folder/>目录信息</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(folder.label))}><Clipboard/>复制目录名称</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(folder.rootId,folder.path)))}><Clipboard/>复制目录路径</button>
@@ -111,7 +119,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
   useEffect(()=>{
     function show(el:HTMLElement,point?:{x:number;y:number}){
       const key=el.dataset.menuFolder,id=el.dataset.menuDoc
-      if(key){open({type:'folder',key,trigger:el,point});return}
+      if(key){const folder=getFolder(key),identity=folder&&folderAt(ws.catalog,{root:folder.rootId,path:folder.path})?.folderId;open({type:'folder',key,identity,trigger:el,point});return}
       const file=ws.catalog.docs.find(d=>d.docId===id)??ws.tabs.find(d=>d.id===id)?.file
       if(file)open({type:'file',file,tab:!!el.closest('.tab'),trigger:el,point})
     }
@@ -220,14 +228,15 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
         buttons[n]?.focus()
       }}>
       {target.type==='file'&&file&&<>
-        {!doc&&<button role="menuitem" onClick={()=>run(()=>void ws.open(file))}><FolderOpen/>打开文档</button>}
+        {!doc&&<button role="menuitem" onClick={()=>run(()=>void ws.open(file))}><FolderOpen/>{file.generatedIndex?'打开目录页':'打开文档'}</button>}
         <button role="menuitem" data-favorite={favorite} onClick={()=>run(()=>void ws.library.toggle(file.docId,'favorites'))}><Star aria-hidden="true"/>{favorite?'取消收藏':'添加收藏'}</button>
-        <DocumentActions file={file} currentLabel={false} run={run} onPanel={((stamp)=> (type,d)=>{if(version.current===stamp)setPanel({type,doc:d})})(version.current)}/>
+        {file.generatedIndex?<><button role="menuitem" onClick={()=>run(()=>void copyValue(nameOf(file)))}><Clipboard/>复制文件名称</button>
+          <button role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(file.rootId,file.path)))}><Clipboard/>复制文件路径</button></>:<DocumentActions file={file} currentLabel={false} run={run} onPanel={((stamp)=> (type,d)=>{if(version.current===stamp)setPanel({type,doc:d})})(version.current)}/>}
         <button role="menuitem" onClick={()=>run(()=>locate(file))}><LocateFixed/>在目录中定位</button>
       </>}
       {doc&&(target.type==='tabs'||(target.type==='file'&&target.tab))&&<TabActions doc={doc} current={target.type==='tabs'} run={run}/>}
-      {target.type==='file'&&file&&<FileCommands root={file.rootId} path={file.path} expectedDocId={file.docId} run={run}/>}
-      {folder&&<FolderActions key={folder.key} folder={folder} run={run} info={()=>setPanel({type:'folder',folder})}/>}
+      {target.type==='file'&&file&&<FileCommands generatedIndex={file.generatedIndex} root={file.rootId} path={file.path} expectedDocId={file.docId} run={run}/>}
+      {folder&&<FolderActions key={folder.key} folder={folder} identity={target.type==='folder'?target.identity:undefined} run={run} info={()=>setPanel({type:'folder',folder})}/>}
     </div>}
     {panel?.type==='info'&&<DocumentInfo doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}
     {panel?.type==='images'&&<ImageLibrary key={panel.doc.id} doc={panel.doc} onDismiss={()=>setPanel(undefined)}/>}

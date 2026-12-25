@@ -64,6 +64,32 @@ it('prevents takeover throughout relocation and unlocks after failure',async()=>
   })).rejects.toThrow('busy')
   expect(acquire()).toHaveProperty('token')
 })
+it('a newly classified generated index cannot become an ordinary editor during an in-flight open',async()=>{
+  vi.stubGlobal('window',{setTimeout:()=>0})
+  vi.stubGlobal('location',{href:'http://localhost/'})
+  vi.stubGlobal('document',{title:''})
+  const history={state:{} as Record<string,unknown>,replaceState(state:Record<string,unknown>){this.state=state},pushState(state:Record<string,unknown>){this.state=state}}
+  vi.stubGlobal('history',history)
+  const {workspace:ws}=await import('../web/workspace')
+  const old={tabs:ws.tabs,active:ws.active,catalog:ws.catalog,directory:ws.directory,session:ws.session}
+  try{
+    ws.session={ui:{mode:'sv',documentLinks:false}} as api.Session
+    ws.tabs=[];ws.active=undefined;ws.directory=undefined
+    const file:api.Entry={docId:'index',path:'Project/Project.md',rootId:'notes',access:'read',mtimeNs:'1',size:0}
+    ws.catalog={roots:[{id:'notes',path:'D:/notes',online:true,access:'edit',folderId:'root-id'}],folders:[{rootId:'notes',path:'Project',folderId:'real-dir'}],docs:[file]}
+    let resolve!:(disk:api.Snapshot)=>void
+    const fetch=vi.spyOn(api,'readSnapshot').mockReturnValueOnce(new Promise(r=>resolve=r))
+    const pending=ws.open(file)
+    ws.catalog={...ws.catalog,docs:[{...file,generatedIndex:true,generatedFolderId:'real-dir'}]}
+    resolve({text:'links only',access:'read',baseRev:'1',drafts:[]})
+    expect(await pending).toBe(true)
+    expect(ws.currentFolder?.folderId).toBe('real-dir');expect(ws.tabs).toEqual([]);expect(ws.active).toBeUndefined()
+    expect(await ws.open(file)).toBe(true);expect(fetch).toHaveBeenCalledTimes(1)
+    expect(ws.tabs).toEqual([])
+  }finally{
+    Object.assign(ws,old);vi.restoreAllMocks();vi.unstubAllGlobals()
+  }
+})
 it('ignores a delayed open after later navigation, composition or an upload',async()=>{
   vi.stubGlobal('window',{setTimeout:()=>0})
   vi.stubGlobal('location',{href:'http://localhost/'})

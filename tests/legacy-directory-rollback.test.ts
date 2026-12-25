@@ -47,14 +47,14 @@ async function guest(cfg:Config,tmp:string,run:(app:Awaited<ReturnType<typeof cr
   const app=await createVisitorRoutes({files,policy,web})
   try{await run(app,files)}finally{await app.close();await files.close()}
 }
-test('fresh state: no directory API or generated file/table, ordinary same-name document and directory rename remain normal',async()=>{
+test('fresh state: no implicit directory index or retired table, ordinary same-name document and directory rename remain normal',async()=>{
   await fixture(async({root,cfg,call,start,stop})=>{
     await mkdir(path.join(root,'Same','Empty'),{recursive:true})
     const old=path.join(root,'Same','Same.md'),body=Buffer.from('# ordinary\r\n');await writeFile(old,body)
     const before=(await stat(old,{bigint:true})).mtimeNs
     await start()
     const cat=(await call('GET','/catalog')).json(),doc=cat.docs[0]
-    expect(cat.folders.every((f:any)=>!('folderId' in f))).toBe(true)
+    expect(cat.folders.every((f:any)=>/^[a-f0-9]{32}$/.test(f.folderId))).toBe(true)
     expect(doc).toMatchObject({path:'Same/Same.md',access:'edit'});expect(doc.directoryPage).toBeUndefined()
     expect((await call('GET','/library/directory-page?root=notes&path=Same')).statusCode).toBe(404)
     expect((await call('PUT','/library/directory-page',{root:'notes',path:'Same',revision:'0'.repeat(64),notes:[]})).statusCode).toBe(404)

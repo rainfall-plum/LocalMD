@@ -126,6 +126,11 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
     </div>
     if(item.id==='documentWidthPercent') return <DocumentWidthRange key={key} id={id} p={p} change={value=>change(key,p.setDocumentWidthPercent(value),value===null?'已恢复推荐正文宽度':'正文宽度：'+value+'%')}/>
     if(item.id==='widthPreviewTransparency') return <WidthTransparencyRange key={key} id={id} value={p.widthPreviewTransparency} change={value=>change(key,p.setWidthPreviewTransparency(value),'设置背景透明度：'+value+'%')}/>
+    if(item.id==='directoryHeading')return <div className="settings-row" key={key} data-setting={key}>
+      <span className="settings-row-label" id={id}>{item.label}</span>
+      <Choice id={id} value={String(ws.directoryHeading)} options={(['1','2','3','4','5','6'] as const).map(n=>[n,'H'+n] as const)}
+        set={v=>change(key,ws.setDirectoryHeading(Number(v)),'目录页标题大小：H'+v)}/>
+    </div>
     if(item.id==='showHeadingActions') return <div className="settings-row" key={item.id} data-setting={item.id}>
       <label className="settings-row-label" htmlFor={id}>{item.label}</label>
       <button type="button" id={id} className="settings-switch" role="switch" aria-checked={ws.showHeadingActions}

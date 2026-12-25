@@ -8,14 +8,14 @@ it('exposes seven distinct owner categories in navigation order',()=>{
   ])
   expect(new Set(settingsCategories.map(g=>g.id)).size).toBe(7)
 })
-it('preserves all eight browser preferences and ten host policies exactly once',()=>{
+it('preserves all nine browser preferences and ten host policies exactly once',()=>{
   const pref=Array.from(settingsCategories,g=>Array.from<string>(g.preferences)).flat()
   const policy=Array.from(settingsCategories,g=>Array.from<string>(g.policies)).flat()
   expect(pref.slice().sort()).toEqual(Object.keys(preferenceLabels).sort())
   expect(policy.slice().sort()).toEqual(Object.keys(policyLabels).sort())
-  expect(pref).toHaveLength(8)
+  expect(pref).toHaveLength(9)
   expect(policy).toHaveLength(10)
-  expect(new Set([...pref,...policy]).size).toBe(18)
+  expect(new Set([...pref,...policy]).size).toBe(19)
 })
 it('groups document roots, editing policies and LAN with their associated controls',()=>{
   const category=(id:string)=>settingsCategories.find(item=>item.id===id)!

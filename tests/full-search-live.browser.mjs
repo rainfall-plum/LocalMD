@@ -173,6 +173,13 @@ try{
    await open();for(const width of [1440,1024,390,320]){
      await p.setViewportSize({width,height:800});const box=await panel.boundingBox()
      assert.ok(box.x>=0&&box.x+box.width<=width)
+     const geometry=await panel.locator('.full-search-filters').evaluate(e=>{
+       const scope=e.querySelector('.choice-trigger').getBoundingClientRect(),rules=e.querySelector('.match-filters').getBoundingClientRect()
+       const value=e.querySelector('.choice-trigger>span'),style=getComputedStyle(value)
+       return {right:scope.right,rules:rules.left,edge:rules.right,gap:parseFloat(getComputedStyle(e).columnGap),width:scope.width,clip:style.textOverflow,scroll:value.scrollWidth,shown:value.clientWidth}
+     })
+     assert.ok(Math.abs(geometry.right+geometry.gap-geometry.rules)<=1.5&&geometry.edge<=box.x+box.width&&geometry.width>60,'scope uses remaining horizontal space at '+width+': '+JSON.stringify(geometry))
+     assert.equal(geometry.clip,'ellipsis')
      for(const button of [auto,...await modes.getByRole('button').all()]){
        const b=await button.boundingBox();assert.ok(b.x>=box.x-1&&b.x+b.width<=box.x+box.width+1)
      }

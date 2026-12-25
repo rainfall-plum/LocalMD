@@ -30,7 +30,7 @@ try{
  browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true})
  const matrix=[[1920,1080,'light'],[1440,900,'dark'],[1024,768,'light'],[390,844,'dark'],[320,568,'light']]
  for(const [w,h,scheme]of matrix){
-  context=await browser.newContext({viewport:{width:w,height:h},colorScheme:scheme})
+  context=await browser.newContext({viewport:{width:w,height:h},colorScheme:scheme,hasTouch:w===390})
   await context.route(u=>/^https?:/.test(u.href)&&u.origin!==service.origin,r=>{external.push(r.request().url());return r.abort()})
   const p=await context.newPage(),fr=p.frameLocator('iframe.lmd-editor'),html=fr.locator('html')
   p.setDefaultTimeout(7000);p.on('pageerror',e=>errors.push(e.message));p.on('response',r=>{if(r.request().method()==='PUT'&&r.url().endsWith('/content'))writes.push(r.status())})
@@ -196,6 +196,60 @@ try{
    assert.equal((await rgb(translucent.controls))[3],0,'right controls must not paint a second background over the preview')
    assert.equal((await rgb(translucent.background))[3],255,'no second alpha on dialog paint');assert.equal(normal.opacity,'1','leaving width restores the whole settings window');assert.deepEqual(await rgb(normal.bg),await rgb(opaque.background));assert.notEqual(normal.overlay,translucent.overlay);assert.deepEqual(await dialog.boundingBox(),shellBox)
    await tab('编辑区宽度').click();assert.equal(await alphaSlider().inputValue(),'95')
+   // The inert marker lines up with the native slider. Clicks near it settle
+   // at 85, but fine pointer dragging and arrow keys retain native steps.
+   const detent=dialog.locator('.settings-transparency-detent'),detentRange=alphaSlider()
+   await detent.scrollIntoViewIfNeeded();await detentRange.scrollIntoViewIfNeeded()
+   const detentRect=await detentRange.boundingBox(),markRect=await detent.boundingBox(),detentX=n=>detentRect.x+8+(detentRect.width-16)*n/95,detentY=detentRect.y+detentRect.height/2
+   assert.equal(await detent.innerText(),'85%');assert.equal(await detent.getAttribute('aria-hidden'),'true')
+   assert.equal(await detent.evaluate(e=>getComputedStyle(e).pointerEvents),'none')
+   approx(markRect.x+markRect.width/2,detentX(85),'85 marker aligned with the native range',2)
+   const settled=async n=>{
+     await p.waitForFunction(([key,v])=>localStorage.getItem(key)===String(v)&&document.querySelector('dialog[data-width-preview]')?.style.getPropertyValue('--width-preview-transparency')===v+'%',[transKey,n])
+     assert.equal(Number(await detentRange.inputValue()),n)
+     approx(Number((await shade()).opacity),1-n/100,'snap changes the same entire dialog opacity',.0001)
+   }
+   await p.mouse.click(detentX(83),detentY);await settled(85)
+   if(w===1920)await checkSurfaces(85,'85-click-compositing')
+   await detentRange.press('ArrowLeft');await settled(84)
+   await detentRange.press('ArrowRight');await settled(85)
+   await detentRange.press('ArrowRight');await settled(86)
+   await p.mouse.click(detentX(87),detentY);await settled(85)
+   await p.mouse.click(detentX(73),detentY);const far=Number(await detentRange.inputValue())
+   approx(far,73,'far click retains raw range value',1);await settled(far)
+   // A completed drag ending near the marker, even after reversing, keeps
+   // the exact native value measured while the pointer is held.
+   await detentRange.press('Home');await p.mouse.move(detentX(0),detentY);await p.mouse.down()
+   let dragNear
+   try{
+     await p.mouse.move(detentX(91),detentY,{steps:8})
+     await p.mouse.move(detentX(83),detentY,{steps:4})
+     dragNear=Number(await detentRange.inputValue());assert.ok(dragNear>=82&&dragNear<=84)
+     await settled(dragNear)
+   }finally{await p.mouse.up()}
+   await settled(dragNear)
+   // A return-to-start drag has zero net displacement but is not a click.
+   await p.mouse.move(detentX(dragNear),detentY);await p.mouse.down()
+   let returned
+   try{
+     await p.mouse.move(detentX(71),detentY,{steps:3});await p.mouse.move(detentX(dragNear),detentY,{steps:3})
+     returned=Number(await detentRange.inputValue());assert.ok(returned>=82&&returned<=84)
+   }finally{await p.mouse.up()}
+   await settled(returned)
+   if(w===390){
+     // Test trusted Chromium touch input as well as desktop pointer input.
+     await detentRange.press('End');await p.touchscreen.tap(detentX(83),detentY);await settled(85)
+     await detentRange.press('Home')
+     const cdp=await context.newCDPSession(p)
+     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:detentX(0),y:detentY}]})
+     try{
+       await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:detentX(83),y:detentY}]})
+       const touchRaw=Number(await detentRange.inputValue());assert.ok(touchRaw>=82&&touchRaw<=84)
+       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await settled(touchRaw)
+     }finally{await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]}).catch(()=>{});await cdp.detach()}
+   }
+   records.push({viewport:w+'x'+h,scheme,label:'85-click-only-detent',click:85,keyboard:[84,85,86],far,dragNear,returned,touch:w===390,marker:Math.round(markRect.x+markRect.width/2)})
+   await detentRange.press('End');await settled(95)
    if(w===1920){
      // Real pointer drag: the rendered dialog alpha must change before release.
      const range=alphaSlider(),rect=await range.boundingBox(),x=n=>rect.x+8+(rect.width-16)*n/95,y=rect.y+rect.height/2

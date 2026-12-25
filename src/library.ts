@@ -1,3 +1,5 @@
+import { directoryIdentity } from './storage/catalog.js'
+import { registerGeneratedIndexes } from './generated-indexes.js'
 import { SearchCache, regexWorker, searchHit } from './search.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
@@ -164,6 +166,7 @@ async function requestExplorer(target:string,select:boolean,requestedAt:number,l
   fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
 }
 export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,cookieName:string,logDir?:string,log?:DiagnosticLog) {
+  const generatedIndexes=registerGeneratedIndexes(app,cfg,files,locks)
   let cache:SearchCache|undefined
   app.addHook('onClose',async()=>cache?.close())
   const templates=path.resolve('templates/zh-CN')
@@ -171,7 +174,12 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   app.get('/api/library/settings',async()=>({value:files.preferences()}))
   app.put('/api/library/settings',async req=>{
     const {revision,...value}=prefs.parse(req.body)
-    return files.savePreferences(revision,value)
+    const managed=files.directoryContext().journal.generatedIndexDocs
+    if(managed.size)for(const groups of [value.order,value.pinned])if(groups)for(const group of Object.keys(groups))
+      groups[group]=groups[group].filter(k=>!(k.startsWith('f:')&&managed.has(k.slice(2))))
+    const result=files.savePreferences(revision,value)
+    generatedIndexes.schedule()
+    return result
   })
   app.get('/api/library/templates',async()=> (await readdir(templates,{withFileTypes:true}))
     .filter(e=>e.isFile() && e.name.endsWith('.md')).map(e=>e.name).sort())
@@ -357,6 +365,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         fail(409,'SOURCE_CHANGED','文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。')
       if(owner&&(!doc||doc.docId!==owner.id))
         fail(409,'SOURCE_CHANGED','文档位置已变化，请重新选择文档。')
+      if(doc&&action!=='reveal'&&files.managedIndex(doc.docId))fail(409,'GENERATED_INDEX','目录索引固定在第一项，不能单独修改。')
       if(action==='reveal'){
         const dir=doc?path.dirname(from):from
         await checkDir(dir)
@@ -498,6 +507,11 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         if(!doc){
           if(action!=='rename'||path.dirname(from)!==path.dirname(to))fail(400,'DIR','文件夹仅支持同级重命名')
           await checkDir(from)
+          const binding=journal.generatedIndex(directoryIdentity(root.id,await checkRoot(from)))
+          if(binding){
+            const own=members.find(m=>m.docId===binding.docId),candidate=path.join(from,path.basename(to)+'.md')
+            if(own&&norm(path.join(root.path,own.path))!==norm(candidate))await available(candidate,'目录内已有与新目录同名的文件，未覆盖。')
+          }
           if(cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(403,'EXCLUDED','目标目录已排除')
           if(folderIds)parentIdentity=identity(await checkRoot(path.dirname(from)))
           await inspect(from)
@@ -511,7 +525,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             if(journal.blocked.has(item.docId))fail(409,'BUSY','文档存在未决保存，请先核对保存状态。')
             if(!owner&&locks.occupied(item.docId))fail(409,'BUSY','文档仍有编辑权未释放，请稍后重试。')
             privatePath(item.path)
-            await files.pathFor(item.docId,true)
+            await files.pathFor(item.docId,true,!doc)
             if(target){
               const dest=target+item.path.slice(source.length)
               privatePath(dest)
@@ -606,7 +620,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
                 privatePath(dest,newPolicy)
                 const original=path.join(root.path,member.path)
                 const witness=fileWitnesses!.get(member.docId)!
-                if(await files.pathFor(member.docId,true)!==original ||
+                if(await files.pathFor(member.docId,true,true)!==original ||
                    identity(await lstat(original,{bigint:true}))!==witness.identity ||
                    await probe(original)!==witness.from ||
                    await probe(path.join(root.path,dest))!==witness.to)changed()
@@ -652,6 +666,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     const result=await (owner?locks.run(owner.id,transact):transact()).catch(e=>{if(e.statusCode)throw e;fileError(e)})
     // Waiting for the desktop must not hold the document write queue.
     if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt,log,data.presentationCheck?req.cookies[cookieName]:undefined)
+    generatedIndexes.schedule()
     return result
   })
 }

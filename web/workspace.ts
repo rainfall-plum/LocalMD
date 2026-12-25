@@ -1,4 +1,5 @@
 import { generateContents } from './outlineText'
+import { folderAt, historyAddress, parentFolder, readOnlyFolderAddress, sameFolder, type FolderAddress, type FolderInfo } from './folderView'
 import { LibraryState, remember, resume, startup } from './libraryState'
 import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
@@ -15,7 +16,128 @@ export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'image
 export type FileReceipt = {label:string;file?:Entry}
 export type Notice = { text: string; error: boolean; file?: Entry; receipt?: FileReceipt; catalogRetry?: 'available'|'pending' }
 
+function directoryHistoryStep(){
+  const value=history.state?.localmdDirectoryStep
+  return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:undefined
+}
 class Workspace {
+  directory?:FolderAddress
+  private folderMemo?:{catalog:Catalog;target:FolderAddress;info:FolderInfo|undefined}
+  get currentFolder(){
+    const target=this.directory
+    if(!target)return
+    if(this.folderMemo?.target!==target||this.folderMemo.catalog!==this.catalog)
+      this.folderMemo={target,catalog:this.catalog,info:folderAt(this.catalog,target)}
+    return this.folderMemo.info
+  }
+  directoryHeading=readPref<number>('directoryHeading',1,v=>Number.isInteger(v)&&Number(v)>=1&&Number(v)<=6)
+  setDirectoryHeading(value:number){
+    if(!Number.isInteger(value)||value<1||value>6)return false
+    this.directoryHeading=value;this.update();return tryWritePref('directoryHeading',value)
+  }
+  private directoryStep=0
+  private directoryPop=0
+  private directoryNavigating=false
+  private pushDirectoryHistory(state:Record<string,unknown>){
+    this.directoryStep++
+    history.pushState({...state,localmdDirectoryStep:this.directoryStep},'')
+  }
+  private syncDirectoryHistory(){
+    if(!this.directory)return
+    const current=this.currentFolder
+    if(current&&this.directory.folderId&&!sameFolder(current,this.directory))return
+    const address=current?readOnlyFolderAddress(current):this.directory
+    if(current&&(this.directory.path!==address.path||this.directory.folderId!==address.folderId))this.directory=address
+    if(this.directoryNavigating)return
+    if(address.folderId){
+      const before=historyAddress(history.state?.localmdDirectoryPage)
+      if(!before||before.path!==address.path||!sameFolder(before,address))
+        history.replaceState({...history.state,localmdDirectoryPage:address,localmdDirectoryDoc:null},'')
+    }
+    this.syncDocumentAddress()
+  }
+  private currentLocation(){
+    return this.directory?'dir:'+JSON.stringify(this.directory):this.active?.id
+  }
+  private rememberLocation(){
+    const value=this.currentLocation()
+    if(value){this.back=[...this.back.slice(-99),value];this.forward=[]}
+  }
+  async openFolder(address:FolderAddress,replace=false,stillWanted?:()=>boolean,expectedIndex?:string){
+    if(this.active?.composing||this.active?.uploading){this.notify('请先完成当前编辑或上传。');return false}
+    if(stillWanted&&!stillWanted())return false
+    const serial=++this.openingSeq
+    this.opening=undefined
+    let found=folderAt(this.catalog,address)
+    // Catalogue event publication may be briefly behind a native rename.
+    // Recheck authorized catalog by physical identity, never by a replacement path.
+    if(!found&&address.folderId){
+      for(const wait of [0,160,400,800]){
+        if(wait)await new Promise(resolve=>setTimeout(resolve,wait))
+        if(serial!==this.openingSeq||(stillWanted&&!stillWanted()))return false
+        try{await this.refresh()}catch(e){if(serial===this.openingSeq)this.notify(message(e),true);return false}
+        if(serial!==this.openingSeq||(stillWanted&&!stillWanted()))return false
+        found=folderAt(this.catalog,address)
+        if(found)break
+      }
+    }
+    if(!found?.online||expectedIndex&&found.index?.docId!==expectedIndex){
+      this.notify('无法确认原目录或索引的身份，请从侧栏重新选择。',true);return false
+    }
+    if(this.active?.composing||this.active?.uploading){this.notify('请先完成当前编辑或上传。');return false}
+    if(serial!==this.openingSeq||(stillWanted&&!stillWanted()))return false
+    if(this.directory&&sameFolder(this.directory,found)){this.directory=readOnlyFolderAddress(found);this.syncDirectoryHistory();this.syncActiveTitle();this.update();return true}
+    if(!replace&&!this.navigating&&!this.directoryNavigating)this.rememberLocation()
+    if(!replace&&!this.directoryNavigating){
+      history.replaceState({...history.state,localmdDirectoryDoc:this.active?.id??null},'')
+      this.pushDirectoryHistory({...history.state,localmdDirectoryPage:undefined,localmdDirectoryDoc:null})
+    }
+    // Keep all existing document buffers and their draft protection untouched.
+    void this.active?.flush()
+    this.active=undefined;this.directory=readOnlyFolderAddress(found);this.opened=true;this.viewSeq++;this.modal=undefined
+    // During browser traversal this entry already exists; update its canonical
+    // directory spelling after a verified rename, without adding another entry.
+    if(found.folderId)history.replaceState({...history.state,localmdDirectoryPage:this.directory,localmdDirectoryDoc:null},'')
+    this.syncDocumentAddress();this.syncActiveTitle();this.update();return true
+  }
+  private async restoreDirectoryHistory(){
+    const target=historyAddress(history.state?.localmdDirectoryPage),step=directoryHistoryStep(),doc=incomingDocument()||history.state?.localmdDirectoryDoc
+    if(!target&&!this.directory&&step===undefined)return
+    const serial=++this.directoryPop,stillWanted=()=>serial===this.directoryPop
+    this.openingSeq++;this.opening=undefined
+    if(step===this.directoryStep){this.directoryNavigating=false;this.syncDirectoryHistory();return}
+    this.directoryNavigating=true
+    try{
+      let opened=false
+      if(target)opened=await this.openFolder(target,true,stillWanted)
+      else{
+        const file=this.catalog.docs.find(d=>d.docId===doc)
+        if(file)opened=await this.open(file,false,undefined,stillWanted)
+        else if(doc)this.notify('历史文档已不可用。',true)
+        else if(!this.active?.composing&&!this.active?.uploading){this.select();opened=true}
+      }
+      if(!stillWanted())return
+      if(opened){if(step!==undefined)this.directoryStep=step;return}
+      if(step!==undefined&&step!==this.directoryStep)history.go(this.directoryStep-step)
+    }finally{if(stillWanted())this.directoryNavigating=false}
+  }
+  private generating=new Set<string>()
+  generatingDirectory(id?:string){return !!id&&this.generating.has(id)}
+  async generateIndex(request:FolderAddress){
+    const folder=request.folderId?folderAt(this.catalog,request):undefined
+    if(!folder||!folder.writable||folder.boundIndex||!folder.folderId||this.generatingDirectory(folder.folderId))return
+    this.generating.add(folder.folderId);this.update()
+    try{
+      const result=await api<{generated:boolean;indexDocId?:string}>('/library/directory-page','POST',readOnlyFolderAddress(folder))
+      if(!result.generated||!result.indexDocId)throw Error('服务未确认目录索引已生成。')
+      const receipt={label:'生成目录索引'}
+      this.lastFileReceipt=receipt;this.showNotice({text:'目录索引已生成',error:false,receipt})
+      // Resolve the generated row using the ordinary catalogue; the effect is
+      // never repeated if the catalogue refresh itself needs a retry.
+      await this.refresh().catch(e=>this.catalogReadError(e,receipt))
+    }catch(e){this.notify(message(e),true)}
+    finally{this.generating.delete(folder.folderId);this.update()}
+  }
   session!: Session
   catalog: Catalog = { roots: [], docs: [] }
   loading = true
@@ -39,7 +161,7 @@ class Workspace {
   get documentLinkOverride() { return this.linkPreference }
   get documentLinks() { return this.linkPreference ?? this.session?.ui.documentLinks ?? true }
   private syncDocumentAddress() {
-    showDocumentInAddress(this.documentLinks ? this.active?.id : undefined)
+    showDocumentInAddress(this.documentLinks ? this.currentFolder?.index?.docId??this.active?.id : undefined)
   }
   setDocumentLinks(value: boolean | null) {
     const configDefault = this.session?.ui.documentLinks ?? true
@@ -137,8 +259,8 @@ class Workspace {
     const {rootId,path,access,mtimeNs,size}=data
     const current=this.catalog.docs.find(d=>d.docId===id)
     // New paths may include new ancestors or permission changes. Reconcile those in one batch.
-    if(!current || current.path!==path || current.access!==access)return false
-    this.pendingEntries.set(id,{docId:id,rootId,path,access,mtimeNs,size})
+    if(!current || current.rootId!==rootId || current.path!==path || current.access!==access || data.generatedIndex!==current.generatedIndex || data.generatedFolderId!==current.generatedFolderId || data.generatedIndexIssue!==current.generatedIndexIssue)return false
+    this.pendingEntries.set(id,{...current,docId:id,rootId,path,access,mtimeNs,size})
     if(this.pendingEntries.size===1)window.setTimeout(()=>{
       if(!this.pendingEntries.size)return
       const docs=this.catalog.docs.map(d=>this.pendingEntries.get(d.docId)??d)
@@ -149,13 +271,15 @@ class Workspace {
       }
       this.pendingEntries.clear()
       this.catalog={...this.catalog,docs}
-      this.update()
+      this.syncDirectoryHistory();this.syncActiveTitle();this.update()
     },100)
     return true
   }
   async init() {
     try {
       this.session = await startSession()
+      this.directoryStep=directoryHistoryStep()??0
+      history.replaceState({...history.state,localmdDirectoryStep:this.directoryStep},'')
       await this.library.load().catch(e=>this.notify(message(e),true))
       watchEvents({
         connected: () => {
@@ -212,6 +336,7 @@ class Workspace {
         this.resync()
       })
       await this.refresh()
+      window.addEventListener('popstate',()=>void this.restoreDirectoryHistory())
       window.addEventListener('storage', event => {
         if (event.key === DOCUMENT_LINK_PREFERENCE_KEY || event.key === null) {
           this.linkPreference = documentLinkOverride()
@@ -302,8 +427,10 @@ class Workspace {
         if (changed) void tab.check()
       }
     }
-    this.syncActiveTitle()
+    this.syncDirectoryHistory();this.syncActiveTitle()
     this.update()
+    const savedDirectory=!this.opened&&historyAddress(history.state?.localmdDirectoryPage)
+    if(savedDirectory){this.opened=true;await this.openFolder(savedDirectory,true);return}
     const linked = this.opened ? null : incomingDocument()
     const preference=this.opened?'':startup()
     if(linked===null && preference.startsWith('doc:')){
@@ -317,7 +444,7 @@ class Workspace {
       const state=resume()
       for(const saved of state.tabs){
         const file=byId.get(saved.id)
-        if(!file || this.tabs.some(t=>t.id===saved.id))continue
+        if(!file || file.generatedIndex || this.tabs.some(t=>t.id===saved.id))continue
         const doc=new BufferDoc(file,{text:'',access:'read',baseRev:'',drafts:[]})
         doc.lazy=true
         doc.mode=saved.mode
@@ -339,10 +466,10 @@ class Workspace {
       else this.notify('此链接对应的文档已移除、已排除或不可访问。请从目录中选择文档。', true)
     } else if (!this.opened && catalog.docs.length) {
       this.opened = true
-      for (const file of catalog.docs) {
-        if (this.active || this.opening || await this.open(file, true)) break
+      for (const file of [...catalog.docs.filter(d=>!d.generatedIndex),...catalog.docs.filter(d=>d.generatedIndex)]) {
+        if (this.active || this.directory || this.opening || await this.open(file, true)) break
       }
-      if (!this.active && !this.opening) this.notify('没有可打开的文档，请检查文件编码和访问权限。', true)
+      if (!this.active && !this.directory && !this.opening) this.notify('没有可打开的文档，请检查文件编码和访问权限。', true)
     } else if (!this.loading) {
       const fresh = catalog.docs.filter(file => !previous.has(file.docId))
       if (fresh.length && !this.notice?.receipt && !receipt) this.notify(fresh.length === 1 ? '刚发现 ' + nameOf(fresh[0]) : '刚发现 ' + fresh.length + ' 份文档', false, fresh[0])
@@ -353,7 +480,13 @@ class Workspace {
   private navigating=false
   async travel(direction:number) {
     const [from,to]=direction<0?[this.back,this.forward]:[this.forward,this.back]
-    const target=from.pop(), previous=this.active?.id
+    const target=from.pop(), previous=this.currentLocation()
+    if(target?.startsWith('dir:')){
+      const saved=JSON.parse(target.slice(4)) as FolderAddress
+      this.navigating=true
+      try{if(await this.openFolder(saved)){if(previous)to.push(previous)}else from.push(target)}finally{this.navigating=false;this.update()}
+      return
+    }
     const file=this.catalog.docs.find(d=>d.docId===target)
     if(!file)return this.notify('该文档已不可用')
     this.navigating=true
@@ -415,6 +548,14 @@ class Workspace {
       this.notify('请先完成正在输入的文字，再切换文档。')
       return
     }
+    if(this.directory){
+      if(!this.navigating&&!this.directoryNavigating)this.rememberLocation()
+      this.directory=undefined
+      const state={...history.state,localmdDirectoryPage:undefined,localmdDirectoryDoc:doc?.id??null}
+      if(this.directoryNavigating)history.replaceState(state,'');else this.pushDirectoryHistory(state)
+    }else if(typeof history!=='undefined'&&history.state?.localmdDirectoryStep!==undefined){
+      history.replaceState({...history.state,localmdDirectoryDoc:doc?.id??null},'')
+    }
     this.viewSeq++
     if(!this.navigating && this.active && doc && this.active!==doc){
       this.back=[...this.back.slice(-99),this.active.id]
@@ -429,6 +570,7 @@ class Workspace {
     this.update()
   }
   private syncActiveTitle(){
+    if(this.directory){document.title=this.currentFolder?.title??'目录暂不可用';return}
     const doc=this.active
     if(doc){
       const filename=nameOf(doc.file),suffix=filename.lastIndexOf('.')
@@ -450,8 +592,17 @@ class Workspace {
     }
     return true
   }
-  async open(file: Entry, silent = false, onSelected?: () => void, stillWanted?: () => boolean) {
-    if (!this.canOpen(file)) return false
+  async open(file: Entry, silent = false, onSelected?: () => void, stillWanted?: () => boolean):Promise<boolean> {
+    // Menus/search results can carry an older catalogue object. Resolve the
+    // current classification before choosing an editor.
+    file=this.catalog.docs.find(d=>d.docId===file.docId)??file
+    if(file.generatedIndex){
+      if(!file.generatedFolderId){if(!silent)this.notify('索引的目录身份尚未确认。',true);return false}
+      const opened=await this.openFolder({root:file.rootId,path:parentFolder(file.path),folderId:file.generatedFolderId},this.loading,stillWanted,file.docId)
+      if(opened)onSelected?.()
+      return opened
+    }
+    if ((stillWanted&&!stillWanted())||!this.canOpen(file)) return false
     const serial = ++this.openingSeq
     this.opening = undefined
     const existing = this.tabs.find(doc => doc.id === file.docId)
@@ -463,7 +614,9 @@ class Workspace {
       if (serial !== this.openingSeq || (stillWanted && !stillWanted()) || !this.canOpen(file)) return false
       // The snapshot was read by identity; its entry may have been moved
       // while a cached link, history item or slow request was pending.
-      const doc = new BufferDoc(this.catalog.docs.find(entry=>entry.docId===file.docId)??file, disk, this.allowMarkdownConversion)
+      const current=this.catalog.docs.find(entry=>entry.docId===file.docId)??file
+      if(current.generatedIndex)return await this.open(current,silent,onSelected,stillWanted)
+      const doc = new BufferDoc(current, disk, this.allowMarkdownConversion)
       if(existing) {
         const i=this.tabs.indexOf(existing)
         if(i<0)return false

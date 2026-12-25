@@ -7,6 +7,9 @@ import type { Config } from '../config.js';
 import type { Journal, PathConflict, PathWitness, RecycleEntry } from './journal.js';
 import { checkRoot, fail, hash, identity, inside, norm, validName } from './files.js';
 
+export const directoryIdentity=(rootId:string,s:BigIntStats)=>hash(JSON.stringify([rootId,identity(s),String(s.birthtimeNs)])).slice(0,32);
+type Folder={rootId:string;path:string;folderId?:string};
+const knownFolderId=(root:string,s:BigIntStats)=>s.ino!==0n&&s.birthtimeNs>0n?directoryIdentity(root,s):undefined;
 type Root = Config['roots'][number];
 type Access = Root['access'];
 export type Emit = (type: string, data: Record<string, unknown>) => void;
@@ -17,6 +20,9 @@ export interface Entry {
   access: Access;
   mtimeNs: string;
   size: number;
+  generatedIndex?:boolean;
+  generatedFolderId?:string;
+  generatedIndexIssue?:string|null;
 }
 
 export interface Item {
@@ -55,7 +61,8 @@ export class Catalog {
   private changes = new Map<string, string>();
   private burstDirs = new Set<string>();
   private subtrees = new Set<string>();
-  private folders = new Map<string,{rootId:string;path:string}>();
+  private folders = new Map<string,Folder>();
+  private rootFolders=new Map<string,string>();
   private full = false;
   private running?: Promise<void>;
   private closed = false;
@@ -338,17 +345,20 @@ export class Catalog {
   }
 
   private async scanRoot(root: Root, base = root.path) {
-    let key: string;
+    let key: string,newFolderId:string|undefined;
+    const previousFolderId=this.rootFolders.get(root.id);
     try {
-      key = identity(await checkRoot(root.path));
+      const stat=await checkRoot(root.path);key=identity(stat);newFolderId=knownFolderId(root.id,stat);
+      if(newFolderId)this.rootFolders.set(root.id,newFolderId);else this.rootFolders.delete(root.id);
     } catch {
+      this.rootFolders.delete(root.id);
       if (this.online.delete(root.id)) {
         this.publicGeneration++;
         if (this.ready) this.emit('root.status', { rootId: root.id, online: false });
       }
       return;
     }
-    if (this.online.get(root.id) !== key) {
+    if (this.online.get(root.id) !== key||previousFolderId!==newFolderId) {
       base = root.path;
       this.online.set(root.id, key);
       this.publicGeneration++;
@@ -366,8 +376,11 @@ export class Catalog {
         const children = await readdir(dir, { withFileTypes: true });
         if (dir !== root.path) {
           missing.delete(dir);
-          if (!this.folders.has(dir)) changed = true;
-          this.folders.set(dir,{rootId:root.id,path:path.relative(root.path,dir).split(path.sep).join('/')});
+          const stat=await lstat(dir,{bigint:true});
+          if(!stat.isDirectory()||stat.isSymbolicLink())continue;
+          const folderId=knownFolderId(root.id,stat);
+          if(this.folders.get(dir)?.folderId!==folderId)changed=true;
+          this.folders.set(dir,{rootId:root.id,path:path.relative(root.path,dir).split(path.sep).join('/'),folderId});
         }
         const files: string[] = [];
         for (const child of children) {
@@ -544,6 +557,14 @@ export class Catalog {
     return item;
   }
 
+  directoryChildren(rootId:string,dir:string) {
+    const prefix=dir?dir+'/':'';
+    const immediate=(relative:string)=>relative.startsWith(prefix)&&relative.length>prefix.length&&relative.indexOf('/',prefix.length)===-1;
+    return {
+      docs:this.visibleEntries().filter(d=>d.rootId===rootId&&immediate(d.path)),
+      folders:[...this.folders.values()].filter(d=>d.rootId===rootId&&immediate(d.path))
+    };
+  }
   visibleEntries() {
     const docs: Entry[] = [];
     for (const item of this.entries.values()) {
@@ -559,7 +580,7 @@ export class Catalog {
       return a.rootId.localeCompare(b.rootId, 'en') || a.path.localeCompare(b.path, 'en');
     });
     const conflicts=[...this.conflictKeys.values()].map(({rootId,paths})=>({rootId,paths:[...paths]}));
-    return { folders: [...this.folders.values()].filter(d=>this.online.has(d.rootId)), roots: this.config.roots.map(r => ({ ...r, online: this.online.has(r.id) })), docs,
+    return { folders: [...this.folders.values()].filter(d=>this.online.has(d.rootId)), roots: this.config.roots.map(r => ({ ...r, online: this.online.has(r.id), folderId:this.rootFolders.get(r.id) })), docs,
       ...(conflicts.length?{pathConflicts:conflicts}:{}) };
   }
 

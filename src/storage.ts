@@ -8,6 +8,7 @@ import { Catalog, type Emit, type Entry, type Item } from './storage/catalog.js'
 import { checkPath, decode, durableCreate, encode, fail, fileError, hash, identity, inside, norm, replaceExisting, stableRead, validName } from './storage/files.js';
 import type { ActiveRenameProof } from './contracts.js';
 import { Journal, type Draft, type Pending, type Result, type Submission } from './storage/journal.js';
+import {validGeneratedMarkdown} from './storage/generated-index-markdown.js';
 
 type Options = Submission & { text: string };
 type Outcome = Result | { pending: true; requestId: string; unchanged?: never };
@@ -51,10 +52,39 @@ export class Storage {
   private closing = false;
 
   constructor(private config: Config, private emit: Emit = noop, private readonly log?: DiagnosticLog) {
-    this.index = new Catalog(config, emit, id => { void this.checkOpen(id, true); });
+    this.index = new Catalog(config, (type,data)=>{
+      if(type==='catalog.upsert'&&this.journal?.generatedIndexDocs.has(String(data.docId))){data={...data,...this.generatedMeta(String(data.docId))};this.directoryEpoch++;}
+      emit(type,data);
+      if(type==='catalog.folders')this.directoryEpoch++;
+      if(type.startsWith('catalog.')||type==='root.status')this.directoryListener?.();
+    }, id => { void this.checkOpen(id, true); });
     this.maxBytes = config.ui.maxFileMiB * 1048576;
   }
 
+  private directoryEpoch=0;
+  get directoryGeneration(){return this.index.publishedGeneration+':'+this.directoryEpoch}
+  private directoryListener?:()=>void;
+  watchGeneratedIndexes(cb:()=>void){this.directoryListener=cb}
+  directoryContext(){return {index:this.index,journal:this.journal}}
+  managedIndex(id:string){
+    if(this.journal.generatedIndexDocs.has(id))return true;
+    if(!this.journal.generatedIndexDocs.size||!this.journal.blocked.size)return false;
+    return this.pendingGeneratedDocument(id);
+  }
+  private generatedIndexIssues=new Map<string,string>();
+  private generatedMeta(id:string){
+    const binding=this.journal.generatedIndexDocs.get(id);
+    return {generatedIndex:true,access:'read' as const,generatedFolderId:binding?.active?binding.folderId:undefined,
+      generatedIndexIssue:this.generatedIndexIssues.get(id)??null};
+  }
+  reportGeneratedIssue(id:string,notice?:string){
+    if(this.generatedIndexIssues.get(id)===notice)return;
+    if(notice)this.generatedIndexIssues.set(id,notice);else this.generatedIndexIssues.delete(id);
+    try{this.emit('catalog.upsert',{...this.index.get(id).meta,...this.generatedMeta(id)});}catch{}
+  }
+  private protectGeneratedIndex(id:string){
+    if(this.managedIndex(id))fail(409,'GENERATED_INDEX','目录索引为只读，由应用维护。');
+  }
   private storageWarning(event: 'storage.read-only' | 'storage.recovery-deferred' | 'storage.prune-failed', message: string) {
     if (this.log) this.log.record(event);
     else console.warn(message);
@@ -143,7 +173,9 @@ export class Storage {
   }
   catalog() {
     const data = this.index.list();
+    const pending=this.pendingLegacyFolders(true);
     for (const doc of data.docs) {
+      if(this.journal.generatedIndexDocs.has(doc.docId)||this.candidateInFolder(doc,pending))Object.assign(doc,this.generatedMeta(doc.docId));
       if (!this.journal.writable || this.isPending(doc.docId)) doc.access = 'read';
     }
     return data;
@@ -201,7 +233,8 @@ export class Storage {
     if (item.meta.access !== 'edit') fail(403, 'READ_ONLY', '该文件只读');
   }
 
-  async pathFor(id: string, write = false) {
+  async pathFor(id: string, write = false, parentRename = false) {
+    if(write&&!parentRename)this.protectGeneratedIndex(id);
     const item = this.index.get(id);
     try {
       const s = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
@@ -212,7 +245,7 @@ export class Storage {
       }
       this.index.requireIdentity(item);
       await this.index.recheckWitness(item,s);
-      this.index.rememberPath(item,s);
+      if(!this.pendingGeneratedDocument(id)||this.journal.generatedIndexDocs.has(id))this.index.rememberPath(item,s);
       return item.filename;
     } catch (error) { fileError(error); }
   }
@@ -233,22 +266,31 @@ export class Storage {
     return identity(disk.stat);
   }
 
-  private async readRecord(id: string) {
+  private async readRecord(id: string, generatedSync = false) {
     const item = this.index.get(id);
     try {
       const disk = await this.current(item);
-      this.index.rememberPath(item,disk.stat);
+      if(!this.pendingGeneratedDocument(id)||this.journal.generatedIndexDocs.has(id))this.index.rememberPath(item,disk.stat);
       const info = decode(disk.bytes, disk.large);
       if (this.isPending(id)) info.warning = '存在未决保存，已保留原件、临时备份与恢复记录';
       if (!this.journal.writable) info.warning = '状态库不可写，已进入只读模式';
       const access: 'read' | 'edit' = info.warning || !(disk.stat.mode & 0o222n) ? 'read' : item.meta.access;
       const observed = this.remember(id, disk.baseRev, disk.stat);
-      if (access === 'edit') this.draftable.add(id);
-      const doc = { ...info, access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
+      const managed=this.managedIndex(id);
+      if(managed&&!generatedSync){
+        const binding=this.journal.generatedIndexDocs.get(id);
+        if(binding&&(!validGeneratedMarkdown(binding.token,info.text)||(hash(info.text)!==binding.digest&&hash(info.text)!==binding.preparedDigest)))info.warning='目录索引已由外部修改，原文不会自动覆盖。';
+      }
+      if (access === 'edit'&&!managed) this.draftable.add(id);
+      const doc = { ...info, access:managed&&!generatedSync?'read' as const:access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
       return { doc, observed, policy: this.policy(id, item) };
     } catch (error) { fileError(error); }
   }
 
+  async readGeneratedIndex(id:string){
+    if(!this.journal.generatedIndexDocs.has(id))fail(409,'GENERATED_INDEX','目录索引身份已变。');
+    return (await this.readRecord(id,true)).doc;
+  }
   async read(id: string) { return (await this.readRecord(id)).doc; }
 
   // Visitor validators cache only a bounded set of stamps, never saved content or owner state.
@@ -274,7 +316,7 @@ export class Storage {
       const disk = await this.current(item);
       // Retired directory notes may include links to private descendants. The
       // on-disk prefix also guards a copied note or an unavailable legacy DB.
-      if (/^\uFEFF?<!-- localmd:page-v1 /.test(disk.bytes.subarray(0,96).toString('utf8')))
+      if (/^\uFEFF?<!-- localmd:(?:page-v1|directory-index-v1) /.test(disk.bytes.subarray(0,96).toString('utf8')))
         fail(404,'NOT_FOUND','文档不在共享范围');
       // The guest must not receive internal device/inode/timestamp fields from baseRev.
       const revision = hash(JSON.stringify([id, item.meta.path, disk.baseRev]));
@@ -315,10 +357,10 @@ export class Storage {
   // provisional new catalog ID. Preserve the previous LAN quarantine without
   // exposing any folder-page identity or initiating recovery. Build only the
   // small set of pending names; inspect parent metadata only for those names.
-  private pendingLegacyFolders(){
+  private pendingLegacyFolders(generated=false){
     const names=new Map<string,Set<string>>();
     for(const id of this.journal.blocked){
-      const old=this.journal.legacyPrivateDirectoryDocs.get(id),w=old&&this.index.witnessOf(id);
+      const old=generated?this.journal.generatedIndexDocs.get(id):this.journal.legacyPrivateDirectoryDocs.get(id),w=old&&this.index.witnessOf(id);
       if(!old||!w)continue;
       const key=JSON.stringify([old.rootId,norm(path.basename(w.filename))]);
       const ids=names.get(key)??new Set<string>();
@@ -326,8 +368,7 @@ export class Storage {
     }
     return names;
   }
-  private privateLegacyDocument(meta:Entry,pending=this.pendingLegacyFolders()){
-    if(this.journal.legacyPrivateDirectoryDocs.has(meta.docId))return true;
+  private candidateInFolder(meta:Entry,pending:Map<string,Set<string>>){
     if(!pending.size)return false;
     const folders=pending.get(JSON.stringify([meta.rootId,norm(path.basename(meta.path))]));
     if(!folders)return false;
@@ -335,7 +376,17 @@ export class Storage {
       const item=this.index.get(meta.docId),dir=lstatSync(path.dirname(item.filename),{bigint:true});
       if(!dir.isDirectory()||dir.isSymbolicLink()||dir.ino===0n||dir.birthtimeNs<=0n)return true;
       return folders.has(hash(JSON.stringify([meta.rootId,identity(dir),String(dir.birthtimeNs)])).slice(0,32));
-    }catch{return true;} // candidate could not be ruled out; keep it private
+    }catch{return true;}
+  }
+  private pendingGeneratedDocument(id:string){
+    const pending=this.pendingLegacyFolders(true);
+    if(!pending.size)return false;
+    // Orphan draft access must not be lost merely because no ordinary live file remains.
+    try{return this.candidateInFolder(this.index.get(id).meta,pending)}catch{return false;}
+  }
+  private privateLegacyDocument(meta:Entry,legacy=this.pendingLegacyFolders(),generated=this.pendingLegacyFolders(true)){
+    return this.journal.legacyPrivateDirectoryDocs.has(meta.docId)||this.journal.generatedIndexDocs.has(meta.docId)||
+      this.candidateInFolder(meta,legacy)||this.candidateInFolder(meta,generated);
   }
   private assertPublicDocument(meta:Entry) {
     if (this.privateLegacyDocument(meta)) fail(404,'NOT_FOUND','文档不在共享范围');
@@ -343,13 +394,18 @@ export class Storage {
   publishedMeta(id: string) { const meta=this.index.get(id).meta; this.assertPublicDocument(meta); return { ...meta }; }
   get publishedGeneration() { return this.index.publishedGeneration; }
   publishedEntries() {
-    const pending=this.pendingLegacyFolders();
-    return this.index.visibleEntries().filter(e=>!this.privateLegacyDocument(e,pending));
+    const pending=this.pendingLegacyFolders(), generated=this.pendingLegacyFolders(true);
+    return this.index.visibleEntries().filter(e=>!this.privateLegacyDocument(e,pending,generated));
   }
-  ownerEntries() { return this.index.visibleEntries(); }
+  ownerEntries() {
+    const pending=this.pendingLegacyFolders(true);
+    // Generated link lists are navigation, not an additional body of text.
+    // Keep all ordinary and retired user-authored notes searchable.
+    return this.index.visibleEntries().filter(e=>!this.journal.generatedIndexDocs.has(e.docId)&&!this.candidateInFolder(e,pending));
+  }
 
   private policy(id: string, item: Item) {
-    return [item.meta.access, this.journal.writable, this.isPending(id)].join(':');
+    return [item.meta.access, this.journal.writable, this.isPending(id),this.managedIndex(id)].join(':');
   }
 
   async snapshot(id: string, instance: string, validator?: string) {
@@ -435,6 +491,7 @@ export class Storage {
   }
 
   putDraft(id: string, branch: string, data: Pick<Draft, 'baseText' | 'baseRev' | 'editSeq' | 'text'>) {
+    this.protectGeneratedIndex(id);
     // A tab may need to flush after a move, deletion or drive disconnect.
     // This permission only persists a recovery branch in the private store.
     // It grants no file access and is forgotten on restart.
@@ -450,6 +507,7 @@ export class Storage {
   }
 
   deleteDraft(id: string, branch: string, seq?: number, exact = false) {
+    this.protectGeneratedIndex(id);
     this.index.assertNoPathConflict(id);
     if (!this.draftable.has(id) || exact) this.index.get(id);
     this.journal.deleteDraft(id, branch, seq, exact);
@@ -463,12 +521,18 @@ export class Storage {
     return op.result ?? { pending: true };
   }
 
+  saveGeneratedIndex(id:string,opts:Options,check:Check){
+    if(!this.journal.generatedIndexDocs.has(id))fail(409,'GENERATED_INDEX','目录索引身份已变。');
+    return this.enqueue(id,opts,check,{text:opts.text});
+  }
   save(id: string, opts: Options, check: Check = noop) {
-    return this.enqueue(id, opts, check, { text: opts.text });
+    this.protectGeneratedIndex(id);
+    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { text: opts.text });
   }
 
   restore(id: string, version: string, opts: Submission, check: Check = noop) {
-    return this.enqueue(id, opts, check, { version });
+    this.protectGeneratedIndex(id);
+    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { version });
   }
 
   private async prune() {
@@ -615,6 +679,11 @@ export class Storage {
     return result;
   }
 
+  async finishGeneratedRecovery(p:Pending){
+    if(!this.journal.generatedIndexDocs.has(p.doc))fail(409,'GENERATED_INDEX','目录索引身份已变。');
+    await this.recover(p);
+    if(this.journal.blocked.has(p.doc))fail(423,'PENDING','目录索引待确认。');
+  }
   private async recover(p: Pending) {
     try {
       const item = this.index.get(p.doc);

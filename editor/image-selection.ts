@@ -57,7 +57,7 @@ export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,r
     paintFrame=0
     const pane=getPane()
     if(!pane||!selected||!pane.contains(selected)||!exactImage(selected)){clear();return}
-    const a=selected.getBoundingClientRect(),b=pane.getBoundingClientRect(),ring=5
+    const a=selected.getBoundingClientRect(),b=pane.getBoundingClientRect(),ring=2
     // The editor is a scroller. Clip the visual ring rather than painting
     // over the pinned toolbar or outside its viewport on narrow windows.
     const left=a.left-ring,right=a.right+ring,top=a.top-ring,bottom=a.bottom+ring

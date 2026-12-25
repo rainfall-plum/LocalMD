@@ -10,8 +10,12 @@
 .full-search-filters {display:flex;align-items:center;justify-content:space-between;gap:12px}
 .search-scope-control,.search-mode-control {display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
 .search-control-label {flex:none;font-size:12px;color:var(--text-secondary)}
-.search-scope-control .choice-select {width:150px;min-width:0}
+/* The matching controls keep their own size. The directory choice fills
+   every remaining pixel, independently of its selected path's length. */
+.search-scope-control {flex:1 1 0%}
+.search-scope-control .choice-select {flex:1 1 0%;min-width:0}
 .search-scope-control .choice-trigger {width:100%}
+.search-scope-control .choice-trigger > svg {flex:none}
 .full-search-filters .choice-trigger {background:var(--bg-sidebar);border-color:transparent}
 .match-filters {display:flex;align-items:center;gap:3px;flex:none}
 .match-filters button {height:30px;min-width:30px;padding:0 4px;font:600 13px/1 Consolas,monospace;color:var(--text-secondary)}
@@ -55,3 +59,12 @@
 @media(forced-colors:active){.search-automatic[aria-pressed=true],.search-result-mode button[aria-pressed=true]{outline:2px solid Highlight;outline-offset:-2px}}
 @media(max-width:420px){.full-search-filters {gap:6px}.search-scope-control {gap:5px}.search-control-label {font-size:12px}.search-mode-control {gap:4px}}
 @media(max-width:560px){.full-search-preferences button{height:36px}.search-result-mode{max-width:100%}.search-result-mode button{padding-inline:6px}}
+
+/* At phone widths retain the single row and its short default label by
+   reducing only the nonessential gaps. Long directory names still ellipsize. */
+@media(max-width:360px){
+  .full-search-filters,.search-scope-control {gap:4px}
+  .match-filters {gap:1px}
+  .search-scope-control .choice-trigger {gap:4px;padding-inline:5px}
+  .search-scope-control .choice-trigger > svg {width:13px;height:13px}
+}

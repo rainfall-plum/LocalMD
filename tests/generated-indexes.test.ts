@@ -1,0 +1,305 @@
+import {test,expect,vi} from 'vitest'
+import path from 'node:path'
+import {tmpdir} from 'node:os'
+import {mkdtemp,mkdir,readFile,writeFile,rename,unlink,rm,stat,readdir,realpath,utimes} from 'node:fs/promises'
+import * as fs from 'node:fs/promises'
+import * as filesystem from '../src/storage/files'
+import {loadConfig} from '../src/config'
+import {createServer} from '../src/server'
+import {Storage} from '../src/storage'
+import {createVisitorRoutes} from '../src/lan-server'
+import {LanPolicy} from '../src/lan-policy'
+import {generatedMarkdown,validGeneratedMarkdown} from '../src/storage/generated-index-markdown'
+import {DatabaseSync} from 'node:sqlite'
+import {randomUUID} from 'node:crypto'
+// The built-in ESM namespace is sealed on Node. Only this spec's unlink
+// wrapper is replaceable; all other filesystem operations remain native.
+vi.mock('node:fs/promises',async importOriginal=>{
+ const actual=await importOriginal<typeof import('node:fs/promises')>()
+ return {...actual,unlink:vi.fn(actual.unlink)}
+})
+const base='/library/directory-page'
+const waitFor=async(f:()=>Promise<boolean>)=>{let error:unknown;for(let i=0;i<125;i++){try{if(await f())return}catch(e){error=e}await new Promise(r=>setTimeout(r,80))}throw Error('目录索引未收敛：'+String(error??''))}
+type Receipt={statusCode:number;body:string;json:()=>any;headers:Record<string,unknown>}
+type Method='GET'|'PUT'|'POST'|'DELETE'
+async function fixture(run:(a:{tmp:string;root:string;cfg:ReturnType<typeof loadConfig>;call:(m:Method,p:string,body?:object)=>Promise<Receipt>;start:()=>Promise<void>;stop:()=>Promise<void>})=>Promise<void>){
+  const parent=await realpath(tmpdir()),tmp=await mkdtemp(path.join(parent,'LocalMD-generated-index-')),root=path.join(tmp,'notes'),group=path.join(root,'Group')
+  await mkdir(path.join(group,'Sub'),{recursive:true})
+  await writeFile(path.join(group,'A.md'),'A\r\n');await writeFile(path.join(group,'B.md'),'B\r\n')
+  const cfg=loadConfig('localmd.example.yaml');cfg.roots=[{id:'root',path:root,access:'edit'}]
+  Object.assign(cfg.storage,{stateDir:path.join(tmp,'state'),imageDir:path.join(tmp,'images')});cfg.lan!.sharesFile=path.join(tmp,'shares.yaml');cfg.scan.settleMs=45
+  let svc:Awaited<ReturnType<typeof createServer>>|undefined,h:Record<string,string>={}
+  const call=(method:Method,url:string,payload?:object)=>svc!.app.inject({method,url:'/api'+url,payload,headers:h})
+  const stop=async()=>{await svc?.close();svc=undefined}
+  const start=async()=>{await stop();svc=await createServer(cfg);h={host:new URL(svc.origin).host,origin:svc.origin};const auth=await call('POST','/session',{ticket:svc.ticket().split('#')[1]});expect(auth.statusCode).toBe(200);h.cookie=String(auth.headers['set-cookie']).split(';')[0];h['x-csrf-token']=auth.json().csrf}
+  try{await start();await run({tmp,root,cfg,call,start,stop})}finally{await stop();expect(path.dirname(tmp)).toBe(parent);expect(path.basename(tmp)).toMatch(/^LocalMD-generated-index-/);await rm(tmp,{recursive:true,force:true,maxRetries:3})}
+}
+async function nativeMove(from:string,to:string){
+ const origin=await stat(from,{bigint:true}),waits=[40,80,160,320,400]
+ for(let i=0;;i++){
+   try{await rename(from,to);const moved=await stat(to,{bigint:true});expect([moved.dev,moved.ino,moved.birthtimeNs]).toEqual([origin.dev,origin.ino,origin.birthtimeNs]);return}
+   catch(e){
+     if(process.platform!=='win32'||!['EPERM','EBUSY'].includes((e as NodeJS.ErrnoException).code??'')||i===waits.length)throw e
+     const source=await stat(from,{bigint:true});expect([source.dev,source.ino,source.birthtimeNs]).toEqual([origin.dev,origin.ino,origin.birthtimeNs])
+     await expect(stat(to)).rejects.toMatchObject({code:'ENOENT'});await new Promise(r=>setTimeout(r,waits[i]))
+   }
+ }
+}
+const catalog=async(call:(m:Method,p:string,body?:object)=>Promise<Receipt>)=>(await call('GET','/catalog')).json()
+const create=async(call:(m:Method,p:string,body?:object)=>Promise<Receipt>,rel='Group')=>{
+  const cat=await catalog(call),folder=rel?cat.folders.find((f:any)=>f.path===rel):cat.roots[0]
+  return call('POST',base,{root:'root',path:rel,folderId:folder.folderId})
+}
+test('generated link labels preserve Markdown punctuation and percent-encoded file names exactly',()=>{
+ const token=randomUUID(),name='中文 [#](100%) ~~A~~ &amp; $x$.md'
+ const raw=generatedMarkdown(token,'特殊 ~&$',[{id:'f:test',kind:'doc',name,path:name}])
+ expect(raw).toContain('\\~\\~A\\~\\~ \\&amp; \\$x\\$')
+ const match=/\]\(\.\/([^)]*)\)/.exec(raw)
+ expect(match).toBeTruthy();expect(decodeURIComponent(match![1])).toBe(name)
+ expect(validGeneratedMarkdown(token,raw)).toBe(true)
+ expect(validGeneratedMarkdown(token,raw+'user extra')).toBe(false)
+})
+test('real collation ties have deterministic raw name order despite mtime, and escaped labels point to their literal files',async()=>{
+ await fixture(async({root,call})=>{
+   const g=path.join(root,'Group'),names=['2.md','02.md','A.md','Á.md','B.md','foo~~bar~~.md','A&amp;B.md','$value$.md','中文 (1)#100%.md']
+   const collator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
+   expect(collator.compare('2.md','02.md')).toBe(0);expect(collator.compare('A.md','Á.md')).toBe(0)
+   const expected=[...names].sort((a,b)=>collator.compare(a,b)||(a<b?-1:a>b?1:0))
+   const now=Date.now()-60000
+   for(let i=0;i<names.length;i++){
+     const p=path.join(g,names[i]);await writeFile(p,'contents of '+names[i]);await utimes(p,new Date(now+i*1000),new Date(now+i*1000))
+   }
+   await waitFor(async()=>(await catalog(call)).docs.filter((d:any)=>d.path.startsWith('Group/')).length===names.length)
+   const cat=await catalog(call),folder=cat.folders.find((f:any)=>f.path==='Group')
+   if(process.platform==='win32'){
+     const wrong=await call('POST',base,{root:'root',path:'group',folderId:folder.folderId})
+     expect(wrong.statusCode,wrong.body).toBe(409);await expect(stat(path.join(g,'Group.md'))).rejects.toMatchObject({code:'ENOENT'})
+   }
+   const response=await create(call);expect(response.statusCode,response.body).toBe(200)
+   const file=path.join(g,'Group.md'),original=await readFile(file,'utf8'),id=response.json().indexDocId
+   const links=Array.from(original.matchAll(/^- \[(.*)\]\(\.\/([^)]*)\)$/gm))
+   expect(links.map(m=>decodeURIComponent(m[2]))).toEqual(['Sub/',...expected])
+   for(const [,label,encoded] of links.slice(1)){
+     const name=decodeURIComponent(encoded)
+     // In CommonMark link text escaped punctuation is literal. Decode this
+     // exact representation and verify the relative target on native disk.
+     expect(label.replace(/\\(.)/g,'$1')).toBe(name)
+     expect(await readFile(path.join(g,name),'utf8')).toBe('contents of '+name)
+   }
+   expect(original).toContain('[foo\\~\\~bar\\~\\~.md]')
+   expect(original).toContain('[A\\&amp;B.md]')
+   expect(original).toContain('[\\$value\\$.md]')
+   const stamp=(await catalog(call)).docs.find((d:any)=>d.path==='Group/2.md').mtimeNs
+   for(let i=0;i<names.length;i++){
+     const p=path.join(g,names[i]);await utimes(p,new Date(now+(names.length-i)*1000),new Date(now+(names.length-i)*1000))
+   }
+   await waitFor(async()=>(await catalog(call)).docs.find((d:any)=>d.path==='Group/2.md').mtimeNs!==stamp)
+   await waitFor(async()=>{const r=await call('GET','/docs/'+id);return r.statusCode===200&&!r.json().warning})
+   expect(await readFile(file,'utf8')).toBe(original)
+ })
+},30000)
+test('manual-only generation, exact sidebar ordering, links, file operations, rename, restart and no silent recreation',async()=>{
+ await fixture(async({root,cfg,call,start,stop})=>{
+   const g=path.join(root,'Group'),file=path.join(g,'Group.md')
+   const cat=await catalog(call),folder=cat.folders.find((f:any)=>f.path==='Group'),a=cat.docs.find((d:any)=>d.path==='Group/A.md'),b=cat.docs.find((d:any)=>d.path==='Group/B.md')
+   expect(cat.roots[0].folderId).toMatch(/^[a-f0-9]{32}$/)
+   expect((await call('GET',base+'?root=root&path=Group')).statusCode).toBe(404)
+   expect((await call('POST',base,{root:'root',path:'Group',folderId:'0'.repeat(32)})).statusCode).toBe(409)
+   await expect(stat(file)).rejects.toMatchObject({code:'ENOENT'})
+   const first=await create(call);expect(first.statusCode,first.body).toBe(200)
+   const id=first.json().indexDocId,meta=(await catalog(call)).docs.find((d:any)=>d.docId===id)
+   expect(meta).toMatchObject({generatedIndex:true,generatedFolderId:folder.folderId,access:'read'})
+   const raw=await readFile(file,'utf8'),mtime=(await stat(file,{bigint:true})).mtimeNs
+   expect(raw).toContain('# Group\n\n- [Sub](./Sub/)\n- [A.md](./A.md)\n- [B.md](./B.md)')
+   for(const match of raw.matchAll(/\]\(\.\/([^)]*)\)/g))expect(await stat(path.join(g,decodeURIComponent(match[1])))).toBeTruthy()
+   const second=await create(call);expect(second.json().indexDocId).toBe(id);expect((await stat(file,{bigint:true})).mtimeNs).toBe(mtime)
+   expect((await call('GET','/docs/'+id)).json().access).toBe('read')
+   const search=(q:string)=>call('POST','/library/search',{q,prefix:'',caseSensitive:false,whole:false,regex:false})
+   expect((await search('A.md')).json().hits.some((h:any)=>h.docId===id)).toBe(false)
+   expect((await search('A')).json().hits.some((h:any)=>h.docId===a.docId)).toBe(true)
+   expect((await call('POST','/docs/'+id+'/lease',{action:'acquire',tabId:'tab'})).statusCode).toBe(409)
+   expect((await call('PUT','/docs/'+id+'/drafts/test',{baseRev:'x',baseText:'',text:'overwrite',editSeq:1})).statusCode).toBe(409)
+   for(const action of ['rename','move','trash','copy'])
+     expect((await call('POST','/library/files',{root:'root',action,source:'Group/Group.md',target:'Group/Other.md',expectedDocId:id})).statusCode).toBe(409)
+   const prefs=await call('PUT','/library/settings',{revision:0,order:{'in:root/Group':['f:'+b.docId,'f:'+id,'d:root/Group/Sub','f:'+a.docId]},pinned:null,pinnedAt:0,favorites:[],tabs:[]})
+   expect(prefs.statusCode,prefs.body).toBe(200)
+   await waitFor(async()=>(await readFile(file,'utf8')).includes('- [B.md](./B.md)\n- [Sub](./Sub/)\n- [A.md](./A.md)'))
+   expect((await call('GET','/library/settings')).json().value.order['in:root/Group']).not.toContain('f:'+id)
+   const op=(action:string,source:string,target?:string)=>call('POST','/library/files',{root:'root',action,source,target})
+   const rr=await op('rename','Group/A.md','Group/A 新名.md');expect(rr.statusCode,rr.body).toBe(200)
+   await waitFor(async()=>(await readFile(file,'utf8')).includes('- [A 新名.md](./A%20%E6%96%B0%E5%90%8D.md)'))
+   await mkdir(path.join(g,'External'));await writeFile(path.join(g,'External.md'),'new ordinary')
+   await waitFor(async()=>(await readFile(file,'utf8')).includes('- [External.md](./External.md)'))
+   const renamed=await op('rename','Group','Moved');expect(renamed.statusCode,renamed.body).toBe(200)
+   const target=path.join(root,'Moved','Moved.md')
+   await waitFor(async()=>(await readFile(target,'utf8')).includes('# Moved'))
+   expect((await catalog(call)).docs.find((d:any)=>d.docId===id)).toMatchObject({path:'Moved/Moved.md',generatedFolderId:folder.folderId,access:'read'})
+   await stop();await nativeMove(path.join(root,'Moved'),g);await start()
+   await waitFor(async()=>(await readFile(file,'utf8')).includes('# Group'))
+   expect((await catalog(call)).docs.find((d:any)=>d.docId===id).path).toBe('Group/Group.md')
+   expect(await readFile(path.join(g,'B.md'),'utf8')).toBe('B\r\n')
+   // Physical publication can precede journal confirmation on NTFS. Deleting
+   // during that interval is deliberately not an ordinary, safe regeneration.
+   await waitFor(async()=>{const r=await call('GET','/docs/'+id);return r.statusCode===200&&!r.json().warning&&r.json().text.includes('# Group')})
+   await stop();await start()
+   await unlink(file);await waitFor(async()=>!(await catalog(call)).docs.some((d:any)=>d.docId===id))
+   await new Promise(r=>setTimeout(r,800));await expect(stat(file)).rejects.toMatchObject({code:'ENOENT'})
+   const replacement=await create(call)
+   if(replacement.statusCode!==200){
+     const db=new DatabaseSync(path.join(cfg.storage.stateDir,'state.sqlite'),{readOnly:true})
+     try{throw Error(replacement.body+' '+JSON.stringify({witness:db.prepare('SELECT * FROM document_path_witnesses WHERE docId=?').get(id),pending:db.prepare('SELECT pending FROM operations WHERE doc=? AND pending IS NOT NULL').all(id),alias:db.prepare('SELECT * FROM document_aliases WHERE doc=?').all(id)}))}finally{db.close()}
+   }
+   expect(replacement.json().indexDocId).not.toBe(id)
+   expect(await readFile(file,'utf8')).toContain('# Group')
+ })
+},90000)
+
+test('watcher cannot publish an ordinary writable file during exclusive generation before binding',async()=>{
+ await fixture(async({root,call})=>{
+   const file=path.join(root,'Group','Group.md'),actual=filesystem.durableCreate
+   let written!:()=>void,release!:()=>void
+   const ready=new Promise<void>(r=>{written=r}),blocked=new Promise<void>(r=>{release=r})
+   const hook=vi.spyOn(filesystem,'durableCreate').mockImplementation(async(...args)=>{
+     await actual(...args)
+     if(args[0]===file){written();await blocked}
+   })
+   const generating=create(call)
+   try{
+     await Promise.race([ready,generating.then(r=>{throw Error('generation resolved before pause: '+r.body)})])
+     expect(await stat(file)).toBeTruthy()
+     await new Promise(r=>setTimeout(r,550))
+     expect((await catalog(call)).docs.some((d:any)=>d.path==='Group/Group.md')).toBe(false)
+     const guessed=filesystem.hash(JSON.stringify(['root',filesystem.identity(await stat(root,{bigint:true})),filesystem.norm(file)])).slice(0,32)
+     expect((await call('GET','/docs/'+guessed)).statusCode).toBe(404)
+     expect((await call('POST','/docs/'+guessed+'/lease',{action:'acquire',tabId:'attempt'})).statusCode).toBeGreaterThanOrEqual(400)
+     expect((await call('PUT','/docs/'+guessed+'/drafts/attempt',{baseRev:'x',baseText:'',text:'must not write',editSeq:1})).statusCode).toBeGreaterThanOrEqual(400)
+     expect((await call('PUT','/docs/'+guessed+'/content',{token:'invalid',epoch:1,requestId:randomUUID(),baseRev:'x',branch:'attempt',editSeq:1,text:'must not write'})).statusCode).toBeGreaterThanOrEqual(400)
+     release()
+     const response=await generating;expect(response.statusCode,response.body).toBe(200)
+     expect((await catalog(call)).docs.find((d:any)=>d.docId===response.json().indexDocId)).toMatchObject({generatedIndex:true,access:'read'})
+   }finally{release();await generating.catch(()=>{});hook.mockRestore()}
+ })
+},15000)
+
+test('same-name ordinary/retired notes remain ordinary; explicit generation collision and externally altered generated bytes are protected',async()=>{
+ await fixture(async({root,cfg,call,start,stop})=>{
+   const g=path.join(root,'Group'),file=path.join(g,'Group.md'),old=Buffer.from('<!-- localmd:page-v1 retired -->\n# USER original')
+   await writeFile(file,old);await stop();await start()
+   const id=(await catalog(call)).docs.find((d:any)=>d.path==='Group/Group.md').docId;await stop()
+   const db=new DatabaseSync(path.join(cfg.storage.stateDir,'state.sqlite'))
+   try{db.exec('CREATE TABLE directory_pages(folderId TEXT PRIMARY KEY,docId TEXT UNIQUE NOT NULL,rootId TEXT NOT NULL,token TEXT UNIQUE NOT NULL)');db.prepare('INSERT INTO directory_pages VALUES(?,?,?,?)').run('old-folder',id,'root','old-token')}finally{db.close()}
+   await start()
+   const collision=await create(call);expect(collision.statusCode,collision.body).toBe(409);expect(await readFile(file)).toEqual(old)
+   const ordinary=(await catalog(call)).docs.find((d:any)=>d.docId===id);expect(ordinary.generatedIndex).toBeUndefined();expect(ordinary.access).toBe('edit')
+   const sub=await create(call,'Group/Sub');expect(sub.statusCode,sub.body).toBe(200)
+   const subfile=path.join(g,'Sub','Sub.md'),newId=sub.json().indexDocId,original=await readFile(subfile,'utf8'),token=/directory-index-v1 ([0-9a-f-]{36}) /.exec(original)![1]
+   expect(validGeneratedMarkdown(token,original)).toBe(true)
+   // Even a self-consistent replacement marker with its own valid checksum
+   // cannot claim the last generated hash from the private binding.
+   const changed=generatedMarkdown(token,'owner altered',[]);await writeFile(subfile,changed)
+   await writeFile(path.join(g,'Sub','New.md'),'child')
+   await waitFor(async()=>!!(await catalog(call)).docs.find((d:any)=>d.docId===newId)?.generatedIndexIssue)
+   expect(await readFile(subfile,'utf8')).toBe(changed)
+   expect((await call('GET','/docs/'+newId)).json().warning).toContain('外部修改')
+   await stop()
+   const verify=new DatabaseSync(path.join(cfg.storage.stateDir,'state.sqlite'))
+   try{expect(verify.prepare('SELECT docId FROM directory_pages').get()?.docId).toBe(id);expect(verify.prepare('SELECT count(*) AS n FROM directory_pages').get()?.n).toBe(1)}finally{verify.close()}
+ })
+},45000)
+
+test('visitor cannot see generated private path links, nor read copied marker, while ordinary sibling works',async()=>{
+ await fixture(async({tmp,root,cfg,call,stop})=>{
+   const created=await create(call);expect(created.statusCode,created.body).toBe(200)
+   const id=created.json().indexDocId,raw=await readFile(path.join(root,'Group','Group.md'))
+   await stop();await writeFile(path.join(root,'Group','Copy.md'),raw)
+   const policy=new LanPolicy(cfg.lan!.sharesFile);await policy.updateFolder('root','.',true);await policy.updateDocument('root','Group/B.md',false);await policy.updateEnabled(true)
+   const files=new Storage(cfg);await files.start()
+   const web=path.join(tmp,'guest');await mkdir(web);await writeFile(path.join(web,'editor.sha256'),'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');await writeFile(path.join(web,'visitor.html'),'<title>fixture</title>')
+   const guest=await createVisitorRoutes({files,policy,web})
+   try{
+     const docs=files.catalog().docs,copy=docs.find(d=>d.path==='Group/Copy.md')!.docId,a=docs.find(d=>d.path==='Group/A.md')!.docId
+     const catalog=await guest.inject('/api/visitor/catalog');expect(catalog.statusCode).toBe(200)
+     expect(catalog.json().docs.some((d:any)=>d.id===id||d.path==='Group/B.md')).toBe(false)
+     for(const blocked of [id,copy]){
+       expect((await guest.inject('/api/visitor/docs/'+blocked)).statusCode).toBe(404)
+       expect((await guest.inject('/api/visitor/docs/'+blocked+'/images?path=image.png')).statusCode).toBe(404)
+     }
+     expect((await guest.inject('/api/visitor/docs/'+a)).statusCode).toBe(200)
+   }finally{await guest.close();await files.close()}
+ })
+},30000)
+
+
+test('empty and root indexes only on demand; external parent collision preserves both documents and reports mismatch',async()=>{
+ await fixture(async({root,call})=>{
+   const g=path.join(root,'Group'),empty=path.join(g,'Sub'),emptyFile=path.join(empty,'Sub.md')
+   const e=await create(call,'Group/Sub');expect(e.statusCode,e.body).toBe(200)
+   expect(await readFile(emptyFile,'utf8')).toMatch(/# Sub\n\n$/)
+   const rootResponse=await create(call,'');expect(rootResponse.statusCode,rootResponse.body).toBe(200)
+   expect(await readFile(path.join(root,'notes.md'),'utf8')).toContain('- [Group](./Group/)')
+   const response=await create(call);expect(response.statusCode,response.body).toBe(200)
+   const id=response.json().indexDocId
+   // Confirm the generated index's settled revision before capturing bytes.
+   await waitFor(async()=>{const r=await call('GET','/docs/'+id);return r.statusCode===200&&!r.json().warning})
+   const other=path.join(g,'Moved.md');await writeFile(other,'ordinary same-name collision')
+   await waitFor(async()=>(await readFile(path.join(g,'Group.md'),'utf8')).includes('[Moved.md]'))
+   await waitFor(async()=>{const r=await call('GET','/docs/'+id);return r.statusCode===200&&!r.json().warning&&r.json().text.includes('[Moved.md]')})
+   const before=await readFile(path.join(g,'Group.md'))
+   const denied=await call('POST','/library/files',{root:'root',action:'rename',source:'Group',target:'Moved'})
+   expect(denied.statusCode).toBe(409);expect(await readFile(other,'utf8')).toBe('ordinary same-name collision')
+   const moved=path.join(root,'Moved');await nativeMove(g,moved)
+   await waitFor(async()=>!!(await catalog(call)).docs.find((d:any)=>d.docId===id)?.generatedIndexIssue)
+   expect(await readFile(path.join(moved,'Moved.md'),'utf8')).toBe('ordinary same-name collision')
+   expect(await readFile(path.join(moved,'Group.md'))).toEqual(before)
+   const cat=await catalog(call);expect(cat.docs.find((d:any)=>d.docId===id)?.generatedFolderId).toBe(cat.folders.find((f:any)=>f.path==='Moved').folderId)
+   expect(cat.docs.find((d:any)=>d.path==='Moved/Moved.md')?.generatedIndex).toBeUndefined()
+ })
+},45000)
+
+test.skipIf(process.platform!=='win32').each(['pre-publish','post-publish'])('native parent move interrupts generated index transaction (%s)',async(stage)=>{
+ await fixture(async({root,call})=>{
+   const created=await create(call);expect(created.statusCode,created.body).toBe(200)
+   const id=created.json().indexDocId,old=path.join(root,'Group'),moved=path.join(root,'Moved'),target=path.join(moved,'Moved.md')
+   let interrupted=false
+   const replace=filesystem.replaceExisting
+   const prototype=Storage.prototype as unknown as {complete:(...args:any[])=>Promise<any>}
+   const complete=prototype.complete
+   const hook=stage==='pre-publish'?vi.spyOn(filesystem,'replaceExisting').mockImplementationOnce(async(...args)=>{
+     await nativeMove(old,moved);interrupted=true;await replace(...args)
+   }):vi.spyOn(prototype,'complete').mockImplementation(async function(this:Storage,...args:any[]){
+     if(!interrupted&&args[1].doc===id){await nativeMove(old,moved);interrupted=true}
+     return complete.apply(this,args)
+   })
+   try{
+     await writeFile(path.join(old,'New.md'),'native child')
+     await waitFor(async()=>interrupted&&((await readFile(target,'utf8')).includes('# Moved'))&&((await readFile(target,'utf8')).includes('[New.md]')))
+     const cat=await catalog(call);expect(cat.docs.find((d:any)=>d.docId===id)).toMatchObject({path:'Moved/Moved.md',generatedIndex:true,access:'read'})
+     expect(await readFile(path.join(moved,'New.md'),'utf8')).toBe('native child')
+     await waitFor(async()=>{const r=await call('GET','/docs/'+id);return r.statusCode===200&&!r.json().warning})
+     expect((await readdir(moved)).some(n=>/^\.localmd-.*\.(bak|tmp)$/.test(n))).toBe(false)
+   }finally{hook.mockRestore()}
+ })
+},45000)
+
+test.skipIf(process.platform!=='win32')('native link publication followed by temporary unlink denial cleans only proved duplicate then retries',async()=>{
+ await fixture(async({root,call})=>{
+   const created=await create(call),id=created.json().indexDocId
+   expect(created.statusCode,created.body).toBe(200)
+   const old=path.join(root,'Group'),moved=path.join(root,'Moved'),from=path.join(moved,'Group.md'),to=path.join(moved,'Moved.md')
+   const actual=vi.mocked(fs.unlink).getMockImplementation()!;let injected=false
+   const hook=vi.mocked(fs.unlink).mockImplementation(async file=>{
+     if(!injected&&String(file)===from){
+       const a=await stat(from,{bigint:true}),b=await stat(to,{bigint:true})
+       expect(a.ino).toBe(b.ino);expect(a.nlink).toBe(2n)
+       injected=true;throw Object.assign(new Error('fixture temporary sharing violation'),{code:'EPERM'})
+     }
+     return actual(file)
+   })
+   try{
+     await nativeMove(old,moved)
+     await waitFor(async()=>injected&&(await readFile(to,'utf8')).includes('# Moved'))
+     expect((await catalog(call)).docs.find((d:any)=>d.docId===id)?.path).toBe('Moved/Moved.md')
+     await expect(stat(from)).rejects.toMatchObject({code:'ENOENT'})
+   }finally{hook.mockImplementation(actual)}
+ })
+},45000)

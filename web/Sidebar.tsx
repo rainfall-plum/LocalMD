@@ -11,11 +11,10 @@ import { readPref, writePref, asBool } from './navPrefs'
 import { Panel, PanelActions } from './Panel'
 import type { Move } from './useReorder'
 import { useTreePointerSort } from './useTreePointerSort'
-import { groupOf, itemId, reorder, sorted, type Order } from './treeOrder'
+import { groupOf, itemId, reorder, sortTreeRows, compareTreeNames as compare, type Order } from './treeOrder'
 
 type Tree = { key: string; label: string; online: boolean; children: Map<string, Tree>; docs: Entry[] }
 type Row = { depth: number; key: string } & ({ file: Entry } | { dir: Tree; expanded: boolean })
-const compare = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare
 
 function buildTree({ roots, docs, folders }: Catalog) {
   const trees = new Map<string, Tree>()
@@ -46,7 +45,7 @@ function rowsOf(trees: Map<string, Tree>, opened: Set<string>, order: Order) {
   const result: Row[] = []
   const folder = (dir: Tree, depth: number): Row => ({ key: dir.key, dir, depth, expanded: opened.has(dir.key) })
   function visit(rows: Row[]) {
-    for (const row of sorted(rows, order)) {
+    for (const row of sortTreeRows(rows, order)) {
       result.push(row)
       if (!('dir' in row) || !row.expanded) continue
       const depth = row.depth + 1
@@ -69,7 +68,7 @@ function relative(ns: string) {
 }
 
 function FileRow({ file, recent, onOpen, option, context, flatContext }: { file: Entry; recent?: boolean; onOpen: () => void; option?: { index: number; highlighted: boolean; total:number }; context?: string; flatContext?: string }) {
-  const selected = ws.active?.id === file.docId
+  const selected = ws.active?.id === file.docId || ws.currentFolder?.index?.docId===file.docId
   const name = nameOf(file), filepath = fullPath(file), date = recent ? relative(file.mtimeNs) : undefined
   return <button type="button" className={'file-row' + (selected && !recent && !option ? ' selected' : '') + (option?.highlighted ? ' highlighted' : '')} aria-current={selected || undefined}
     data-menu-doc={option ? undefined : file.docId} id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
@@ -124,7 +123,7 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
   }, [locate])
   const dragProps = useTreePointerSort(viewport, move)
   function handlers(row: Row) {
-    if (!move) return
+    if (!move || ('file' in row&&row.file.generatedIndex)) return
     const id = itemId(row)
     return {
       ...dragProps(id, groupOf(row), 'dir' in row ? row.dir.label : nameOf(row.file)),
@@ -132,7 +131,7 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
         if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
         event.preventDefault()
         const down = event.key === 'ArrowDown'
-        const peers = rows.filter(r => groupOf(r) === groupOf(row))
+        const peers = rows.filter(r => groupOf(r) === groupOf(row)&&!('file' in r&&r.file.generatedIndex))
         const target = peers[peers.indexOf(row) + (down ? 1 : -1)]
         if (target) {
           move?.(id, itemId(target), down)
@@ -199,7 +198,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
   const changedGroups = useMemo(()=>pinned?Object.keys(order).filter(group=>JSON.stringify(order[group])!==JSON.stringify(pinned[group])).length:0,[order,pinned])
   const favoriteFiles = useMemo(()=>catalog.docs.filter(d=>favorites.includes(d.docId)),[catalog,favorites])
   const favoriteContexts = useMemo(()=>compactParentLabels(favoriteFiles),[favoriteFiles])
-  const recentFiles = useMemo(()=>recentOpen ? allRecent ? catalog.docs : catalog.docs.slice(0, 5) : [],[catalog.docs,recentOpen,allRecent])
+  const recentFiles = useMemo(()=>{const files=catalog.docs.filter(d=>!d.generatedIndex);return recentOpen ? allRecent ? files : files.slice(0, 5) : []},[catalog.docs,recentOpen,allRecent])
   const recentContexts = useMemo(()=>compactParentLabels(recentFiles),[recentFiles])
   const restoreLabel = pinned ? '恢复上次固定的目录排序' : '恢复全部目录默认排序'
   useEffect(()=>setConfirmRestore(undefined),[pinnedAt])
@@ -213,6 +212,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
     for (const root of trees.values()) folderKeys(root, all)
     const snapshot: Order = {}
     for (const row of rowsOf(trees, all, order)) {
+      if('file' in row&&row.file.generatedIndex)continue
       const group = groupOf(row)
       ;(snapshot[group] ??= []).push(itemId(row))
     }
@@ -236,7 +236,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
       if(by==='restore'){setConfirmRestore(group);return}
       const all=new Set<string>()
       for(const root of trees.values())folderKeys(root,all)
-      const siblings=rowsOf(trees,all,order).filter(row=>groupOf(row)===group)
+      const siblings=rowsOf(trees,all,order).filter(row=>groupOf(row)===group&&!('file' in row&&row.file.generatedIndex))
       const ids=()=>siblings.map(itemId)
       if(by==='pin'){
         void ws.library.change({pinned:{...(pinned??order),[group]:ids()},pinnedAt:Date.now()},'已固定该目录的排序')

@@ -1,7 +1,11 @@
 import { readPref } from './navPrefs'
 
 export type Order = Record<string, string[]>
-export type Item = { key: string; depth: number; file?: { rootId: string; path: string } }
+export type Item = { key: string; depth: number; file?: { rootId: string; path: string; generatedIndex?:true } }
+const naturalTreeNames = new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'}).compare
+// Distinct safe names such as 2.md/02.md and A.md/Á.md can compare equal.
+// A deterministic tie removes accidental dependence on scanner or mtime order.
+export const compareTreeNames = (a:string,b:string)=>naturalTreeNames(a,b)||(a<b?-1:a>b?1:0)
 export const orderKey = 'treeOrder.v1'
 
 export const pinnedKey = 'treeOrder.pinned.v1'
@@ -35,7 +39,15 @@ export function sorted<T extends Item>(rows: T[], order: Order) {
   return rows.sort((a, b) => (rank.get(itemId(a)) ?? ids.length) - (rank.get(itemId(b)) ?? ids.length))
 }
 
+// Managed index is always first, irrespective of user order. The rest uses
+// the exact same stable sorting policy for the sidebar and directory view.
+export function sortTreeRows<T extends Item>(rows:T[],order:Order):T[]{
+  const result=sorted(rows,order)
+  return [...result.filter(row=>row.file?.generatedIndex),...result.filter(row=>!row.file?.generatedIndex)]
+}
 export function reorder(rows: Item[], from: string, to: string, after: boolean, order: Order) {
+  // Neither the dragged row nor its target may be the fixed index.
+  rows=rows.filter(row=>!row.file?.generatedIndex)
   const target = rows.find(row => itemId(row) === to)
   if (!target || from === to) return
   const group = groupOf(target)

@@ -164,13 +164,13 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
   </Panel>
 }
 
-export function FileCommands({root,path,folder,expectedDocId,run}:{root:string;path:string;folder?:boolean;expectedDocId?:string;run:(f:()=>void)=>void}){
+export function FileCommands({root,path,folder,expectedDocId,run,generatedIndex}:{root:string;path:string;folder?:boolean;expectedDocId?:string;generatedIndex?:boolean;run:(f:()=>void)=>void}){
   const writable=ws.catalog.roots.find(r=>r.id===root)?.access==='edit'
   const actions:(keyof typeof actionIcons)[] = folder ? (path?['create','folder','rename']:['create','folder']) : ['copy','move','rename','trash']
   return <>
     <hr role="separator"/>
     {folder && <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>tools({action:'search',root,path}))}><Search/>在此目录搜索</button>}
-    {writable && actions.map(action=>{const Icon=actionIcons[action];return <button key={action} role="menuitem" tabIndex={-1}
+    {writable && !generatedIndex && actions.map(action=>{const Icon=actionIcons[action];return <button key={action} role="menuitem" tabIndex={-1}
       className={action==='trash'?'file-destructive':undefined} onClick={()=>run(()=>tools({root,path,folder:folder&&action==='rename',action,expectedDocId}))}><Icon/>{labels[action]}</button>})}
     <button role="menuitem" tabIndex={-1} onClick={e=>run(()=>void revealLibraryEntry(e.nativeEvent,root,path,expectedDocId).catch(e=>ws.notify(message(e),true)))}><FolderOpen/>{labels.reveal}</button>
   </>

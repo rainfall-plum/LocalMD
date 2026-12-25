@@ -64,7 +64,32 @@ export interface Pending extends Submission {
   time: number;
 }
 
+export type GeneratedIndexBinding={folderId:string;docId:string;rootId:string;token:string;active:number;digest:string;preparedDigest?:string|null}
 export class Journal {
+  readonly generatedIndexDocs=new Map<string,GeneratedIndexBinding>();
+  private generatedByFolder=new Map<string,GeneratedIndexBinding>();
+  generatedIndex(id:string){return this.generatedByFolder.get(id)}
+  generatedIndexes(){return Array.from(this.generatedByFolder.values())}
+  prepareGeneratedIndex(id:string,digest:string){
+    const row=this.generatedIndexDocs.get(id);
+    if(!row?.active)throw new Error('Inactive generated index');
+    this.db.prepare('UPDATE generated_directory_indexes SET preparedDigest=? WHERE docId=? AND active=1').run(digest,id);
+    row.preparedDigest=digest;
+  }
+  confirmGeneratedIndex(id:string,digest:string){
+    const row=this.generatedIndexDocs.get(id);
+    if(!row?.active||(row.digest!==digest&&row.preparedDigest!==digest))throw new Error('Unconfirmed generated index digest');
+    this.db.prepare('UPDATE generated_directory_indexes SET digest=?,preparedDigest=NULL WHERE docId=? AND active=1').run(digest,id);
+    row.digest=digest;row.preparedDigest=null;
+  }
+  addGeneratedIndex(row:GeneratedIndexBinding,retired?:GeneratedIndexBinding){
+    this.transaction(()=>{
+      if(retired)this.db.prepare('UPDATE generated_directory_indexes SET active=0 WHERE docId=? AND active=1').run(retired.docId);
+      this.db.prepare('INSERT INTO generated_directory_indexes(folderId,docId,rootId,token,active,digest) VALUES(?,?,?,?,1,?)').run(row.folderId,row.docId,row.rootId,row.token,row.digest);
+    });
+    if(retired)this.generatedIndexDocs.set(retired.docId,{...retired,active:0});
+    this.generatedIndexDocs.set(row.docId,row);this.generatedByFolder.set(row.folderId,row);
+  }
   // Compatibility only: previously generated directory notes stay private on LAN.
   // Do not create, migrate, modify, or remove the retired table.
   readonly legacyPrivateDirectoryDocs = new Map<string,{rootId:string;folderId:string}>();
@@ -83,6 +108,8 @@ export class Journal {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 3000;
+      CREATE TABLE IF NOT EXISTS generated_directory_indexes(folderId TEXT NOT NULL,docId TEXT PRIMARY KEY,rootId TEXT NOT NULL,token TEXT UNIQUE NOT NULL,active INTEGER NOT NULL,digest TEXT NOT NULL,preparedDigest TEXT);
+      CREATE UNIQUE INDEX IF NOT EXISTS one_active_directory_index ON generated_directory_indexes(folderId) WHERE active=1;
       CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS document_path_conflicts(pathKey TEXT PRIMARY KEY,docId TEXT NOT NULL,rootId TEXT NOT NULL,paths TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS document_conflicts_doc ON document_path_conflicts(docId);
@@ -119,6 +146,11 @@ export class Journal {
     const witnessColumns=new Set(db.prepare('PRAGMA table_info(document_path_witnesses)').all().map(r=>String(r.name)));
     if(!witnessColumns.has('birthtimeNs'))db.exec('ALTER TABLE document_path_witnesses ADD COLUMN birthtimeNs TEXT');
     if(!witnessColumns.has('detached'))db.exec('ALTER TABLE document_path_witnesses ADD COLUMN detached INTEGER NOT NULL DEFAULT 0');
+    for(const raw of db.prepare('SELECT * FROM generated_directory_indexes').all()){
+      const row=raw as unknown as GeneratedIndexBinding;
+      this.generatedIndexDocs.set(row.docId,row);
+      if(row.active)this.generatedByFolder.set(row.folderId,row);
+    }
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='directory_pages'").get()) {
       for (const row of db.prepare('SELECT docId,rootId,folderId FROM directory_pages').all()) {
         if (typeof row.docId === 'string' && typeof row.rootId === 'string' && typeof row.folderId === 'string')

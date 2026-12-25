@@ -2,6 +2,7 @@ import { renderedImageReadPath } from '../src/image-refs'
 import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
 import {bindStandaloneImageSelection} from './image-selection'
+import {insertImageBlocks,insertImageSource} from './image-paste'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import { wholePasteParagraph } from './block-paste'
@@ -521,21 +522,51 @@ function compareConversion(before: string, after: string) {
   note.textContent = '切到分屏可直接编辑原文'
   guard.append(details, note, accept)
 }
-async function upload(files: File[]) {
-  if (blocked || readOnly || !editor) return null
-  const start = epoch
-  try {
-    for (const file of files) {
-      const path = await request('upload', file)
-      if (typeof path !== 'string' || /[\r\n<>]/.test(path)) throw new Error('图片路径无效')
-      if (start !== epoch || readOnly || blocked) throw new Error('编辑状态已变化，请重新插入图片')
-      const name = file.name.replace(/[\[\]\\\r\n<>]/g, '').replace(/\.[^.]+$/, '') || '图片'
-      editor.insertMD('![' + name + '](' + path + ')')
-      flush()
-    }
-  } catch (e) { report(e) }
-  return null
+let uploadQueue=Promise.resolve()
+function upload(files: File[]) {
+  const start=epoch
+  // Queue rapid successive images instead of letting slower uploads overtake
+  // the first insertion and steal the typing line.
+  const run=async()=>{
+    if(start!==epoch||blocked||readOnly||reading||loading||composing||!editor)return
+    try {
+      for (const file of files) {
+        const prior=source,current:Vditor=editor,currentMode=mode
+        const pane=current.vditor[currentMode]!.element
+        const selection=document.getSelection()
+        const initialRange=currentMode!=='sv'&&selection?.rangeCount&&pane.contains(selection.anchorNode)&&pane.contains(selection.focusNode)?
+          selection.getRangeAt(0).cloneRange():undefined
+        const initialOffset=currentMode==='sv'?[(pane as HTMLTextAreaElement).selectionStart,(pane as HTMLTextAreaElement).selectionEnd]:undefined
+        const path = await request('upload', file)
+        if (typeof path !== 'string' || /[\r\n<>]/.test(path)) throw new Error('图片路径无效')
+        if (start !== epoch || readOnly || reading || blocked || loading || composing || editor!==current || source!==prior)
+          throw new Error('编辑状态已变化，请重新插入图片')
+        if(initialOffset&&((pane as HTMLTextAreaElement).selectionStart!==initialOffset[0]||(pane as HTMLTextAreaElement).selectionEnd!==initialOffset[1]))
+          throw new Error('光标位置已变化，请重新插入图片')
+        if(initialRange&&(!selection?.rangeCount||
+          selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,initialRange)!==0||
+          selection.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END,initialRange)!==0))
+          throw new Error('光标位置已变化，请重新插入图片')
+        const name = file.name.replace(/[\[\]\\\r\n<>]/g, '').replace(/\.[^.]+$/, '') || '图片'
+        const md='![' + name + '](' + path + ')'
+        const undo=current.vditor.undo as typeof current.vditor.undo & {takePending?:(name:string)=>boolean}
+        const mark=()=>{undo?.takePending?.(mode);undo?.addToUndoStack(current.vditor)}
+        if(mode==='sv'){
+          if(!insertImageSource(pane as HTMLTextAreaElement,md,value=>current.insertMD(value)))current.insertMD(md)
+        }else if(insertImageBlocks(pane,md,value=>mode==='ir'?current.vditor.lute.Md2VditorIRDOM(value):current.vditor.lute.Md2VditorDOM(value),mark)){
+          // The existing DOM-only render adapter refreshes outline, previews
+          // and toolbar without another history/input event.
+          ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+          mark()
+        }else current.insertMD(md)
+        flush()
+      }
+    } catch (e) { report(e) }
+  }
+  uploadQueue=uploadQueue.then(run,run)
+  return uploadQueue.then(()=>null)
 }
+
 
 function mount(state: State) {
   if (composing || loading) {

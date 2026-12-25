@@ -1,0 +1,12 @@
+.folder-view{flex:1;min-height:0;overflow:auto;background:var(--bg-primary);color:var(--text-primary);padding:clamp(30px,5vh,64px) max(clamp(20px,4vw,52px),calc((100% - var(--folder-body-max))/2)) 64px;scrollbar-gutter:stable}
+.folder-view-body{min-width:0;max-width:100%;margin:0 auto;font-size:16px;line-height:1.6}
+.folder-view-title{margin:0 0 .65em;line-height:1.28;font-weight:700;letter-spacing:-.025em;overflow-wrap:anywhere;outline:none}
+.folder-view-title[data-level="1"]{font-size:clamp(29px,3.4vw,38px)}.folder-view-title[data-level="2"]{font-size:clamp(22px,2.2vw,26px)}.folder-view-title[data-level="3"]{font-size:20px}.folder-view-title[data-level="4"]{font-size:18px}.folder-view-title[data-level="5"]{font-size:17px}.folder-view-title[data-level="6"]{font-size:16px;color:var(--text-secondary)}
+.folder-view-status{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:12px;color:var(--text-muted);margin-bottom:14px}
+.folder-view-status svg{flex:none}.folder-view-note{font-size:14px;color:var(--text-muted);margin:12px 0}
+.folder-entry-list{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:2px}.folder-entry-item{min-width:0}.folder-entry-item[data-lazy]{content-visibility:auto;contain-intrinsic-size:auto 38px}
+.folder-entry{border:0;display:flex;align-items:flex-start;gap:9px;border-radius:4px;padding:6px 5px;width:100%;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal;text-align:start;color:inherit;font:inherit;font-weight:570;background:transparent;overflow-wrap:anywhere;line-height:1.5;cursor:pointer}
+.folder-entry svg{flex:none;color:var(--text-secondary);margin-top:.14em}.folder-entry span{text-decoration:underline;text-decoration-color:var(--border-divider);text-underline-offset:3px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.folder-entry:hover,.folder-entry:focus-visible,.folder-view-more:hover{background:var(--bg-hover)}
+.folder-view-more{font-size:13px;padding:8px 5px;color:var(--text-muted);background:transparent;border:0;border-radius:4px;margin-top:8px}
+@media(max-width:640px){.folder-view{padding:26px 16px 42px}.folder-entry{min-height:40px}}
