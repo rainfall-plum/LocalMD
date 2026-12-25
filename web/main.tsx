@@ -1,4 +1,5 @@
 import {isDocumentWidthPercent,isWidthPreviewTransparency,defaultWidthPreviewTransparency,type DocumentWidthPercent,type ContentWidthMetrics} from '../shared/documentWidth'
+import DirectoryPage from './DirectoryPage'
 import { LibraryTools, tools } from './LibraryTools'
 import { Pin } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
@@ -38,7 +39,7 @@ function Tabs() {
   const track = useRef<HTMLDivElement>(null)
   const geometry = useRef({ width: 0, activeVisible: false })
   const [edges, setEdges] = useState({ overflow: false, left: false, right: false })
-  const hasTabs = ws.tabs.length > 1
+  const hasTabs = ws.tabs.length > (ws.folder?0:1)
   const selected = ws.active
   const measure = useCallback(() => {
     const viewport = rail.current, row = track.current, host = bar.current
@@ -191,18 +192,19 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   </>
 }
 
-function Breadcrumb({doc,search}:{doc?:BufferDoc;search:(term:string)=>void}) {
-  const label = doc?.label
+function Breadcrumb({doc}:{doc?:BufferDoc}) {
+  const folder=ws.folder?.data
+  const label = folder?[folder.root,folder.path].filter(Boolean).join('/'):doc?.label
   const segments=label?.split('/')??[], name=segments.at(-1), parents=segments.slice(0,-1)
   return <nav className="breadcrumb" aria-label="当前位置" title={label}>
     {parents.length>0&&<div className="crumb-parents">
       {parents.map((part,i)=><div className="crumb-folder" key={i}>
         {i>0&&<ChevronRight size={12} aria-hidden="true"/>}
-        <button className="truncate" title={'查看 '+part+' 中的文件'} onClick={()=>search(parents.slice(0,i+1).join('/')+'/')}>{part}</button>
+        <button className="truncate" title={'查看 '+part+' 中的文件'} onClick={()=>void ws.openFolder({root:segments[0],path:parents.slice(1,i+1).join('/')})}>{part}</button>
       </div>)}
     </div>}
     <div className="crumb-current">{parents.length>0&&<ChevronRight size={12} aria-hidden="true"/>}
-      {doc && name ? <CopyPath path={nativePath(doc.file.rootId, doc.file.path)} action="复制文件路径" compact current>{name}</CopyPath> : <span className="truncate">工作区</span>}
+      {doc && name ? <CopyPath path={nativePath(doc.file.rootId, doc.file.path)} action="复制文件路径" compact current>{name}</CopyPath> : <span className="truncate" aria-current="page">{folder?.title??'工作区'}</span>}
     </div>
   </nav>
 }
@@ -336,7 +338,7 @@ function App(){
       const k=e.key.toLowerCase()
       if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&k==='w'&&ws.active){e.preventDefault();ws.close(ws.active);return}
       if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return
-      if(isSaveShortcut(e) && e.keyCode!==229){e.preventDefault();void ws.active?.save()}
+      if(isSaveShortcut(e) && e.keyCode!==229){e.preventDefault();if(ws.folder)void ws.folder.save();else void ws.active?.save()}
       if(k==='k'){e.preventDefault();searchRef.current()}
     }
     window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut)
@@ -368,7 +370,7 @@ function App(){
   return <div className={'app workspace-shell'+(dragging?' resizing':'')} style={{'--sidebar-width':width+'px'} as CSSProperties}>
     {show&&<>
       {narrow&&<button aria-label="关闭导航遮罩" tabIndex={-1} className="shade" onClick={()=>showSidebar(false)}/>}
-      <Sidebar catalog={ws.catalog} activeId={doc?.id} preferences={ws.library.value} input={input} request={request} close={closeSidebar} onOpen={documentOpened}/>
+      <Sidebar catalog={ws.catalog} activeId={doc?.id??ws.folder?.data.indexDocId} preferences={ws.library.value} input={input} request={request} close={closeSidebar} onOpen={documentOpened}/>
       {!narrow&&<div ref={splitterRef} className="side-splitter" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} tabIndex={0}
         onPointerDown={e=>{if(e.button!==0||drag.current)return;e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);drag.current={owner:e.currentTarget,pointer:e.pointerId,x:e.clientX,width,last:width};setDragging(true)}}
         onPointerMove={e=>{const d=drag.current;if(d?.owner===e.currentTarget&&d.pointer===e.pointerId)d.last=changeWidth(d.width+e.clientX-d.x,false)}}
@@ -378,7 +380,7 @@ function App(){
     <main inert={narrow&&show || undefined}>
       <header className="document-bar">
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
-        <Breadcrumb doc={doc} search={search}/>
+        <Breadcrumb doc={doc}/>
         <div className="top-controls">
           {focusMode&&<button className="plain" title="退出专注（Esc）" aria-keyshortcuts="Escape" onClick={()=>setFocusMode(false)}>退出专注</button>}
           {doc&&<>
@@ -398,7 +400,7 @@ function App(){
       {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
       {!!ws.catalog.pathConflicts?.length&&<PathConflictNotice rows={ws.catalog.pathConflicts}/>}
       {!focusMode&&<Tabs/>}
-      {doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {ws.folder?<DirectoryPage key={ws.folder.data.folderId} model={ws.folder} percent={documentWidthPercent} full={full}/>:doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>

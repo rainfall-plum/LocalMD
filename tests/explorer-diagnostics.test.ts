@@ -13,8 +13,9 @@ const background = [
 test.each(background)('confirmed target but background (%s)', (code,reason) => {
   const failure=revealFailure(code)!
   expect(failure).toEqual({status:409,code:'EXPLORER_BACKGROUND',reason})
-  expect(revealFailureMessage(failure,true)).toMatch(/^已选中目标文档，但 Windows 未将资源管理器切到前台/)
-  expect(revealFailureMessage(failure,false)).toMatch(/^已定位目标目录，但 Windows 未将资源管理器切到前台/)
+  expect(revealFailureMessage(failure,true)).toMatch(/^已选中目标文档/)
+  expect(revealFailureMessage(failure,false)).toMatch(/^已定位目标目录/)
+  expect(revealFailureMessage(failure,true).includes('Windows 未将')).toBe(code===11)
 })
 
 test.each([

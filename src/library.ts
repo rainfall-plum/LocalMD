@@ -1,3 +1,5 @@
+import { directoryIdentity } from './storage/catalog.js'
+import { registerDirectoryPages } from './directory-pages.js'
 import { SearchCache, regexWorker, searchHit } from './search.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
@@ -11,6 +13,7 @@ import type { Config } from './config.js'
 import type { Storage } from './storage.js'
 import type { Leases } from './leases.js'
 import type { DiagnosticLog } from './logging.js'
+import { ExplorerPresentation } from './explorer-presentation.js'
 import { revealFailure, revealFailureMessage } from './explorer-diagnostics.js'
 import { LanPolicy, allows } from './lan-policy.js'
 import { checkPath, checkRoot, durableCreate, fail, fileError, identity, inside, norm, stableRead, validName } from './storage/files.js'
@@ -27,6 +30,7 @@ const prefs=z.strictObject({revision:z.number().int().nonnegative(),order,pinned
 const command=z.strictObject({
   action:z.enum(['create','folder','copy','move','rename','trash','restore','reveal']),
   root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:recycleToken.optional(),
+  presentationCheck:z.literal(true).optional(),
   expectedDocId:z.string().regex(/^[0-9a-f]{32}$/).optional(),
   editor:z.strictObject({token:z.string().min(1).max(256),epoch:z.number().int().positive(),
     tabId:z.string().min(1).max(256),baseRev:z.string().min(1).max(512),branch:z.string().min(1).max(100),
@@ -107,26 +111,36 @@ async function caseAlias(from:string,to:string) {
 // Never treat a spawned process as a confirmed foreground window. The
 // short-lived helper checks the exact Shell folder, selection and HWND.
 type RevealResult={opened:true;shown:true;foreground:boolean}
-let pendingReveal:{target:string;select:boolean;result:Promise<RevealResult>}|undefined
-function openExplorer(target:string,select:boolean,requestedAt:number,log?:DiagnosticLog):Promise<RevealResult> {
+let pendingReveal:{target:string;select:boolean;result:Promise<RevealResult>;presentation?:ExplorerPresentation}|undefined
+function openExplorer(target:string,select:boolean,requestedAt:number,log?:DiagnosticLog,ownerSession?:string):Promise<RevealResult|{confirm:string}> {
   // One short-lived Windows helper at a time. Double clicks share their result;
   // never let a second launch steal focus from a still-pending request.
   if(pendingReveal){
     if(pendingReveal.target===target && pendingReveal.select===select)return pendingReveal.result
     fail(429,'EXPLORER_BUSY','资源管理器正在定位上一个目标，请稍后再试。')
   }
-  const result=requestExplorer(target,select,requestedAt,log).finally(()=>{pendingReveal=undefined})
-  pendingReveal={target,select,result}
-  return result
+  const presentation=ownerSession?new ExplorerPresentation(ownerSession,requestedAt):undefined
+  const result=requestExplorer(target,select,requestedAt,log,presentation).finally(()=>{pendingReveal=undefined})
+  pendingReveal={target,select,result,presentation}
+  return presentation?Promise.race([presentation.challenge,result]):result
 }
-async function requestExplorer(target:string,select:boolean,requestedAt:number,log?:DiagnosticLog):Promise<RevealResult> {
+async function requestExplorer(target:string,select:boolean,requestedAt:number,log?:DiagnosticLog,presentation?:ExplorerPresentation):Promise<RevealResult> {
   if(process.platform!=='win32')fail(400,'SYSTEM','请复制路径后在本机文件管理器中打开。')
   if(!process.env.SystemRoot)fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
   const exe=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
   const code=await new Promise<number|null>(resolve=>{
     const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-STA','-File',
-      path.resolve('scripts/reveal-in-explorer.ps1'),'-Target',target,'-Mode',select?'select':'folder','-RequestUtcMs',String(requestedAt)],
-      {windowsHide:true,shell:false,stdio:'ignore',timeout:8000})
+      path.resolve('scripts/reveal-in-explorer.ps1'),'-Target',target,'-Mode',select?'select':'folder','-RequestUtcMs',String(requestedAt),...(presentation?['-ConfirmVisual']:[])],
+      {windowsHide:true,shell:false,stdio:presentation?['pipe','pipe','ignore']:'ignore',timeout:8000})
+    if(presentation && child.stdout && child.stdin){
+      // One fixed message from the helper, no shell commands, paths or user input on stdin.
+      child.stdin.on('error',()=>{})
+      let prefix='';child.stdout.setEncoding('utf8');child.stdout.on('data',(data:string)=>{
+        if(prefix.length>32)return
+        prefix+=data
+        if(/^CHECK\r?\n$/.test(prefix))presentation.request(ok=>child.stdin?.end(ok?'YES\n':'NO\n'))
+      })
+    }
     child.once('error',()=>resolve(-1)).once('exit',n=>resolve(n))
   })
   if(code===0||code===10)return {opened:true,shown:true,foreground:code===0}
@@ -152,6 +166,7 @@ async function requestExplorer(target:string,select:boolean,requestedAt:number,l
   fail(503,'EXPLORER_UNAVAILABLE','无法打开资源管理器，请复制路径后在本机打开。')
 }
 export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases,cookieName:string,logDir?:string,log?:DiagnosticLog) {
+  const directoryPages=registerDirectoryPages(app,cfg,files,locks)
   let cache:SearchCache|undefined
   app.addHook('onClose',async()=>cache?.close())
   const templates=path.resolve('templates/zh-CN')
@@ -159,7 +174,15 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   app.get('/api/library/settings',async()=>({value:files.preferences()}))
   app.put('/api/library/settings',async req=>{
     const {revision,...value}=prefs.parse(req.body)
-    return files.savePreferences(revision,value)
+    const managed=files.directoryContext().journal.directoryDocs
+    if(managed.size){
+      for(const groups of [value.order,value.pinned])if(groups)for(const key of Object.keys(groups)){
+        groups[key]=groups[key].filter(k=>!(k.startsWith('f:')&&managed.has(k.slice(2))))
+      }
+    }
+    const result=files.savePreferences(revision,value)
+    if(managed.size)await directoryPages.reconcile()
+    return result
   })
   app.get('/api/library/templates',async()=> (await readdir(templates,{withFileTypes:true}))
     .filter(e=>e.isFile() && e.name.endsWith('.md')).map(e=>e.name).sort())
@@ -302,6 +325,12 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     return {hits,skipped,limited:hits.length>=200}
   })
 
+  app.post('/api/library/confirm-explorer',async req=>{
+    const input=z.strictObject({token:z.string().uuid(),allow:z.boolean()}).parse(req.body)
+    const job=pendingReveal
+    if(!job?.presentation?.answer(req.cookies[cookieName]??'',input.token,input.allow))fail(409,'EXPLORER_EXPIRED','本次定位确认已过期。')
+    return job!.result
+  })
   app.post('/api/library/files',async req=>{
     const data=command.parse(req.body)
     const {action}=data
@@ -339,6 +368,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         fail(409,'SOURCE_CHANGED','文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。')
       if(owner&&(!doc||doc.docId!==owner.id))
         fail(409,'SOURCE_CHANGED','文档位置已变化，请重新选择文档。')
+      if(doc&&files.managedDirectoryDoc(doc.docId)&&action!=='reveal')fail(409,'DIRECTORY_PAGE','目录说明固定在第一项，不能单独改名、移动或删除。')
       if(action==='reveal'){
         const dir=doc?path.dirname(from):from
         await checkDir(dir)
@@ -480,6 +510,12 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         if(!doc){
           if(action!=='rename'||path.dirname(from)!==path.dirname(to))fail(400,'DIR','文件夹仅支持同级重命名')
           await checkDir(from)
+          const binding=journal.directoryBinding(directoryIdentity(root.id,await checkRoot(from)))
+          if(binding){
+            const own=members.find(m=>m.docId===binding.docId)
+            const candidate=path.join(from,path.basename(to)+'.md')
+            if(!own||norm(path.join(root.path,own.path))!==norm(candidate))await available(candidate,'目录内已有与新目录同名的 Markdown 文件。请先为普通文件改名。')
+          }
           if(cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(403,'EXCLUDED','目标目录已排除')
           if(folderIds)parentIdentity=identity(await checkRoot(path.dirname(from)))
           await inspect(from)
@@ -493,7 +529,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
             if(journal.blocked.has(item.docId))fail(409,'BUSY','文档存在未决保存，请先核对保存状态。')
             if(!owner&&locks.occupied(item.docId))fail(409,'BUSY','文档仍有编辑权未释放，请稍后重试。')
             privatePath(item.path)
-            await files.pathFor(item.docId,true)
+            await files.pathFor(item.docId,true,!doc)
             if(target){
               const dest=target+item.path.slice(source.length)
               privatePath(dest)
@@ -588,7 +624,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
                 privatePath(dest,newPolicy)
                 const original=path.join(root.path,member.path)
                 const witness=fileWitnesses!.get(member.docId)!
-                if(await files.pathFor(member.docId,true)!==original ||
+                if(await files.pathFor(member.docId,true,true)!==original ||
                    identity(await lstat(original,{bigint:true}))!==witness.identity ||
                    await probe(original)!==witness.from ||
                    await probe(path.join(root.path,dest))!==witness.to)changed()
@@ -633,7 +669,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     })
     const result=await (owner?locks.run(owner.id,transact):transact()).catch(e=>{if(e.statusCode)throw e;fileError(e)})
     // Waiting for the desktop must not hold the document write queue.
-    if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt,log)
+    if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt,log,data.presentationCheck?req.cookies[cookieName]:undefined)
+    if(files.directoryContext().journal.directoryDocs.size)await directoryPages.reconcile()
     return result
   })
 }

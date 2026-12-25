@@ -407,3 +407,20 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 
 /* A precise search match remains legible if an IR preview changes native focus. */
 ::highlight(lmd-search-match) {background-color:color-mix(in srgb,var(--accent) 30%,var(--bg-primary));color:var(--text-primary)}
+
+
+/* A purely visual selection mask, clipped to the editor's scrolling pane.
+   No presentation-only state goes into the document or its undo history. */
+#lmd-image-selection {
+  pointer-events: none;
+  position: fixed;
+  z-index: 2;
+  box-sizing: border-box;
+  border: 2px solid #5c96ce;
+  border-radius: 5px;
+  background: rgb(104 165 227 / 24%);
+}
+#lmd-image-selection[hidden] {display:none}
+@media (forced-colors: active) {
+  #lmd-image-selection {border-color: Highlight;background:transparent}
+}

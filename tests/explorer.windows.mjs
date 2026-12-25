@@ -60,6 +60,27 @@ public static class WindowProbe {
     }
     return hits>=5;
  }
+ // Test only, opt-in: target one disposable foreground Chrome window by title,
+ // then send a four-pixel mouse move. No synthetic keyboard or activation.
+ [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Rect r);
+ [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point p);
+ [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+ [DllImport("user32.dll")] static extern void mouse_event(uint flags,int dx,int dy,uint data,UIntPtr extra);
+ public static bool SetTestPointer(string title,int x,int y,int w,int ht,bool step) {
+   var h=GetForegroundWindow();if(!TestChrome(title)||!IsChrome(h))return false;
+   Rect b;if(!GetClientRect(h,out b)||w<=0||ht<=0)return false;
+   var scale=(double)(b.r-b.l)/w;
+   var pt=new Point((int)Math.Round(x*scale),b.b-(int)Math.Round((ht-y)*scale));
+   if(!ClientToScreen(h,ref pt)||GetAncestor(WindowFromPoint(pt),2)!=h)return false;
+   if(!step)return SetCursorPos(pt.x,pt.y);
+   Point current;if(!GetCursorPos(out current)||Math.Abs(current.x-pt.x)>3||Math.Abs(current.y-pt.y)>3)return false;
+   var tick=LocalMDRevealInputClock();mouse_event(1,4,0,0,UIntPtr.Zero);
+   System.Threading.Thread.Sleep(20);return LocalMDRevealInputClock()!=tick;
+ }
+ [StructLayout(LayoutKind.Sequential)] struct InputState {public int size;public uint tick;}
+ [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref InputState state);
+ static uint LocalMDRevealInputClock(){var r=new InputState{size=8};return GetLastInputInfo(ref r)?r.tick:0;}
  public static bool TestChrome(string title) {
    var s=new StringBuilder(512); GetWindowText(GetForegroundWindow(),s,s.Capacity);
    return s.ToString().IndexOf(title, StringComparison.Ordinal)>=0;
@@ -88,6 +109,7 @@ while($line=[Console]::ReadLine()){
         break
       }catch{}}
     }
+    if($q.nudge){$ok=[WindowProbe]::SetTestPointer($q.nudge,[int]$q.x,[int]$q.y,[int]$q.w,[int]$q.ht,[bool]$q.step);[Console]::WriteLine([string]$ok);continue}
     if($q.capture){$browser=[WindowProbe]::GetForegroundWindow();[Console]::WriteLine('captured');continue}
     if($q.chrome){$browser=[WindowProbe]::GetForegroundWindow();if(($q.ambient -and [WindowProbe]::IsChrome($browser) -and [LocalMDReveal]::RecentIntent([LocalMDReveal]::InputTick(),[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-850)) -or (!$q.ambient -and [WindowProbe]::TestChrome($q.chrome))){[Console]::WriteLine('chrome')}else{[Console]::WriteLine('other')};continue}
     $result='not-visible-or-not-selected'; $until=[DateTime]::UtcNow.AddSeconds(6)
@@ -223,7 +245,7 @@ try {
   let humanWaitAnnounced=false
   async function checkChromeForeground(){
     if(selectionOnly){assert.equal(await observe(null,null,false,{capture:true}),'captured');return}
-    await page.evaluate(title=>{document.title=title},chromeTitle)
+    await page.evaluate(title=>{document.title=title;if(!window.qaTitleGuard){window.qaTitleGuard=new MutationObserver(()=>{if(document.title!==title)document.title=title});window.qaTitleGuard.observe(document.head,{subtree:true,childList:true,characterData:true})}},chromeTitle)
     if(!ambient)await page.bringToFront()
     const manual=process.env.LOCALMD_EXPLORER_WAIT_FOR_USER==='1'
     const until=Date.now()+(manual?5*60_000:ambient?15_000:2_000)
@@ -234,11 +256,43 @@ try {
     }
     throw Error('inconclusive: test Chrome is not the Windows foreground window before the command')
   }
-  async function click(row){
+  async function click(row,wobble=false){
     await checkChromeForeground()
-    await row.click({button:'right'})
-    const [res]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/library/files') && r.request().method()==='POST'),menu.click()])
-    return {status:res.status(),body:await res.json()}
+    await row.click(wobble?{button:'right',position:{x:18,y:12}}:{button:'right'})
+    let drift
+    if(wobble){
+      await page.evaluate(()=>{
+        window.wobbleEvents=[];window.qaLastPointer=null;window.addEventListener('pointermove',e=>{window.qaLastPointer=[e.clientX,e.clientY]},{capture:true});let at;const seen=(val)=>{if(window.wobbleEvents.length<32)window.wobbleEvents.push(val)}
+        window.addEventListener('click',e=>{at=[e.clientX,e.clientY];seen(['click',e.isTrusted,document.hasFocus()])},{capture:true,once:true})
+        for(const name of ['pointermove','pointerover','pointerdown','wheel','keydown','scroll','blur','hashchange','pagehide'])
+          window.addEventListener(name,e=>{if(at)seen(name==='pointermove'?[name,Math.round(e.clientX-at[0]),Math.round(e.clientY-at[1]),e.buttons]:[name,document.hasFocus(),e.target?.tagName||''])},{capture:name!=='blur'})
+        document.documentElement.addEventListener('pointerleave',()=>{if(at)seen('left')})
+      })
+      const b=await menu.boundingBox(),v=await page.evaluate(()=>({w:innerWidth,ht:innerHeight}))
+      drift={nudge:chromeTitle,x:Math.round(b.x+b.width/2),y:Math.round(b.y+b.height/2),...v}
+      const target={x:drift.x,y:drift.y}
+      assert.equal(await observe(null,null,false,drift),'True','native test pointer must be over the correct test Chrome')
+      await page.waitForTimeout(55)
+      const before=await page.evaluate(()=>window.qaLastPointer)
+      if(before && Math.hypot(before[0]-target.x,before[1]-target.y)>3){
+        // Per-monitor DPI and Chromium viewport emulation may have independent origins.
+        // Establish the pointer in the menu using that page's measured coordinates.
+        drift.x+=target.x-before[0];drift.y+=target.y-before[1]
+        assert.equal(await observe(null,null,false,drift),'True','calibrated point outside test Chrome')
+        await page.waitForTimeout(55)
+      }
+      const calibrated=await page.evaluate(()=>window.qaLastPointer)
+      assert.ok(calibrated&&Math.hypot(calibrated[0]-target.x,calibrated[1]-target.y)<=5,'native pointer anchored to menu within 5 CSS px, got '+JSON.stringify([target,before,calibrated]))
+    }
+    const requestTrace=[]
+    const trace=q=>{const u=q.url();if(!(wobble||process.env.LOCALMD_EXPLORER_ONLY_WOBBLE==='1')||q.method()!=='POST')return;try{const b=q.postDataJSON();if(u.endsWith('/api/library/files'))requestTrace.push(['begin',!!b.presentationCheck]);if(u.endsWith('/api/library/confirm-explorer'))requestTrace.push(['confirm',b.allow])}catch{}}
+    page.on('request',trace)
+    const final=page.waitForResponse(r=>r.url().endsWith('/api/library/confirm-explorer'),{timeout:8500}).catch(()=>null)
+    const [res]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/library/files') && r.request().method()==='POST'),(async()=>{await menu.click();if(drift){await page.waitForTimeout(110);assert.equal(await observe(null,null,false,{...drift,step:true}),'True','OS saw a real small pointer movement')}})()])
+    const body=await res.json()
+    if(!body.confirm){page.off('request',trace);if(wobble||process.env.LOCALMD_EXPLORER_ONLY_WOBBLE==='1')console.log('WOBBLE',JSON.stringify(requestTrace),JSON.stringify(await page.evaluate(()=>window.wobbleEvents)));return {status:res.status(),body}}
+    const result=await final;page.off('request',trace);if(wobble||process.env.LOCALMD_EXPLORER_ONLY_WOBBLE==='1')console.log('WOBBLE',JSON.stringify(requestTrace),JSON.stringify(await page.evaluate(()=>window.wobbleEvents)));assert.ok(result,'one-shot visual confirmation must resolve')
+    return {status:result.status(),body:await result.json(),continued:true}
   }
   async function assertShown(dir,file,receipt){
     assert.equal(receipt.status,200,JSON.stringify(receipt.body))
@@ -264,7 +318,15 @@ try {
     await observe(root,null,true);await legacy.close();legacy=undefined
     await page.goto(service.ticket());await rootRow.waitFor()
   }
-  if(selectionOnly){
+  if(process.env.LOCALMD_EXPLORER_ONLY_WOBBLE==='1'&&!ambient){
+    if(await rootRow.getAttribute('aria-expanded')!=='true')await rootRow.click()
+    if(await childRow.getAttribute('aria-expanded')!=='true')await childRow.click()
+    const a=tree.locator('[data-menu-doc]').filter({hasText:path.basename(otherFile)})
+    const warm=await click(a);assert.ok(warm.body.shown||warm.body.code==='EXPLORER_BACKGROUND');console.log('WARM selected before real pointer wobble',warm.status)
+    const result=await click(a,true);await assertShown(folder,otherFile,result)
+    assert.equal(result.continued,true,'guarded continuation after OS pointer motion')
+    console.log('PASS native post-click four-pixel wobble')
+  }else if(selectionOnly){
     // Real isolated browser actions + native Shell/selection checks. A Windows
     // refusal to raise an exact match is recorded separately, never a visual pass.
     const outcomes={foreground:0,shown:0,cancelled:0};let checked=0
@@ -336,6 +398,12 @@ try {
   const doc=tree.locator('[data-menu-doc]:not([title*="其他"])').filter({hasText:path.basename(file)})
   await assertShown(folder,file,await click(doc))
   console.log('PASS document selected in native Explorer')
+  if(process.env.LOCALMD_EXPLORER_TEST_WOBBLE==='1' && !ambient){
+    const result=await click(doc,true);await assertShown(folder,file,result)
+    assert.equal(result.continued,true,'small movement took the guarded new continuation')
+    assert.equal(result.body.foreground,false,'visual promotion never asks for keyboard focus')
+    console.log('PASS native four-pixel post-click wobble; exact opened file shown, original Chrome retains keyboard focus')
+  }
   const otherRow=tree.locator('[data-menu-doc]').filter({hasText:path.basename(otherFile)})
   const sameNameBefore=(await observe(folder,file,false,{state:true})).split('|')[0]
   for(const [row,target,label] of [[otherRow,otherFile,'select different file in already open parent'],[doc,file,'reselect original file'],[doc,file,'repeat same file']]){

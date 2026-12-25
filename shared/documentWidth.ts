@@ -4,7 +4,7 @@ export const minDocumentWidthPercent = 40
 export const maxDocumentWidthPercent = 100
 export const minReadableDocumentWidth = 320
 export const defaultWidthPreviewTransparency = 35
-export const maxWidthPreviewTransparency = 65
+export const maxWidthPreviewTransparency = 95
 export type DocumentWidthPercent = number | null
 export type ContentWidthMetrics = {pane:number;column:number;mode:'wysiwyg'|'ir'|'sv';reading:boolean}
 export const isDocumentWidthPercent = (value:unknown): value is DocumentWidthPercent =>

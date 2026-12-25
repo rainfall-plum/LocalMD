@@ -1,5 +1,5 @@
 # Run only for a validated, explicit owner-side reveal request. No persistent helper.
-param([Parameter(Mandatory=$true)][string]$Target,[ValidateSet('folder','select')][string]$Mode='folder',[long]$RequestUtcMs=0)
+param([Parameter(Mandatory=$true)][string]$Target,[ValidateSet('folder','select')][string]$Mode='folder',[long]$RequestUtcMs=0,[switch]$ConfirmVisual)
 $ErrorActionPreference='Stop'
 $handedOff=$false
 try {
@@ -184,8 +184,39 @@ public static class LocalMDReveal {
         if((Match-Target) -ne $hw){return 19}
         return $code
     }
-    function Gesture-Reason {
-        if([LocalMDReveal]::InputTick() -ne $lastInput){return 17}
+    function Input-Changed([int]$reason) {
+        # Only this browser can attest that all intervening input in the
+        # visible original page was a small pointer wobble, not another action.
+        # Even if attested, show the exact view without changing keyboard focus.
+        if(!$ConfirmVisual -or !$firstIsBrowser -or $reason -notin @(16,17)){return (Background-Reason $reason)}
+        $age=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$RequestUtcMs
+        if($age -lt 0 -or $age -gt 5000 -or [LocalMDReveal]::GetForegroundWindow() -ne $first){return (Background-Reason $reason)}
+        if((Match-Target) -ne $hw){return 19}
+        $tick=[LocalMDReveal]::InputTick()
+        $rtt=[Diagnostics.Stopwatch]::StartNew()
+        [Console]::Out.WriteLine('CHECK');[Console]::Out.Flush()
+        $answer=[Console]::In.ReadLine()
+        $age=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$RequestUtcMs
+        if($answer -cne 'YES' -or $rtt.ElapsedMilliseconds -gt 700 -or $age -lt 0 -or $age -gt 5000){return (Background-Reason $reason)}
+        if((Match-Target) -ne $hw){return 19}
+        if(![LocalMDReveal]::SameGesture($first,$tick)){return (Background-Reason (Gesture-Reason $tick))}
+        if([LocalMDReveal]::IsIconic($hw)){
+            [void][LocalMDReveal]::ShowWindowAsync($hw,4) # SW_SHOWNOACTIVATE
+            for($i=0;$i -lt 5 -and [LocalMDReveal]::IsIconic($hw);$i++){Start-Sleep -Milliseconds 20}
+            if((Match-Target) -ne $hw){return 19}
+            if(![LocalMDReveal]::SameGesture($first,$tick)){return (Background-Reason (Gesture-Reason $tick))}
+        }
+        $shown=[LocalMDReveal]::ShowAboveOnce($hw,$first,$tick)
+        if($shown -eq 14){return 14}
+        if($shown -ne 10){return (Background-Reason 11)}
+        Start-Sleep -Milliseconds 50
+        $observed=Presentation
+        if($observed -ge 0){return $observed}
+        return (Background-Reason 11)
+    }
+    function Gesture-Reason([uint32]$base=$lastInput) {
+        if([LocalMDReveal]::GetForegroundWindow() -ne $first){return 18}
+        if([LocalMDReveal]::InputTick() -ne $base){return 17}
         return 18
     }
     $current=Presentation;if($current -ge 0){exit $current}
@@ -193,9 +224,9 @@ public static class LocalMDReveal {
     # foreground lock is respected: just one ordinary request, no forced focus.
     if(!$browser){
         $reason=if(!$firstIsBrowser){15}else{16}
-        exit (Background-Reason $reason)
+        exit (Input-Changed $reason)
     }
-    if(![LocalMDReveal]::SameGesture($first,$lastInput)){exit (Background-Reason (Gesture-Reason))}
+    if(![LocalMDReveal]::SameGesture($first,$lastInput)){exit (Input-Changed (Gesture-Reason))}
     if([LocalMDReveal]::IsIconic($hw)){[void][LocalMDReveal]::ShowWindowAsync($hw,4)}
     [void][LocalMDReveal]::SetForegroundWindow($hw)
     for($i=0;$i -lt 8;$i++){
@@ -205,7 +236,7 @@ public static class LocalMDReveal {
     # The shell can reuse an HWND or change its active folder. Recheck it
     # immediately before touching Z order and before reporting success.
     if((Match-Target) -ne $hw){exit 19}
-    if(![LocalMDReveal]::SameGesture($first,$lastInput)){exit (Background-Reason (Gesture-Reason))}
+    if(![LocalMDReveal]::SameGesture($first,$lastInput)){exit (Input-Changed (Gesture-Reason))}
     $shown=[LocalMDReveal]::ShowAboveOnce($hw,$first,$lastInput)
     if($shown -ne 10){
         if($shown -eq 11){

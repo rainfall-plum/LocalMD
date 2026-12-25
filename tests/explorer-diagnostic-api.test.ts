@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,8 +19,11 @@ vi.mock('node:child_process', async importOriginal => {
       if (!args.includes('-Mode') || !args.some(x => x.endsWith('reveal-in-explorer.ps1')))
         throw Error('unexpected child launch in fixture')
       fixture.calls.push(args)
-      const child = new EventEmitter()
-      queueMicrotask(() => child.emit('exit',fixture.code))
+      const child = Object.assign(new EventEmitter(), {stdout:new PassThrough(),stdin:new PassThrough()})
+      if(args.includes('-ConfirmVisual')) {
+        child.stdin.once('data',(line:Buffer)=>queueMicrotask(()=>child.emit('exit',line.toString()==='YES\n'?10:17)))
+        queueMicrotask(()=>child.stdout.write('CHECK\n'))
+      } else queueMicrotask(() => child.emit('exit',fixture.code))
       return child
     },
   }
@@ -84,6 +88,17 @@ test.skipIf(process.platform !== 'win32')('reveal routes keep success strict and
     expect(JSON.stringify(events)).not.toContain(cookie)
     expect(fixture.calls).toHaveLength(10)
     expect(fixture.calls[0]).toContain(target)
+    const begin=()=>server!.app.inject({url:'/api/library/files',method:'POST',headers,
+      payload:{action:'reveal',root:'test',source:name,expectedDocId:docId,presentationCheck:true}})
+    const ack=(token:string,allow:boolean,h:Record<string,string>=headers)=>server!.app.inject({url:'/api/library/confirm-explorer',method:'POST',headers:h,payload:{token,allow}})
+    const {confirm}= (await begin()).json();expect(confirm).toMatch(/^[a-f0-9-]{36}$/)
+    expect((await ack(confirm,true,{host,origin})).statusCode).toBe(401)
+    expect((await ack(confirm,true,{host,origin,cookie})).statusCode).toBe(403)
+    expect((await ack('01234567-1234-4123-9123-012345678901',true)).statusCode).toBe(409)
+    expect((await ack(confirm,true)).json()).toEqual({opened:true,shown:true,foreground:false})
+    expect((await ack(confirm,true)).statusCode).toBe(409)
+    const next=(await begin()).json();expect(next.confirm).not.toBe(confirm)
+    expect((await ack(next.confirm,false)).json()).toMatchObject({code:'EXPLORER_BACKGROUND'})
     expect(await readFile(target,'utf8')).toBe(body)
   } finally {
     try { await server?.close() } finally { await rm(root,{recursive:true,force:true,maxRetries:3}) }

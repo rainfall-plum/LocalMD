@@ -245,7 +245,18 @@ dialog.md-panel-settings {
   dialog.md-panel-settings[data-width-preview] {
     background:color-mix(in srgb,var(--bg-primary) calc(100% - var(--width-preview-transparency,35%)),transparent);
   }
-  dialog.md-panel-settings[data-width-preview] > .panel-header { background:var(--bg-primary); }
+  /* The shell alone controls transparency, including the header and category
+     rail. A second full-size surface anywhere would mask the editor below. */
+  dialog.md-panel-settings[data-width-preview] > .panel-header,
+  dialog.md-panel-settings[data-width-preview] .settings-categories {
+    background:transparent;
+  }
+  dialog.md-panel-settings[data-width-preview] .settings-categories > button:is(:hover,[aria-selected="true"]) {
+    background:transparent; text-decoration:underline; text-underline-offset:3px;
+  }
+  dialog.md-panel-settings[data-width-preview] .settings-categories > button[aria-selected="true"] {
+    box-shadow:inset 2px 0 var(--focus);
+  }
   /* The right pane must use the dialog's one adjustable alpha, not an
      additional foreground sheet. Stacked 96% bands made a 65% preview only
      2.6% transparent where the user was actually adjusting its controls. */
@@ -260,7 +271,7 @@ dialog.md-panel-settings {
   dialog.md-panel-settings[data-width-preview] .settings-footnote { padding-block:8px 12px; }
   /* Protect the glyph edges against writing visible behind the modal, without
      placing another wide opaque surface over it or fading any actual control. */
-  dialog.md-panel-settings[data-width-preview] :is(.settings-category-title,.settings-row-label,
+  dialog.md-panel-settings[data-width-preview] :is(.panel-heading,.settings-categories button,.settings-category-title,.settings-row-label,
     .settings-width-value,.settings-width-effective,.settings-width-reset,.settings-detail,.settings-footnote) {
     text-shadow:-1px 0 var(--bg-primary),1px 0 var(--bg-primary),0 -1px var(--bg-primary),0 1px var(--bg-primary);
   }
@@ -271,12 +282,11 @@ dialog.md-panel-settings {
     dialog.md-panel-settings[data-width-preview] .settings-category-title { padding-top:15px; }
   }
   dialog.md-panel-settings[data-width-preview]::backdrop {
-    background:color-mix(in srgb,var(--overlay-bg) 20%,transparent);
+    background:transparent;
   }
   @supports selector(:has(*)) {
-    .workspace-shell dialog.md-panel-settings[data-width-preview]::backdrop { background:transparent; }
     .workspace-shell:has(dialog.md-panel-settings[open][data-width-preview])::after {
-      background:color-mix(in srgb,var(--overlay-bg) 20%,transparent);
+      background:transparent;
     }
   }
 }

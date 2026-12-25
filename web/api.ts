@@ -2,8 +2,8 @@ import { imageReadPath } from '../src/image-refs'
 export type Mode = 'wysiwyg' | 'ir' | 'sv'
 export type Access = 'read' | 'edit'
 export type Root = { id: string; path: string; access: Access; online: boolean }
-export type Entry = { docId: string; rootId: string; path: string; mtimeNs: string; size: number; access: Access }
-export type Catalog = { roots: Root[]; docs: Entry[]; folders?: {rootId:string;path:string}[]; pathConflicts?: {rootId:string;paths:string[]}[] }
+export type Entry = { directoryPage?: boolean; docId: string; rootId: string; path: string; mtimeNs: string; size: number; access: Access }
+export type Catalog = { roots: Root[]; docs: Entry[]; folders?: {rootId:string;path:string;folderId?:string}[]; pathConflicts?: {rootId:string;paths:string[]}[] }
 export type Draft = { branch: string; text: string; baseText: string; baseRev: string; editSeq: number; updatedAt: number }
 export type Snapshot = { text: string; baseRev: string; access: Access; drafts: Draft[]; format?: { bom: boolean; eol: string; finalNewline: boolean }; warning?: string; truncated?: true }
 export type Lease = { token: string; epoch: number }

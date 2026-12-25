@@ -7,6 +7,8 @@ import type { Config } from '../config.js';
 import type { Journal, PathConflict, PathWitness, RecycleEntry } from './journal.js';
 import { checkRoot, fail, hash, identity, inside, norm, validName } from './files.js';
 
+export const directoryIdentity=(rootId:string,s:BigIntStats)=>hash(JSON.stringify([rootId,identity(s),String(s.birthtimeNs)])).slice(0,32);
+type Folder={rootId:string;path:string;folderId:string};
 type Root = Config['roots'][number];
 type Access = Root['access'];
 export type Emit = (type: string, data: Record<string, unknown>) => void;
@@ -17,6 +19,7 @@ export interface Entry {
   access: Access;
   mtimeNs: string;
   size: number;
+  directoryPage?:boolean;
 }
 
 export interface Item {
@@ -55,7 +58,7 @@ export class Catalog {
   private changes = new Map<string, string>();
   private burstDirs = new Set<string>();
   private subtrees = new Set<string>();
-  private folders = new Map<string,{rootId:string;path:string}>();
+  private folders = new Map<string,Folder>();
   private full = false;
   private running?: Promise<void>;
   private closed = false;
@@ -366,8 +369,11 @@ export class Catalog {
         const children = await readdir(dir, { withFileTypes: true });
         if (dir !== root.path) {
           missing.delete(dir);
-          if (!this.folders.has(dir)) changed = true;
-          this.folders.set(dir,{rootId:root.id,path:path.relative(root.path,dir).split(path.sep).join('/')});
+          const native=await lstat(dir,{bigint:true});
+          if(!native.isDirectory()||native.isSymbolicLink())continue;
+          const folderId=directoryIdentity(root.id,native);
+          if(this.folders.get(dir)?.folderId!==folderId)changed=true;
+          this.folders.set(dir,{rootId:root.id,path:path.relative(root.path,dir).split(path.sep).join('/'),folderId});
         }
         const files: string[] = [];
         for (const child of children) {
@@ -542,6 +548,17 @@ export class Catalog {
     if (!item) fail(404, 'NOT_FOUND', '文档不存在或目录离线');
     this.requireIdentity(item);
     return item;
+  }
+
+  parentFolderId(item:Item){return this.folders.get(path.dirname(item.filename))?.folderId}
+
+  directoryChildren(rootId:string,dir:string) {
+    const prefix=dir?dir+'/':''
+    const immediate=(relative:string)=>relative.length>prefix.length&&relative.startsWith(prefix)&&relative.indexOf('/',prefix.length)===-1
+    const docs:Entry[]=[],folders:Folder[]=[]
+    for(const item of this.entries.values())if(item.root.id===rootId&&immediate(item.meta.path)&&this.online.get(rootId)===item.rootIdentity&&this.identityMatches(item))docs.push({...item.meta})
+    for(const row of this.folders.values())if(row.rootId===rootId&&immediate(row.path))folders.push(row)
+    return {docs,folders}
   }
 
   visibleEntries() {

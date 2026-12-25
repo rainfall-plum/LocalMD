@@ -38,7 +38,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
   const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined), suppressed=useRef<string|undefined>(undefined), composingNow=useRef(false)
   const recentRef=useRef(recent)
   const runningKey=useRef<string|undefined>(undefined)
-  const originId=useId()
+  const originId=useId(),scopeId=useId(),modeLabelId=useId()
   const dirs=useMemo(()=>[{value:'',label:'所有目录'}, ...ws.catalog.roots.map(r=>({value:r.id,label:r.id})),
     ...(ws.catalog.folders??[]).map(f=>({value:f.rootId+'/'+f.path,label:f.rootId+'/'+f.path}))],[ws.catalog.roots,ws.catalog.folders])
   const groups=useMemo(()=>{
@@ -152,7 +152,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
     previous?'搜索条件已更改。':result?(changed?'上次搜索「'+result.term+'」：':'')+resultSummary:
       options.regex?'正则模式每行检索前 2,048 个字符。':'搜索已保存的正文、标题和代码。'
   const showRecent=phase==='ready'&&!q.trim()&&recent.length>0
-  const failedPreferences=[preferenceFailures.automatic?'输入即搜':'',preferenceFailures.resultMode?'打开结果模式':''].filter(Boolean).join('、')
+  const failedPreferences=[preferenceFailures.automatic?'输入即搜':'',preferenceFailures.resultMode?'打开方式':''].filter(Boolean).join('、')
   return <Panel title="全文搜索" onDismiss={done} lightDismiss variant="search" initialFocus={input}>
     <div className="full-search">
       <form className="full-search-form" onSubmit={e=>{e.preventDefault();void run()}}>
@@ -167,7 +167,10 @@ export function FullSearch({view,done,onNavigate}:Props) {
           <button className="full-search-submit plain" type="submit" disabled={!q.trim()}>搜索</button>}
       </form>
       <div className="full-search-filters">
-        <ChoiceSelect label="搜索范围" value={prefix} options={dirs} onChange={changeScope}/>
+        <div className="search-scope-control">
+          <label className="search-control-label" htmlFor={scopeId}>搜索范围</label>
+          <ChoiceSelect id={scopeId} label="搜索范围" value={prefix} options={dirs} onChange={changeScope} matchTriggerWidth/>
+        </div>
         <div role="group" aria-label="匹配方式" className="match-filters">
           {filters.map(([key,label,icon])=><button key={key} type="button" title={label} aria-label={label} aria-pressed={options[key]}
             data-filter={key} onClick={()=>{changeCondition();setOptions(s=>({...s,[key]:!s[key]}));if(!q.trim())setPhase('ready')}}>{icon}</button>)}
@@ -177,8 +180,11 @@ export function FullSearch({view,done,onNavigate}:Props) {
         <button type="button" className="search-automatic" aria-pressed={automatic} onClick={toggleAutomatic} title={automatic?'输入后自动搜索；点击关闭':'按回车或搜索按钮提交；点击开启'}>
           <span className="search-switch" aria-hidden="true"/><span>输入即搜</span>
         </button>
-        <div className="search-result-mode" role="group" aria-label="打开结果模式">
-          {resultModes.map(([mode,label])=><button key={mode} type="button" aria-pressed={resultMode===mode} onClick={()=>changeResultMode(mode)}>{label}</button>)}
+        <div className="search-mode-control">
+          <span className="search-control-label" id={modeLabelId}>打开方式</span>
+          <div className="search-result-mode" role="group" aria-labelledby={modeLabelId}>
+            {resultModes.map(([mode,label])=><button key={mode} type="button" aria-pressed={resultMode===mode} onClick={()=>changeResultMode(mode)}>{label}</button>)}
+          </div>
         </div>
       </div>
       <div className="search-summary">

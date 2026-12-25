@@ -64,7 +64,7 @@ try{
    const original=await p.locator('iframe.lmd-editor').elementHandle()
    assert.equal(await widthStyle(),'');const first=await measured('wysiwyg',false,null)
    await openSettings()
-   assert.equal(await dialog.getByRole('tab').count(),7)
+   assert.equal(await tab('编辑区宽度').count(),1)
    await p.waitForFunction(()=>document.querySelector('[data-setting=documentWidthPercent] .settings-width-effective')?.textContent.includes('当前正文'))
    const ratio=Math.round(first.column*100/first.pane)
    approx(Number(await widthSlider().inputValue()),Math.max(40,ratio),'recommended thumb',1)
@@ -99,30 +99,61 @@ try{
        return {point,red,blue,delta:Math.max(...red.map((v,i)=>Math.abs(v-blue[i])))}
      }finally{await html.evaluate(el=>el.ownerDocument.querySelector('[data-width-alpha-probe]')?.remove())}
    }
+   // Sample all three surfaces together. For a narrow modal the header or
+   // category rail may sit over shell chrome rather than the editor iframe;
+   // an inert test swatch behind the native top layer is comparable in both.
+   const surfaceProbe=async()=>{
+     const points=await dialog.evaluate(d=>{
+       const box=s=>d.querySelector(s).getBoundingClientRect(),h=box('.panel-header'),n=box('.settings-categories'),b=box('.settings-content:not([hidden])')
+       return {header:[Math.floor(h.left+h.width*.62),Math.floor(h.top+5)],sidebar:[Math.floor(n.left+3),Math.floor(n.top+3)],body:[Math.floor(b.left+4),Math.floor(b.top+4)]}
+     })
+     const sample=async(color)=>{
+       await p.evaluate(c=>{let e=document.querySelector('[data-width-surface-probe]');if(!e){e=document.createElement('div');e.dataset.widthSurfaceProbe='';Object.assign(e.style,{position:'fixed',inset:'0',zIndex:'2147483646',pointerEvents:'none'});document.body.append(e)}e.style.background=c},color)
+       await paint()
+       const img=await sharp(await p.screenshot({type:'png',scale:'css',animations:'disabled'})).removeAlpha().raw().toBuffer({resolveWithObject:true})
+       return Object.fromEntries(Object.entries(points).map(([k,[x,y]])=>{const i=(y*img.info.width+x)*img.info.channels;return [k,Array.from(img.data.subarray(i,i+3))]}))
+     }
+     try{
+       const red=await sample('red'),blue=await sample('blue')
+       return Object.fromEntries(Object.keys(points).map(k=>[k,Math.max(...red[k].map((v,i)=>Math.abs(v-blue[k][i])))]))
+     }finally{await p.evaluate(()=>document.querySelector('[data-width-surface-probe]')?.remove())}
+   }
+   const checkSurfaces=async level=>{
+     const delta=await surfaceProbe()
+     for(const [k,v] of Object.entries(delta))approx(v,255*level/100,level+'% '+k+' is uniformly translucent',5)
+     records.push({viewport:w+'x'+h,scheme,label:'whole-dialog-compositing',level,delta})
+   }
    const initialShade=await shade()
    assert.equal(initialShade.opacity,'1');assert.equal(await alphaSlider().inputValue(),'35')
    await alphaSlider().focus();await alphaSlider().press('Home');assert.equal(await alphaSlider().inputValue(),'0');const opaque=await shade()
+   await checkSurfaces(0)
    const opaquePixels=w>=1440?await compositeProbe():undefined
-   await alphaSlider().press('End');assert.equal(await alphaSlider().inputValue(),'65');const translucent=await shade()
+   await alphaSlider().press('End');assert.equal(await alphaSlider().inputValue(),'95');const translucent=await shade()
+   await checkSurfaces(95)
+   if(w>=1440){
+     for(let i=0;i<30;i++)await alphaSlider().press('ArrowLeft')
+     assert.equal(await alphaSlider().inputValue(),'65');await checkSurfaces(65)
+     await alphaSlider().press('End');assert.equal(await alphaSlider().inputValue(),'95')
+   }
    assert.notEqual(translucent.background,opaque.background);assert.equal(translucent.opacity,'1');assert.equal(opaque.controls,translucent.controls)
    assert.equal(translucent.foregroundOpacity,'1');assert.equal(translucent.rangeOpacity,'1');assert.notEqual(translucent.textShadow,'none','foreground labels retain a theme-matched readability edge')
    if(opaquePixels){
      const visiblePixels=await compositeProbe()
      assert.ok(opaquePixels.delta<=3,'zero transparency must hide the editor probe: '+JSON.stringify(opaquePixels))
-     assert.ok(visiblePixels.delta>=95,'65% transparency must visibly expose the editor under the control row, not only below it: '+JSON.stringify(visiblePixels))
+     assert.ok(visiblePixels.delta>=215,'95% transparency must visibly expose the editor under the control row, not only below it: '+JSON.stringify(visiblePixels))
      records.push({viewport:w+'x'+h,scheme,label:'actual-control-row-compositing',opaquePixels,visiblePixels})
    }
    assert.ok(await alphaSlider().evaluate(e=>e===document.activeElement),'pixel evidence must not divert slider focus')
-   assert.equal((await pref())[1],'65');await snap('transparent',translucent)
+   assert.equal((await pref())[1],'95');await snap('transparent',translucent)
    const shellBox=await dialog.boundingBox();await tab('外观').click();assert.equal(await dialog.getAttribute('data-width-preview'),null)
    const normal=await dialog.evaluate(d=>({bg:getComputedStyle(d).backgroundColor,overlay:getComputedStyle(document.querySelector('.workspace-shell'),'::after').backgroundColor}))
    const rgb=async color=>p.evaluate(c=>{const ctx=document.createElement('canvas').getContext('2d');ctx.canvas.width=1;ctx.canvas.height=1;ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data)},color)
    assert.equal((await rgb(translucent.controls))[3],0,'right controls must not paint a second background over the preview')
    assert.deepEqual(await rgb(normal.bg),await rgb(opaque.background));assert.notEqual(normal.overlay,translucent.overlay);assert.deepEqual(await dialog.boundingBox(),shellBox)
-   await tab('编辑区宽度').click();assert.equal(await alphaSlider().inputValue(),'65')
+   await tab('编辑区宽度').click();assert.equal(await alphaSlider().inputValue(),'95')
    if(w===1920){
      // Real pointer drag: the rendered dialog alpha must change before release.
-     const range=alphaSlider(),rect=await range.boundingBox(),x=n=>rect.x+8+(rect.width-16)*n/65,y=rect.y+rect.height/2
+     const range=alphaSlider(),rect=await range.boundingBox(),x=n=>rect.x+8+(rect.width-16)*n/95,y=rect.y+rect.height/2
      async function moving(){
        const value=Number(await range.inputValue())
        await p.waitForFunction(([key,v])=>localStorage.getItem(key)===String(v)&&document.querySelector('dialog[data-width-preview]')?.style.getPropertyValue('--width-preview-transparency')===v+'%',[transKey,value])
@@ -130,12 +161,12 @@ try{
        approx(alpha,255*(1-value/100),'live pointer alpha before release',2)
        return {value,alpha}
      }
-     await p.mouse.move(x(65),y);await p.mouse.down();try{
+     await p.mouse.move(x(95),y);await p.mouse.down();try{
        await p.mouse.move(x(21),y,{steps:5});const low=await moving();assert.ok(low.value>10&&low.value< 35)
        await p.mouse.move(x(53),y,{steps:5});const high=await moving();assert.ok(high.value>low.value&&high.alpha<low.alpha)
        await snap('transparency-drag-before-release',{low,high})
      }finally{await p.mouse.up()}
-     await range.press('End');assert.equal(await range.inputValue(),'65')
+     await range.press('End');assert.equal(await range.inputValue(),'95')
    }
    await changeWidth(40);const a=await measured('wysiwyg',false,40)
    await changeWidth(73);const c=await measured('wysiwyg',false,73)
@@ -179,7 +210,7 @@ try{
      assert.equal(forced.textShadow,'none','forced-colors uses native text colors, no preview edge')
      await snap('narrow-forced-colors',forced);await p.emulateMedia({forcedColors:'none'});await restore();await closeSettings()
    }
-   await p.reload();await ready();await openSettings();assert.equal(await alphaSlider().inputValue(),'65');assert.equal((await pref())[0],'null');assert.equal(await widthStyle(),'');await closeSettings()
+   await p.reload();await ready();await openSettings();assert.equal(await alphaSlider().inputValue(),'95');assert.equal((await pref())[0],'null');assert.equal(await widthStyle(),'');await closeSettings()
    assert.equal(writes.length,0);assert.ok((await readFile(doc)).equals(bytes));assert.ok((await readFile(near)).equals(nearBytes));assert.equal((await stat(doc,{bigint:true})).mtimeNs,mt);assert.equal((await stat(near,{bigint:true})).mtimeNs,nt)
   }finally{await context.close();context=null}
  }

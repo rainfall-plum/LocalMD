@@ -98,7 +98,7 @@ try{
     await p.keyboard.press('Control+Shift+f')
     const search=p.getByRole('dialog',{name:'全文搜索',exact:true}),input=search.getByRole('textbox',{name:'搜索正文',exact:true})
     await search.waitFor()
-    const resultMode=search.getByRole('group',{name:'打开结果模式',exact:true}).getByRole('button',{name:modeMap[m],exact:true})
+    const resultMode=search.getByRole('group',{name:'打开方式',exact:true}).getByRole('button',{name:modeMap[m],exact:true})
     await resultMode.click();assert.equal(await resultMode.getAttribute('aria-pressed'),'true')
     await input.fill(term)
     const hit=search.locator('[data-hit]').filter({hasText:term})

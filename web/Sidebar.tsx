@@ -46,7 +46,8 @@ function rowsOf(trees: Map<string, Tree>, opened: Set<string>, order: Order) {
   const result: Row[] = []
   const folder = (dir: Tree, depth: number): Row => ({ key: dir.key, dir, depth, expanded: opened.has(dir.key) })
   function visit(rows: Row[]) {
-    for (const row of sorted(rows, order)) {
+    const ordered=sorted(rows, order)
+    for (const row of [...ordered.filter(r=>'file' in r&&r.file.directoryPage),...ordered.filter(r=>!('file' in r&&r.file.directoryPage))]) {
       result.push(row)
       if (!('dir' in row) || !row.expanded) continue
       const depth = row.depth + 1
@@ -69,7 +70,7 @@ function relative(ns: string) {
 }
 
 function FileRow({ file, recent, onOpen, option, context, flatContext }: { file: Entry; recent?: boolean; onOpen: () => void; option?: { index: number; highlighted: boolean; total:number }; context?: string; flatContext?: string }) {
-  const selected = ws.active?.id === file.docId
+  const selected = ws.active?.id === file.docId || ws.folder?.data.indexDocId === file.docId
   const name = nameOf(file), filepath = fullPath(file), date = recent ? relative(file.mtimeNs) : undefined
   return <button type="button" className={'file-row' + (selected && !recent && !option ? ' selected' : '') + (option?.highlighted ? ' highlighted' : '')} aria-current={selected || undefined}
     data-menu-doc={option ? undefined : file.docId} id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
@@ -124,7 +125,7 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
   }, [locate])
   const dragProps = useTreePointerSort(viewport, move)
   function handlers(row: Row) {
-    if (!move) return
+    if (!move || ('file' in row&&row.file.directoryPage)) return
     const id = itemId(row)
     return {
       ...dragProps(id, groupOf(row), 'dir' in row ? row.dir.label : nameOf(row.file)),
@@ -132,7 +133,7 @@ function FileTree({ rows, toggle, onOpen, cursor, hidden, searchTerm, recent, co
         if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
         event.preventDefault()
         const down = event.key === 'ArrowDown'
-        const peers = rows.filter(r => groupOf(r) === groupOf(row))
+        const peers = rows.filter(r => groupOf(r) === groupOf(row)&&!('file' in r&&r.file.directoryPage))
         const target = peers[peers.indexOf(row) + (down ? 1 : -1)]
         if (target) {
           move?.(id, itemId(target), down)
@@ -213,6 +214,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
     for (const root of trees.values()) folderKeys(root, all)
     const snapshot: Order = {}
     for (const row of rowsOf(trees, all, order)) {
+      if('file' in row&&row.file.directoryPage)continue
       const group = groupOf(row)
       ;(snapshot[group] ??= []).push(itemId(row))
     }
@@ -236,7 +238,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
       if(by==='restore'){setConfirmRestore(group);return}
       const all=new Set<string>()
       for(const root of trees.values())folderKeys(root,all)
-      const siblings=rowsOf(trees,all,order).filter(row=>groupOf(row)===group)
+      const siblings=rowsOf(trees,all,order).filter(row=>groupOf(row)===group&&!('file' in row&&row.file.directoryPage))
       const ids=()=>siblings.map(itemId)
       if(by==='pin'){
         void ws.library.change({pinned:{...(pinned??order),[group]:ids()},pinnedAt:Date.now()},'已固定该目录的排序')
@@ -251,7 +253,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
     return ()=>window.removeEventListener('localmd:sort',sort)
   },[trees,order,pinned])
   function move(from: string, to: string, after: boolean) {
-    const next = reorder(treeRows, from, to, after, order)
+    const next = reorder(treeRows.filter(row=>!('file' in row&&row.file.directoryPage)), from, to, after, order)
     if (next) applyOrder(next)
   }
   const rows=useMemo<Row[]>(()=>{

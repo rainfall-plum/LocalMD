@@ -51,8 +51,34 @@ export class Storage {
   private closing = false;
 
   constructor(private config: Config, private emit: Emit = noop, private readonly log?: DiagnosticLog) {
-    this.index = new Catalog(config, emit, id => { void this.checkOpen(id, true); });
+    this.index = new Catalog(config, (type,data)=>{
+      if(type==='catalog.upsert' && this.journal?.directoryDocs.has(String(data.docId)))data={...data,directoryPage:true};
+      emit(type,data);
+      if(type==='catalog.folders')this.directoryEpoch++;
+      if(type.startsWith('catalog.')||type==='root.status')this.structuralListener?.();
+    }, id => { void this.checkOpen(id, true); });
     this.maxBytes = config.ui.maxFileMiB * 1048576;
+  }
+
+  private directoryEpoch=0;
+  get directoryGeneration(){return this.index.publishedGeneration+':'+this.directoryEpoch}
+  private structuralListener?:()=>void;
+  watchDirectoryPages(cb:()=>void){this.structuralListener=cb}
+  directoryContext(){return {index:this.index,journal:this.journal}}
+  managedDirectoryDoc(id:string){
+    if(this.journal.directoryDocs.has(id))return true;
+    // A pending Windows replacement can travel with its parent before the doc
+    // alias does. While verifying it, quarantine only its witnessed basename
+    // in that same physical directory, never an unrelated namesake directory.
+    if(!this.journal.blocked.size||!this.journal.directoryDocs.size)return false;
+    const item=this.index.get(id), folder=this.index.parentFolderId(item);
+    const binding=folder&&this.journal.directoryBinding(folder);
+    if(!binding||!this.journal.blocked.has(binding.docId))return false;
+    const old=this.index.witnessOf(binding.docId);
+    return !!old&&path.basename(old.filename)===path.basename(item.filename);
+  }
+  private protectDirectory(id:string){
+    if(this.managedDirectoryDoc(id))fail(409,'DIRECTORY_PAGE','请在目录页内编辑说明，目录入口不能单独修改。');
   }
 
   private storageWarning(event: 'storage.read-only' | 'storage.recovery-deferred' | 'storage.prune-failed', message: string) {
@@ -144,6 +170,7 @@ export class Storage {
   catalog() {
     const data = this.index.list();
     for (const doc of data.docs) {
+      if(this.managedDirectoryDoc(doc.docId))doc.directoryPage=true;
       if (!this.journal.writable || this.isPending(doc.docId)) doc.access = 'read';
     }
     return data;
@@ -201,7 +228,8 @@ export class Storage {
     if (item.meta.access !== 'edit') fail(403, 'READ_ONLY', '该文件只读');
   }
 
-  async pathFor(id: string, write = false) {
+  async pathFor(id: string, write = false, parentRename = false) {
+    if(write&&!parentRename)this.protectDirectory(id);
     const item = this.index.get(id);
     try {
       const s = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
@@ -233,7 +261,7 @@ export class Storage {
     return identity(disk.stat);
   }
 
-  private async readRecord(id: string) {
+  private async readRecord(id: string, directoryEditor = false) {
     const item = this.index.get(id);
     try {
       const disk = await this.current(item);
@@ -243,12 +271,17 @@ export class Storage {
       if (!this.journal.writable) info.warning = '状态库不可写，已进入只读模式';
       const access: 'read' | 'edit' = info.warning || !(disk.stat.mode & 0o222n) ? 'read' : item.meta.access;
       const observed = this.remember(id, disk.baseRev, disk.stat);
-      if (access === 'edit') this.draftable.add(id);
-      const doc = { ...info, access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
+      const managed=this.managedDirectoryDoc(id);
+      if(access==='edit'&&!managed)this.draftable.add(id);
+      const doc = { ...info, access:managed&&!directoryEditor?'read' as const:access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
       return { doc, observed, policy: this.policy(id, item) };
     } catch (error) { fileError(error); }
   }
 
+  async readDirectoryIndex(id:string){
+    if(!this.journal.directoryDocs.has(id))fail(409,'DIRECTORY_CHANGED','目录说明身份已变。');
+    return (await this.readRecord(id,true)).doc;
+  }
   async read(id: string) { return (await this.readRecord(id)).doc; }
 
   // Visitor validators cache only a bounded set of stamps, never saved content or owner state.
@@ -271,6 +304,9 @@ export class Storage {
         return { etag: prev.etag, stamp: prev.stamp };
       }
       const disk = await this.current(item);
+      // If SQLite is unavailable or a newly copied/moved index has no verified
+      // binding yet, an embedded directory manifest must never disclose child names.
+      if(/^\uFEFF?<!-- localmd:page-v1 /.test(disk.bytes.subarray(0,96).toString('utf8')))fail(404,'NOT_FOUND','文档不在共享范围');
       // The guest must not receive internal device/inode/timestamp fields from baseRev.
       const revision = hash(JSON.stringify([id, item.meta.path, disk.baseRev]));
       const etag = '"' + revision + '"', stamp = this.publishedStamp(item, disk.stat);
@@ -306,9 +342,9 @@ export class Storage {
     return { root: meta.rootId, path: parts.slice(0, depth).join('/') };
   }
 
-  publishedMeta(id: string) { return { ...this.index.get(id).meta }; }
+  publishedMeta(id: string) { if(this.managedDirectoryDoc(id))fail(404,'NOT_FOUND','文档不在共享范围'); return { ...this.index.get(id).meta }; }
   get publishedGeneration() { return this.index.publishedGeneration; }
-  publishedEntries() { return this.index.visibleEntries(); }
+  publishedEntries() { return this.index.visibleEntries().filter(e=>!this.managedDirectoryDoc(e.docId)); }
 
   private policy(id: string, item: Item) {
     return [item.meta.access, this.journal.writable, this.isPending(id)].join(':');
@@ -400,6 +436,7 @@ export class Storage {
     // A tab may need to flush after a move, deletion or drive disconnect.
     // This permission only persists a recovery branch in the private store.
     // It grants no file access and is forgotten on restart.
+    this.protectDirectory(id);
     this.index.assertNoPathConflict(id);
     if (!this.draftable.has(id)) {
       const item=this.index.get(id);
@@ -412,6 +449,7 @@ export class Storage {
   }
 
   deleteDraft(id: string, branch: string, seq?: number, exact = false) {
+    this.protectDirectory(id);
     this.index.assertNoPathConflict(id);
     if (!this.draftable.has(id) || exact) this.index.get(id);
     this.journal.deleteDraft(id, branch, seq, exact);
@@ -425,11 +463,17 @@ export class Storage {
     return op.result ?? { pending: true };
   }
 
+  saveDirectory(id:string,opts:Options,check:Check){
+    if(!this.journal.directoryDocs.has(id))fail(409,'DIRECTORY_CHANGED','目录说明身份已变。');
+    return this.enqueue(id,opts,check,{text:opts.text});
+  }
   save(id: string, opts: Options, check: Check = noop) {
+    this.protectDirectory(id);
     return this.enqueue(id, opts, check, { text: opts.text });
   }
 
   restore(id: string, version: string, opts: Submission, check: Check = noop) {
+    this.protectDirectory(id);
     return this.enqueue(id, opts, check, { version });
   }
 
@@ -577,6 +621,14 @@ export class Storage {
     return result;
   }
 
+  // Called only inside libraryTask, after verifying the moved physical folder,
+  // pending replacement and its backup. Recovery records history; it never
+  // replaces the live file or reconstructs missing Markdown.
+  async finishDirectoryRecovery(p:Pending){
+    if(!this.journal.directoryDocs.has(p.doc))fail(409,'DIRECTORY_CHANGED','目录说明身份未确认。')
+    await this.recover(p)
+    if(this.journal.blocked.has(p.doc))fail(423,'PENDING','目录说明的恢复尚未完成。')
+  }
   private async recover(p: Pending) {
     try {
       const item = this.index.get(p.doc);

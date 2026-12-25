@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CopyPlus, FilePenLine, FilePlus2, FolderInput, FolderOpen, FolderPlus, Search, Trash2 } from 'lucide-react'
 import type { ActiveRenameProof, FileAction } from '../src/contracts'
 import { api, ApiError, message, type Catalog, type Entry } from './api'
+import { revealLibraryEntry } from './explorerReveal'
 import { ChoiceSelect } from './ChoiceSelect'
 import { Panel, PanelActions } from './Panel'
 import { workspace as ws, type FileReceipt } from './workspace'
@@ -163,14 +164,14 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
   </Panel>
 }
 
-export function FileCommands({root,path,folder,expectedDocId,run}:{root:string;path:string;folder?:boolean;expectedDocId?:string;run:(f:()=>void)=>void}){
+export function FileCommands({root,path,folder,expectedDocId,run,protectedIndex}:{root:string;path:string;folder?:boolean;expectedDocId?:string;protectedIndex?:boolean;run:(f:()=>void)=>void}){
   const writable=ws.catalog.roots.find(r=>r.id===root)?.access==='edit'
   const actions:(keyof typeof actionIcons)[] = folder ? (path?['create','folder','rename']:['create','folder']) : ['copy','move','rename','trash']
   return <>
     <hr role="separator"/>
     {folder && <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>tools({action:'search',root,path}))}><Search/>在此目录搜索</button>}
-    {writable && actions.map(action=>{const Icon=actionIcons[action];return <button key={action} role="menuitem" tabIndex={-1}
+    {writable && !protectedIndex && actions.map(action=>{const Icon=actionIcons[action];return <button key={action} role="menuitem" tabIndex={-1}
       className={action==='trash'?'file-destructive':undefined} onClick={()=>run(()=>tools({root,path,folder:folder&&action==='rename',action,expectedDocId}))}><Icon/>{labels[action]}</button>})}
-    <button role="menuitem" tabIndex={-1} onClick={()=>run(()=>void api(fileApi,'POST',{action:'reveal',root,source:path,expectedDocId}).catch(e=>ws.notify(message(e),true)))}><FolderOpen/>{labels.reveal}</button>
+    <button role="menuitem" tabIndex={-1} onClick={e=>run(()=>void revealLibraryEntry(e.nativeEvent,root,path,expectedDocId).catch(e=>ws.notify(message(e),true)))}><FolderOpen/>{labels.reveal}</button>
   </>
 }

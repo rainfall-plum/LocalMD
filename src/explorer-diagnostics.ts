@@ -21,6 +21,11 @@ export function revealFailure(exit: number | null, fallbackOpened = false): Reve
       reason: exit === 19 ? 'target-no-longer-confirmed' : exit === null ? 'helper-no-result' : fallbackOpened ? 'helper-fallback' : 'target-unconfirmed' }
 }
 export function revealFailureMessage(failure: RevealFailure, select: boolean) {
+  const located = select ? '已选中目标文档' : '已定位目标目录'
+  if(failure.code==='EXPLORER_BACKGROUND' && (failure.reason==='initial-intent-unverified'||failure.reason==='initial-not-browser'))
+    return located+'。未确认原页面仍在等待，未将窗口置前。可从任务栏查看。'
+  if(failure.code==='EXPLORER_BACKGROUND' && (failure.reason==='later-input-changed'||failure.reason==='later-foreground-changed'))
+    return located+'。为避免打断后续操作，未将窗口置前。可从任务栏查看。'
   if (failure.code === 'EXPLORER_BACKGROUND')
     return (select ? '已选中目标文档' : '已定位目标目录') + '，但 Windows 未将资源管理器切到前台。请从任务栏打开。'
   if (failure.code === 'EXPLORER_WINDOW_STATE')

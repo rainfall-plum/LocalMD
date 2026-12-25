@@ -10,8 +10,8 @@ describe('owner presentation preferences',()=>{
     expect(documentColumnLimit(73)).toBe('max(320px, 73%)')
   })
   it('keeps transparency independent and accepts only 0 to 65 percent',()=>{
-    for(const x of [0,35,65])expect(isWidthPreviewTransparency(x)).toBe(true)
-    for(const x of [null,undefined,-1,66,35.5,'35',{},NaN])expect(isWidthPreviewTransparency(x)).toBe(false)
+    for(const x of [0,35,65,66,94,95])expect(isWidthPreviewTransparency(x)).toBe(true)
+    for(const x of [null,undefined,-1,96,100,35.5,'35',{},NaN])expect(isWidthPreviewTransparency(x)).toBe(false)
   })
   it('reports effective rendered pane ratio, not desktop viewport ratio',()=>{
     expect(actualColumnPercent(metrics)).toBe(67)

@@ -38,6 +38,6 @@ export function WidthTransparencyRange({id,value,change}:{id:string;value:number
     </div>
     <input type="range" id={id} min={0} max={maxWidthPreviewTransparency} step={1} value={value}
       aria-describedby={id+'-help'} aria-valuetext={value===0?'不透明':value+'% 透明'} onChange={e=>change(e.currentTarget.valueAsNumber)}/>
-    <p className="settings-detail" id={id+'-help'}>数值越大，越能看清弹窗后的正文。只影响本分类的预览，不改变实际页面或其他设置弹窗。</p>
+    <p className="settings-detail" id={id+'-help'}>拖动可透过整个设置窗查看正文宽度，最高 95%。离开此分类后恢复不透明。</p>
   </section>
 }

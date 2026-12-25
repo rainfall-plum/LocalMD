@@ -59,7 +59,7 @@ const offline = {
             execAfterRender(v,{enableAddUndoStack:false,enableHint:false,enableInput:false});
         }
 
-    public localInsertMarkdownBlock(md: string, paragraph: HTMLElement) {
+    public localInsertMarkdownBlock(md: string, paragraph: HTMLElement, suffix?: string) {
             const v = this.vditor;
             const mode = v.currentMode;
             if (mode === "sv") return false;
@@ -69,9 +69,21 @@ const offline = {
             template.innerHTML = mode === "ir" ? v.lute.Md2VditorIRDOM(md) : v.lute.Md2VditorDOM(md);
             const inserted = Array.from(template.content.children) as HTMLElement[];
             if (!inserted.length) return false;
-            paragraph.replaceWith(template.content);
             const last = inserted[inserted.length - 1];
             const range = document.createRange();
+            if(suffix!==undefined){
+                // This optional path is only for a partial plain paragraph.
+                // Validate the detached parse before touching the live DOM:
+                // no list/link/markup, no lost spaces, no shifted line breaks.
+                if(inserted.some(p=>!p.matches("p[data-block]") ||
+                    Array.from(p.childNodes).some(n=>n.nodeType!==3)))return false;
+                const values=inserted.map(p=>(p.textContent||"").replace(/\\n$/, ""));
+                const lastText=last.lastChild;
+                if(values.join("\\n\\n")!==md.replace(/\\n$/, "")||
+                   lastText?.nodeType!==3||!values[values.length-1].endsWith(suffix)||
+                   (lastText.textContent||"").replace(/\\n$/, "").length<suffix.length)return false;
+            }
+            paragraph.replaceWith(template.content);
             if (last.matches("p,h1,h2,h3,h4,h5,h6")) {
                 // Lute includes a terminal newline for the paragraph. Put the
                 // native caret before that marker so the next keystroke stays
@@ -79,7 +91,7 @@ const offline = {
                 const text = last.lastChild;
                 if (text?.nodeType === 3) {
                     const value = text.textContent || "";
-                    range.setStart(text, value.replace(/\\n$/, "").length);
+                    range.setStart(text, value.replace(/\\n$/, "").length-(suffix?.length??0));
                 } else range.selectNodeContents(last);
                 range.collapse(false);
             } else {

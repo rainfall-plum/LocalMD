@@ -48,7 +48,7 @@ try{
  p.on('request',r=>{if(isSearch(r))summary.requests.push({q:r.postDataJSON().q,t:performance.now()});if(r.method()==='PUT'&&/\/api\/docs\/[^/]+\/(content|drafts\/)/.test(new URL(r.url()).pathname))writes.push(new URL(r.url()).pathname)})
  await p.goto(service.ticket());await p.locator('.breadcrumb [aria-current=page]').waitFor()
  const panel=p.getByRole('dialog',{name:'全文搜索'}),input=panel.getByRole('textbox',{name:'搜索正文'}),hits=panel.locator('[data-hit]'),
- auto=panel.getByRole('button',{name:'输入即搜',exact:true}),modes=panel.getByRole('group',{name:'打开结果模式'}),status=panel.getByRole('status')
+ auto=panel.getByRole('button',{name:'输入即搜',exact:true}),modes=panel.getByRole('group',{name:'打开方式'}),status=panel.getByRole('status')
  const frame=p.frameLocator('iframe.lmd-editor'),editor=mode=>frame.locator(mode==='sv'?'textarea.vditor-sv:visible':mode==='ir'?'.vditor-ir>.vditor-reset':'.vditor-wysiwyg>.vditor-reset')
  const open=async()=>{await p.keyboard.press('Control+Shift+f');await panel.waitFor();assert.equal(await input.evaluate(el=>el===document.activeElement),true)}
  const check=async(name,run)=>{await run();summary.checks.push(name)}

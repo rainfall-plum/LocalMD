@@ -1,9 +1,11 @@
 import { renderedImageReadPath } from '../src/image-refs'
 import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
+import {bindStandaloneImageSelection} from './image-selection'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import { wholePasteParagraph } from './block-paste'
+import { mergeBeforeSoftLines, simpleClipboardLines, partialPlainPaste } from './paragraph-break'
 import { lossyCodeClipboard, pasteRichCode, pasteImmediateCode } from './code-paste'
 import {serializeIrTasks} from './ir-task-spacing'
 import {serializeIrTableCode} from './ir-table-code'
@@ -165,11 +167,22 @@ function resource(kind: 'image' | 'diagram', input: string) {
 }
 
 // Keep original image references in an inert attribute while the sandbox displays blob URLs.
-function restore(markup: string) {
+function restore(markup: string,normalizeImageBlank=false) {
   if (!markup.includes('data-lmd-src') && !markup.includes('data-localmd-code-view') && !markup.includes('data-localmd-language') &&
       !markup.includes('data-localmd-math-source') && !markup.includes('data-lmd-fold') && !markup.includes(standaloneImageAttr)) return markup
   const t = document.createElement('template')
   t.innerHTML = markup
+  if(normalizeImageBlank){
+    // Chrome adds a sole BR to a blank editing paragraph as a caret
+    // placeholder. Around an atomic image, serializing that BR as real
+    // content adds a second unwanted LF; undoing the picture then appears
+    // to move the blank line. Normalize only the detached Markdown copy.
+    const imageBlock='p['+standaloneImageAttr+']'
+    for(const br of t.content.querySelectorAll('p[data-block="0"] > br:only-child')){
+      const p=br.parentElement!
+      if(p.childNodes.length===1&&(p.previousElementSibling?.matches(imageBlock)||p.nextElementSibling?.matches(imageBlock)))br.remove()
+    }
+  }
   for(const el of t.content.querySelectorAll('['+standaloneImageAttr+']'))el.removeAttribute(standaloneImageAttr)
   for(const el of t.content.querySelectorAll('[data-lmd-fold],[data-lmd-fold-token],[data-lmd-fold-body]')){
     if(el.hasAttribute('data-lmd-fold-body') && el.id.startsWith('lmd-disclosure-'))el.removeAttribute('id')
@@ -250,7 +263,7 @@ bridge.localLute = lute => {
   // rule as VditorIRDOM2Md. Apply the structural escape to that copy too.
   const irSpin=lute.SpinVditorIRDOM.bind(lute)
   lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>clean(serializeIrTableCode(restore(s),m=>irSpin(m,...args)))
-  normalize('VditorDOM2Md', restore, identity)
+  normalize('VditorDOM2Md', s=>restore(s,true), identity)
   const irToMd=lute.VditorIRDOM2Md.bind(lute)
   lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>serializeIrTasks(restore(s),m=>serializeIrTableCode(m,h=>irToMd(h,...args)))
   return lute
@@ -721,6 +734,8 @@ window.addEventListener('click', e => {
   }
 }, true)
 bindFenceClick(root,()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing)
+bindStandaloneImageSelection(()=>mode==='wysiwyg'&&!readOnly&&!blocked&&!reading&&!loading&&!composing?editor?.vditor.wysiwyg?.element:undefined,
+  ()=>editor?.deleteValue())
 const paneForDrop=()=>mode==='wysiwyg'?editor?.vditor.wysiwyg?.element:mode==='ir'?editor?.vditor.ir?.element:undefined
 // Native editing across a painted fence boundary can discard unselected
 // source lines. Stop before input/upload/serialization, never after writing.
@@ -739,7 +754,17 @@ window.addEventListener('cut',rejectMixedFenceEdit,true)
 for(const type of ['keydown','keyup'] as const)window.addEventListener(type,e=>{
   // Its keyup also reopens a PRE and moves the caret, even if keydown was
   // cancelled. Consume only this pair while the same mixed range exists.
-  if(!e.isComposing && (e.key==='Backspace'||e.key==='Delete'))rejectMixedFenceEdit(e,type==='keyup')
+  if(e.isComposing||e.keyCode===229||!(e.key==='Backspace'||e.key==='Delete'))return
+  if(rejectMixedFenceEdit(e,type==='keyup')||type!=='keydown'||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||
+    composing||loading||reading||blocked||readOnly||!editor||!e.cancelable)return
+  const pane=paneForDrop()
+  if(!pane||!(e.target instanceof Node)||!pane.contains(e.target))return
+  const v=editor.vditor
+  const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+  const mark=()=>{undo?.takePending?.(mode);undo?.addToUndoStack(v)}
+  if(mergeBeforeSoftLines(pane,e.key==='Backspace',mark)){
+    e.preventDefault();e.stopImmediatePropagation();mark();flush()
+  }
 },true)
 window.addEventListener('beforeinput',e=>{
   if(e.inputType.startsWith('insert')||e.inputType.startsWith('delete'))rejectMixedFenceEdit(e)
@@ -846,11 +871,14 @@ for (const name of ['paste', 'drop'] as const) {
       // browser's rich input machinery. Keep clipboard HTML inert (spreadsheet
       // is already converted to escaped Markdown) and all code guards above.
       if(!composing && (mode==='wysiwyg'||mode==='ir') &&
-         (table||(!data.types.includes('text/html')&&/[\r\n]/.test(content)))) {
-        const paragraph=wholePasteParagraph(editor.vditor[mode]!.element)
-        if(paragraph && !/[\u0000\u200b]/.test(table||content) &&
-           (editor as Vditor & {localInsertMarkdownBlock(md:string, paragraph:HTMLElement):boolean})
-             .localInsertMarkdownBlock((table||content).replace(/\r\n?/g,'\n'),paragraph)) {
+         (table||/[\r\n]/.test(content))) {
+        const pane=editor.vditor[mode]!.element
+        const paragraph=wholePasteParagraph(pane)
+        const adapter=editor as Vditor & {localInsertMarkdownBlock(md:string,paragraph:HTMLElement,suffix?:string):boolean}
+        const partial=!paragraph&&!table?partialPlainPaste(pane,content):undefined
+        if((paragraph && (table||!data.types.includes('text/html')||simpleClipboardLines(content)) && !/[\u0000\u200b]/.test(table||content) &&
+            adapter.localInsertMarkdownBlock((table||content).replace(/\r\n?/g,'\n'),paragraph)) ||
+           (partial&&adapter.localInsertMarkdownBlock(partial.md,partial.paragraph,partial.suffix))) {
           flush()
           return
         }

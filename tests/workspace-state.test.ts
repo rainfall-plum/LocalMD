@@ -67,6 +67,8 @@ it('prevents takeover throughout relocation and unlocks after failure',async()=>
 it('ignores a delayed open after later navigation, composition or an upload',async()=>{
   vi.stubGlobal('window',{setTimeout:()=>0})
   vi.stubGlobal('location',{href:'http://localhost/'})
+  const history={state:null as {localmdDoc?:string|null}|null,replaceState(state:{localmdDoc?:string|null}){this.state=state}}
+  vi.stubGlobal('history',history)
   vi.stubGlobal('document',{title:''})
   try{
     const {workspace:ws}=await import('../web/workspace')
@@ -85,6 +87,7 @@ it('ignores a delayed open after later navigation, composition or an upload',asy
       resolve(disk)
       expect(await pending).toBe(false)
       expect(ws.tabs.map(d=>d.id)).toEqual(['b'])
+      expect(history.state?.localmdDoc).toBe('b')
       ws.active!.composing=false
       ws.active!.uploading=0
     }
