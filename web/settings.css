@@ -290,3 +290,17 @@ dialog.md-panel-settings {
 @media (forced-colors:active) {
   .md-panel-settings .settings-width-range input[type=range]:focus-visible { outline-color:Highlight; }
 }
+
+/* Directory-index maintenance is a regular settings row, not a new dialog.
+   Long paths and errors wrap without widening the native panel. */
+.md-panel-settings .settings-index-maintenance {border-top:1px solid var(--border-subtle);padding:8px 0;min-width:0}
+.md-panel-settings .settings-index-maintenance .settings-row {padding-block:3px;min-height:36px}
+.md-panel-settings .settings-index-maintenance button[aria-disabled=true]{opacity:.55;cursor:default}
+.md-panel-settings .settings-index-maintenance p{overflow-wrap:anywhere}
+.md-panel-settings .settings-index-summary{margin-block:8px 3px;font-variant-numeric:tabular-nums}
+.md-panel-settings .settings-index-summary > span {display:inline-block;white-space:nowrap}
+.md-panel-settings .settings-index-failures{margin-top:6px;color:var(--text-secondary);font-size:12px;min-width:0}
+.md-panel-settings .settings-index-failures summary{cursor:pointer}
+.md-panel-settings .settings-index-failures ul{margin:5px 0 0;padding:0;list-style:none;max-height:180px;overflow:auto;overscroll-behavior:contain}
+.md-panel-settings .settings-index-failures li{padding:5px 0;display:grid;gap:2px;border-bottom:1px solid var(--border-subtle);overflow-wrap:anywhere}
+.md-panel-settings .settings-index-failures strong{font-weight:550;color:var(--text-primary)}

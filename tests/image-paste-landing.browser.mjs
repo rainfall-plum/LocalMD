@@ -72,7 +72,7 @@ try{
         await p.keyboard.press('Control+v');const {path:asset}=await (await upload).json()
         // Wait for the actual inserted image (not only its successful upload).
         if(mode==='sv')await pane.evaluate(async(el,asset)=>{for(let i=0;i<120;i++){if(el.value.includes(asset))return;await new Promise(r=>setTimeout(r,25))}throw Error('asset absent from source')},asset)
-        else await pane.locator('img[data-lmd-src="'+asset+'"]').waitFor({state:'attached'})
+        else await pane.locator('img[data-lmd-src="'+asset+'#localmd-scale=85"]').waitFor({state:'attached'})
         const archived=path.resolve(notes,asset)
         assert.ok(path.relative(path.join(root,'images'),archived).startsWith('..')===false,'upload stays in isolated image store')
         const archivedBytes=await fs.readFile(archived)
@@ -130,13 +130,13 @@ try{
       await Promise.all([p.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.ok()),p.keyboard.press('Control+s')])
       const file=path.join(notes,id+'.md'),actual=await fs.readFile(file);rec.source=actual.toString('utf8')
       const images=[...rec.source.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map(m=>m[0])
-      assert.equal(images.length,assets.length);for(let i=0;i<assets.length;i++)assert.ok(images[i].includes(assets[i]))
+      assert.equal(images.length,assets.length);for(let i=0;i<assets.length;i++)assert.ok(images[i].includes(assets[i]+'#localmd-scale=85'))
       const expected=want.replace(/\{(\d+)\}/g,(_,i)=>images[Number(i)])
       assert.deepEqual(actual,encode(expected),id+' exact bytes: '+JSON.stringify(rec.source))
       if(mode==='wysiwyg'){
         // Visual selected picture tint remains, but the old external blue
         // outline must be gone; preview remains reachable on double-click.
-        const image=pane.locator('img[data-lmd-src="'+assets[0]+'"]')
+        const image=pane.locator('img[data-lmd-src="'+assets[0]+'#localmd-scale=85"]')
         await image.click();const overlay=f.locator('#lmd-image-selection:visible');await overlay.waitFor()
         assert.equal(await overlay.evaluate(el=>getComputedStyle(el).borderTopWidth),'0px')
         assert.match(await overlay.evaluate(el=>getComputedStyle(el).backgroundColor),/rgba\(.+0\.24\)/)

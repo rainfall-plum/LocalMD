@@ -64,6 +64,34 @@ it('prevents takeover throughout relocation and unlocks after failure',async()=>
   })).rejects.toThrow('busy')
   expect(acquire()).toHaveProperty('token')
 })
+it('recursive generation and maintenance are mutually exclusive; a lost response causes only a catalogue refresh',async()=>{
+  vi.stubGlobal('window',{setTimeout:()=>0})
+  const {workspace:ws}=await import('../web/workspace')
+  const old={catalog:ws.catalog,directoryMaintenanceBusy:ws.directoryMaintenanceBusy,notice:ws.notice,directoryGenerationReport:ws.directoryGenerationReport}
+  try{
+    ws.catalog={roots:[{id:'notes',path:'D:/notes',online:true,access:'edit',folderId:'root-id'}],folders:[{rootId:'notes',path:'Child',folderId:'real-child'}],docs:[]}
+    const refresh=vi.spyOn(ws,'refresh').mockResolvedValue()
+    const request=vi.spyOn(api,'api')
+    const root={root:'notes',path:'',folderId:'root-id'}
+    ws.setDirectoryMaintenanceBusy(true);await ws.generateIndex(root);expect(request).not.toHaveBeenCalled()
+    ws.setDirectoryMaintenanceBusy(false)
+    let finish!:(value:unknown)=>void
+    request.mockReturnValueOnce(new Promise(r=>finish=r))
+    const first=ws.generateIndex(root)
+    expect(ws.generatingDirectory()).toBe(true)
+    await ws.generateIndex({root:'notes',path:'Child',folderId:'real-child'})
+    expect(request).toHaveBeenCalledTimes(1)
+    finish({generated:true,indexDocId:'idx',createdCount:2,skippedCount:1,complete:false,failures:[{root:'notes',path:'Blocked',code:'COLLISION',message:'已有普通文档'}]})
+    await first;expect(ws.generatingDirectory()).toBe(false)
+    expect(ws.notice?.error).toBe(true);expect(ws.notice?.text).toContain('生成 2 个，跳过 1 个，失败 1 个')
+    expect(ws.directoryGenerationReport?.folderId).toBe('root-id')
+    expect(refresh).toHaveBeenCalledTimes(1)
+    request.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await ws.generateIndex(root)
+    expect(request).toHaveBeenCalledTimes(2);expect(refresh).toHaveBeenCalledTimes(2)
+    expect(ws.notice?.text).toContain('结果暂未确认');expect(ws.notice?.text).toContain('不会自动重试')
+  }finally{Object.assign(ws,old);vi.restoreAllMocks();vi.unstubAllGlobals()}
+})
 it('a newly classified generated index cannot become an ordinary editor during an in-flight open',async()=>{
   vi.stubGlobal('window',{setTimeout:()=>0})
   vi.stubGlobal('location',{href:'http://localhost/'})

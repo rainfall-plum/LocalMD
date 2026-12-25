@@ -197,7 +197,7 @@ const offline = {
         // explicit undo/redo continue to use their original caret restoration.
         const caretRestore = 'if (setFocus && cloneRange) {'
         if (!js.includes(caretRestore)) throw new Error('Vditor undo caret adapter changed')
-        js = js.replace(caretRestore, 'if (setFocus && cloneRange && !document.activeElement?.closest(".vditor-toolbar__item")?.firstElementChild?.matches("button[data-type=headings]")) {')
+        js = js.replace(caretRestore, 'if (setFocus && cloneRange && !document.activeElement?.closest(".vditor-toolbar__item")?.firstElementChild?.matches("button[data-type=headings]") && !document.activeElement?.closest(".vditor-panel--none[data-lmd-title=图片属性]")) {')
         // A rich history entry can lack its caret bookmark. Resolve the prior
         // caret in the rebuilt editor, rather than placing it outside the PRE
         // and silently dropping the next keystroke.
@@ -281,6 +281,8 @@ const offline = {
       if (file === 'highlightToolbarWYSIWYG') {
         // The image popover must edit the durable reference, never a sandbox blob URL.
         const hook = 'vditor.wysiwyg.popover.setAttribute("data-top", (targetElement.offsetTop - 21).toString());'
+        const imageHistory=/(const updateImg = \(\) => \{[\s\S]*?)(\n    \};)/
+        if(!imageHistory.test(original))throw new Error('Vditor image property adapter changed')
         // Upstream replaces code DOM on input (including paste and IME) before
         // its next toolbar pass. Retarget only the still-open source at the
         // original code block's slot; never write to a detached preview.
@@ -303,8 +305,9 @@ const offline = {
         if ((original.match(tableMoves) || []).length !== 2) throw new Error('Vditor table move adapter has changed')
         return result(original.replace(tableMoves,'').replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) });')
           .replace('imgElement.getAttribute("src")', 'imgElement.getAttribute("data-lmd-src")')
+          .replace(imageHistory, '$1\n        afterRenderEvent(vditor, {enableAddUndoStack:true,enableHint:false,enableInput:false});$2')
           .replace('imgElement.setAttribute("src", inputElement.value);',
-            'imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value);'))
+            'if (imgElement.getAttribute("data-lmd-src") !== inputElement.value) { imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value); }'))
       }
       if (file === 'fixBrowserBehavior' && /[\\/]util[\\/]fixBrowserBehavior\.ts$/.test(path)) {
         const from = 'export const setTableAlign = (tableElement: HTMLTableElement, type: string) => {'

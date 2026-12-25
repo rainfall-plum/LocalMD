@@ -1,5 +1,5 @@
 import { generateContents } from './outlineText'
-import { folderAt, historyAddress, parentFolder, readOnlyFolderAddress, sameFolder, type FolderAddress, type FolderInfo } from './folderView'
+import { folderAt, generationNotice, historyAddress, parentFolder, readOnlyFolderAddress, sameFolder, type FolderAddress, type FolderInfo, type IndexGenerationResult } from './folderView'
 import { LibraryState, remember, resume, startup } from './libraryState'
 import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
@@ -122,20 +122,34 @@ class Workspace {
     }finally{if(stillWanted())this.directoryNavigating=false}
   }
   private generating=new Set<string>()
-  generatingDirectory(id?:string){return !!id&&this.generating.has(id)}
+  directoryGenerationReport?:{folderId:string;result:IndexGenerationResult}
+  directoryMaintenanceBusy=false
+  setDirectoryMaintenanceBusy(value:boolean){if(this.directoryMaintenanceBusy!==value){this.directoryMaintenanceBusy=value;this.update()}}
+  generatingDirectory(_id?:string){return this.generating.size>0}
   async generateIndex(request:FolderAddress){
+    if(this.directoryMaintenanceBusy)return
     const folder=request.folderId?folderAt(this.catalog,request):undefined
     if(!folder||!folder.writable||folder.boundIndex||!folder.folderId||this.generatingDirectory(folder.folderId))return
     this.generating.add(folder.folderId);this.update()
     try{
-      const result=await api<{generated:boolean;indexDocId?:string}>('/library/directory-page','POST',readOnlyFolderAddress(folder))
-      if(!result.generated||!result.indexDocId)throw Error('服务未确认目录索引已生成。')
-      const receipt={label:'生成目录索引'}
-      this.lastFileReceipt=receipt;this.showNotice({text:'目录索引已生成',error:false,receipt})
-      // Resolve the generated row using the ordinary catalogue; the effect is
-      // never repeated if the catalogue refresh itself needs a retry.
-      await this.refresh().catch(e=>this.catalogReadError(e,receipt))
-    }catch(e){this.notify(message(e),true)}
+      const result=await api<IndexGenerationResult>('/library/directory-page','POST',readOnlyFolderAddress(folder))
+      const detail=generationNotice(result),receipt={label:'递归生成目录索引'}
+      if(detail.error)this.directoryGenerationReport={folderId:folder.folderId,result}
+      else if(this.directoryGenerationReport?.folderId===folder.folderId)this.directoryGenerationReport=undefined
+      this.lastFileReceipt=receipt;this.showNotice({...detail,receipt})
+      // A partial result can have created many valid indexes. Refresh them,
+      // never repeat the mutation to recover from a catalogue read failure.
+      await this.refresh().catch(e=>{
+        if(this.lastFileReceipt===receipt&&this.notice?.receipt===receipt)
+          this.showNotice({text:detail.text+' 目录暂未刷新：'+message(e),error:true,receipt,catalogRetry:'available'})
+      })
+    }catch(e){
+      const unknown=!(e instanceof ApiError)||e.status>=500
+      this.notify(unknown?'递归生成结果暂未确认；可能已保留部分生成文件，不会自动重试。'+message(e):message(e),true)
+      // A lost response does not prove that the operation failed before any
+      // child committed. Reconcile visible state with one read only.
+      await this.refresh().catch(()=>{})
+    }
     finally{this.generating.delete(folder.folderId);this.update()}
   }
   session!: Session

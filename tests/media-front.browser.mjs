@@ -80,7 +80,7 @@ try{
       const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array(raw)],'剪贴 图.png',{type:'image/png'}))
       el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:transfer}))
     },[...bytes])]);assert.ok(paste.ok())
-    const second=(await paste.json()).path;await untilText('![剪贴 图]('+second+')')
+    const second=(await paste.json()).path;await untilText('![剪贴 图]('+second+'#localmd-scale=85)')
     const result=await area.inputValue();assert.equal(result.split('![相机 图]').length,2);assert.equal(result.split('![剪贴 图]').length,2)
     assert.equal(first,second,'identical bytes reuse one managed asset');await area.fill(source)
   })

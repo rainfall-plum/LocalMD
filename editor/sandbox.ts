@@ -1,4 +1,4 @@
-import { renderedImageReadPath } from '../src/image-refs'
+import { renderedImageReadPath,hasPastedImageScale,withPastedImageScale } from '../src/image-refs'
 import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
 import {bindStandaloneImageSelection} from './image-selection'
@@ -193,6 +193,7 @@ function restore(markup: string,normalizeImageBlank=false) {
   for (const img of t.content.querySelectorAll('img[data-lmd-src]')) {
     img.setAttribute('src', img.getAttribute('data-lmd-src')!)
     img.removeAttribute('data-lmd-src')
+    img.removeAttribute('data-lmd-paste-scale')
   }
   for (const code of t.content.querySelectorAll('code[data-localmd-code-view]')) {
     code.textContent = code.textContent
@@ -212,7 +213,10 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
     const src = node.getAttribute('src')
     node.removeAttribute('src')
     node.removeAttribute('data-lmd-src')
-    if (src) node.setAttribute('data-lmd-src', src)
+    if (src) {
+      node.setAttribute('data-lmd-src', src)
+      node.toggleAttribute('data-lmd-paste-scale',hasPastedImageScale(src))
+    }
   }
   if (node.nodeName === 'INPUT') {
     node.setAttribute('type', 'checkbox')
@@ -226,7 +230,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: [standaloneImageAttr,'style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id','data-lmd-toc-marker'],
+    FORBID_ATTR: [standaloneImageAttr,'data-lmd-paste-scale','style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id','data-lmd-toc-marker'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')
@@ -357,6 +361,7 @@ const resolving = new WeakMap<HTMLImageElement, string>()
 function populateImages() {
   for (const img of root.querySelectorAll<HTMLImageElement>('img[data-lmd-src]')) {
     const path = img.dataset.lmdSrc!
+    img.toggleAttribute('data-lmd-paste-scale',hasPastedImageScale(path))
     if (resolving.get(img) === path) continue
     resolving.set(img, path)
     if (/^(?!localmd-asset:)(?:[a-z][\w+.-]*:|[\\/])/i.test(path.trim())) {
@@ -522,25 +527,56 @@ function compareConversion(before: string, after: string) {
   note.textContent = '切到分屏可直接编辑原文'
   guard.append(details, note, accept)
 }
+// A queued upload belongs to the user's original editing intent. Native
+// browser input, caret moves and a new explicit drop target invalidate it;
+// the prior upload's own DOM/selection changes must not cancel the next
+// image of a consecutive clipboard sequence.
+let uploadIntent=0
+let applyingUpload=false
+const invalidateUploadIntent=()=>{if(!applyingUpload)uploadIntent++}
+window.addEventListener('pointerdown',e=>{
+  if(e.isTrusted&&e.target instanceof Node&&root.contains(e.target))invalidateUploadIntent()
+},true)
+window.addEventListener('input',e=>{
+  const pane=editor?.vditor[mode]?.element
+  if(e.isTrusted&&e.target instanceof Node&&pane?.contains(e.target))invalidateUploadIntent()
+},true)
+window.addEventListener('keydown',e=>{
+  const pane=editor?.vditor[mode]?.element
+  if(!e.isTrusted||!(e.target instanceof Node)||!pane?.contains(e.target))return
+  const key=e.key.toLowerCase(),modifier=e.ctrlKey||e.metaKey||e.altKey
+  if(/^(arrow(?:up|down|left|right)|home|end|pageup|pagedown|delete|backspace|enter|tab)$/.test(key)||
+     (!modifier&&key.length===1)||((e.ctrlKey||e.metaKey)&&['a','x','z','y'].includes(key)))invalidateUploadIntent()
+},true)
+window.addEventListener('compositionstart',e=>{if(e.isTrusted)invalidateUploadIntent()},true)
 let uploadQueue=Promise.resolve()
-function upload(files: File[]) {
-  const start=epoch
+function upload(files: File[], pasted=false) {
+  const start=epoch,intent=uploadIntent
   // Queue rapid successive images instead of letting slower uploads overtake
   // the first insertion and steal the typing line.
   const run=async()=>{
-    if(start!==epoch||blocked||readOnly||reading||loading||composing||!editor)return
+    if(start!==epoch||intent!==uploadIntent||blocked||readOnly||reading||loading||composing||!editor)return
     try {
       for (const file of files) {
-        const prior=source,current:Vditor=editor,currentMode=mode
-        const pane=current.vditor[currentMode]!.element
+        const current:Vditor=editor,currentMode=mode
+        const undo=current.vditor.undo as typeof current.vditor.undo & {takePending?:(name:string)=>boolean}
+        // Settle the preceding native typing/Enter history and synchronous
+        // serialized source BEFORE recording the position. Its delayed
+        // afterRender callback must not look like a new user edit mid-upload.
+        if(undo?.takePending?.(currentMode))undo.addToUndoStack(current.vditor)
+        flush()
+        if(blocked||intent!==uploadIntent)return
+        const prior=source,pane=current.vditor[currentMode]!.element
         const selection=document.getSelection()
         const initialRange=currentMode!=='sv'&&selection?.rangeCount&&pane.contains(selection.anchorNode)&&pane.contains(selection.focusNode)?
           selection.getRangeAt(0).cloneRange():undefined
         const initialOffset=currentMode==='sv'?[(pane as HTMLTextAreaElement).selectionStart,(pane as HTMLTextAreaElement).selectionEnd]:undefined
         const path = await request('upload', file)
         if (typeof path !== 'string' || /[\r\n<>]/.test(path)) throw new Error('图片路径无效')
-        if (start !== epoch || readOnly || reading || blocked || loading || composing || editor!==current || source!==prior)
+        if (start !== epoch || intent!==uploadIntent || readOnly || reading || blocked || loading || composing || editor!==current)
           throw new Error('编辑状态已变化，请重新插入图片')
+        flush()
+        if(blocked||source!==prior)throw new Error('编辑状态已变化，请重新插入图片')
         if(initialOffset&&((pane as HTMLTextAreaElement).selectionStart!==initialOffset[0]||(pane as HTMLTextAreaElement).selectionEnd!==initialOffset[1]))
           throw new Error('光标位置已变化，请重新插入图片')
         if(initialRange&&(!selection?.rangeCount||
@@ -548,18 +584,20 @@ function upload(files: File[]) {
           selection.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END,initialRange)!==0))
           throw new Error('光标位置已变化，请重新插入图片')
         const name = file.name.replace(/[\[\]\\\r\n<>]/g, '').replace(/\.[^.]+$/, '') || '图片'
-        const md='![' + name + '](' + path + ')'
-        const undo=current.vditor.undo as typeof current.vditor.undo & {takePending?:(name:string)=>boolean}
+        const md='![' + name + '](' + (pasted?withPastedImageScale(path):path) + ')'
         const mark=()=>{undo?.takePending?.(mode);undo?.addToUndoStack(current.vditor)}
-        if(mode==='sv'){
-          if(!insertImageSource(pane as HTMLTextAreaElement,md,value=>current.insertMD(value)))current.insertMD(md)
-        }else if(insertImageBlocks(pane,md,value=>mode==='ir'?current.vditor.lute.Md2VditorIRDOM(value):current.vditor.lute.Md2VditorDOM(value),mark)){
-          // The existing DOM-only render adapter refreshes outline, previews
-          // and toolbar without another history/input event.
-          ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
-          mark()
-        }else current.insertMD(md)
-        flush()
+        applyingUpload=true
+        try{
+          if(mode==='sv'){
+            if(!insertImageSource(pane as HTMLTextAreaElement,md,value=>current.insertMD(value)))current.insertMD(md)
+          }else if(insertImageBlocks(pane,md,value=>mode==='ir'?current.vditor.lute.Md2VditorIRDOM(value):current.vditor.lute.Md2VditorDOM(value),mark)){
+            // The existing DOM-only render adapter refreshes outline, previews
+            // and toolbar without another history/input event.
+            ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+            mark()
+          }else current.insertMD(md)
+          flush()
+        }finally{applyingUpload=false}
       }
     } catch (e) { report(e) }
   }
@@ -896,10 +934,11 @@ for (const name of ['paste', 'drop'] as const) {
       if(!pane&&!(mode==='sv'&&nativeField&&e.target.matches('textarea.vditor-sv')))return
       if(e.dataTransfer&&!data.files.length)e.dataTransfer.dropEffect='copy'
     }
-    if (data.files.length) void upload(Array.from(data.files))
+    if (data.files.length){if(drop)invalidateUploadIntent();void upload(Array.from(data.files),!drop)}
     else {
       const content = data.getData('text/plain')
       if (!content) return
+      invalidateUploadIntent()
       if(mode==='wysiwyg'||mode==='ir'){
         const hazard=lossyCodeClipboard(editor.vditor[mode]!.element,mode,content)
         if(hazard){

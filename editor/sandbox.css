@@ -125,6 +125,10 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #editor .vditor-reset tr{background:transparent;border-color:var(--border-divider)}
 #editor .vditor-reset th{background:var(--bg-sidebar);font-weight:600}
 #editor .vditor-reset img{max-width:100%;height:auto;object-fit:contain}
+/* CSS zoom shrinks the intrinsic size; the 85% cap also shrinks
+   previously column-limited images. Layout, caret and hit testing use the
+   actual scaled box. Browsers without zoom still never enlarge small images. */
+#editor .vditor-reset img[data-lmd-paste-scale]{max-width:85%;zoom:.85}
 #editor .vditor-preview img[src^="blob:"],#editor.locked img[src^="blob:"]{cursor:zoom-in}
 #editor .vditor-reset img[data-lmd-src]:not([src]){display:inline-block;min-width:5em;min-height:1.5em;max-width:100%;font-size:.82em;color:var(--text-muted);background:var(--bg-code)}
 #editor .vditor-reset img[data-lmd-src]:not([src])::after{content:'图片 · ' attr(alt);position:absolute;background:var(--bg-code);padding:0 .3em}

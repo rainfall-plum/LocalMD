@@ -1,20 +1,37 @@
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {access,constants,lstat,link,rename,unlink} from 'node:fs/promises'
-import type {BigIntStats} from 'node:fs'
+import {lstatSync,type BigIntStats} from 'node:fs'
 import type {FastifyInstance} from 'fastify'
 import {z} from 'zod'
 import type {Config} from './config.js'
 import type {Storage} from './storage.js'
 import type {Leases} from './leases.js'
 import {LanPolicy,allows} from './lan-policy.js'
-import {directoryIdentity} from './storage/catalog.js'
+import {directoryIdentity,type Entry} from './storage/catalog.js'
 import type {GeneratedIndexBinding} from './storage/journal.js'
 import {checkRoot,durableCreate,fail,fileError,hash,stableRead,identity,norm,validName} from './storage/files.js'
 import {generatedMarkdown,validGeneratedMarkdown,type IndexChild} from './storage/generated-index-markdown.js'
 
 const request=z.strictObject({root:z.string().min(1).max(64),path:z.string().max(4096),folderId:z.string().regex(/^[0-9a-f]{32}$/)})
 type Root=Config['roots'][number]
+type Address=z.infer<typeof request>
+type Folder={rootId:string;path:string;folderId?:string}
+type Group={folders:Folder[];docs:Entry[]}
+type Tree={groups:Map<string,Group>;folders:Map<string,Address>;docs:Map<string,Entry>}
+const scoped=(root:string,rel:string)=>root+'\0'+rel
+type Failure={root:string;path:string;code:string;message:string}
+type Summary={createdCount:number;updatedCount:number;skippedCount:number;failedCount:number;conflictCount:number;failures:Failure[];failuresTruncated:boolean;complete:boolean}
+const summary=():Summary=>({createdCount:0,updatedCount:0,skippedCount:0,failedCount:0,conflictCount:0,failures:[],failuresTruncated:false,complete:true})
+const conflicts=new Set(['INDEX_OCCUPIED','INDEX_MOVED','INDEX_MISSING','INDEX_EDITED','SHARED','PATH_IDENTITY_CONFLICT','DIRECTORY_CHANGED'])
+function recordFailure(out:Summary,root:string,rel:string,error:unknown){
+  const e=error as {statusCode?:number;code?:string;message?:string}
+  const code=e.statusCode&&e.code?e.code:'FILE_ERROR'
+  out.failedCount++;if(conflicts.has(code))out.conflictCount++
+  if(out.failures.length<50)out.failures.push({root,path:rel,code,message:e.statusCode?String(e.message??code).slice(0,300):'文件操作失败，请核对目录与权限。'})
+  else out.failuresTruncated=true
+  out.complete=false
+}
 const parent=(relative:string)=>relative.includes('/')?relative.slice(0,relative.lastIndexOf('/')):''
 const join=(a:string,b:string)=>a?a+'/'+b:b
 const collator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
@@ -23,15 +40,63 @@ const collator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
 // of discovery order or modification time.
 const compare=(a:string,b:string)=>collator.compare(a,b)||(a<b?-1:a>b?1:0)
 const reliable=(s:BigIntStats)=>s.ino!==0n&&s.birthtimeNs>0n
+const witness=(s:BigIntStats)=>[identity(s),s.birthtimeNs,s.ctimeNs,s.mtimeNs,s.size,s.mode,s.nlink].join(':')
 async function statIf(file:string){try{return await lstat(file,{bigint:true})}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}}
 const normalized=(bytes:Buffer)=>bytes.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
 
 export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:Storage,locks:Leases){
   let stopped=false,timer:NodeJS.Timeout|undefined,retryTimer:NodeJS.Timeout|undefined,sweep:Promise<void>|undefined
-  let pending=false,generation='',retries=0
+  let pending=false,generation='',retries=0,explicitBusy=false
   const signatures=new Map<string,string>()
+  const activeSyncs=new Map<string,Promise<boolean>>()
   const transient=new Set(['BUSY','EBUSY','EPERM','EACCES','PENDING','CONFLICT','IDENTITY_RECHECK','DIRECTORY_CHANGED','FILE_MOVING','NOT_FOUND','FORBIDDEN'])
   let lan:LanPolicy|undefined
+  // Only the last verified live index of that physical child directory may
+  // become a file link. Unmaterialized, moved, invalid or conflicted indexes
+  // fall back to the actual directory link.
+  const verifiedTargets=new Map<string,{docId:string;path:string;stamp:string}>()
+  function snapshot():Tree{
+    const {index}=files.directoryContext(),cat=index.list()
+    const groups=new Map<string,Group>(),folders=new Map<string,Address>()
+    const group=(root:string,rel:string)=>{const key=scoped(root,rel),old=groups.get(key);if(old)return old;const next:Group={folders:[],docs:[]};groups.set(key,next);return next}
+    for(const root of cat.roots)if(root.online&&root.folderId){folders.set(root.folderId,{root:root.id,path:'',folderId:root.folderId})}
+    for(const folder of cat.folders){
+      group(folder.rootId,parent(folder.path)).folders.push(folder)
+      if(folder.folderId){folders.set(folder.folderId,{root:folder.rootId,path:folder.path,folderId:folder.folderId})}
+    }
+    for(const doc of cat.docs)group(doc.rootId,parent(doc.path)).docs.push(doc)
+    return {groups,folders,docs:new Map(cat.docs.map(d=>[d.docId,d]))}
+  }
+  function rememberTarget(binding:GeneratedIndexBinding,itemPath:string,observed:BigIntStats){
+    try{
+      const current=files.directoryContext().index.get(binding.docId),disk=lstatSync(current.filename,{bigint:true})
+      const dir=lstatSync(path.dirname(current.filename),{bigint:true})
+      if(current.meta.path!==itemPath||!disk.isFile()||disk.isSymbolicLink()||disk.nlink!==1n||
+         witness(disk)!==witness(observed)||!dir.isDirectory()||dir.isSymbolicLink()||
+         directoryIdentity(binding.rootId,dir)!==binding.folderId)throw Error()
+      verifiedTargets.set(binding.folderId,{docId:binding.docId,path:itemPath,stamp:witness(disk)})
+    }catch{verifiedTargets.delete(binding.folderId);signatures.delete(binding.folderId)}
+  }
+  function childTarget(folder:Folder,name:string){
+    if(!folder.folderId)return undefined
+    const {journal,index}=files.directoryContext(),valid=verifiedTargets.get(folder.folderId)
+    const binding=journal.generatedIndex(folder.folderId)
+    if(!valid||!binding||valid.docId!==binding.docId||journal.blocked.has(binding.docId))return undefined
+    try{
+      const live=index.get(binding.docId)
+      if(live.root.id!==folder.rootId||parent(live.meta.path)!==folder.path||live.meta.path!==valid.path)throw Error()
+      // Verify the direct linked child on disk, not every file in the library.
+      // A namesake appearing before the watcher catches a move is not the
+      // previously verified generated document, and must not be linked.
+      const disk=lstatSync(live.filename,{bigint:true}),dir=lstatSync(path.dirname(live.filename),{bigint:true})
+      if(!disk.isFile()||disk.isSymbolicLink()||disk.nlink!==1n||witness(disk)!==valid.stamp||
+         !dir.isDirectory()||dir.isSymbolicLink()||directoryIdentity(folder.rootId,dir)!==folder.folderId)throw Error()
+      return name+'/'+path.posix.basename(live.meta.path)
+    }catch{
+      verifiedTargets.delete(folder.folderId);signatures.delete(folder.folderId);schedule(true)
+      return undefined
+    }
+  }
   async function getFolder(rootId:string,rel:string){
     const {index}=files.directoryContext(),root=cfg.roots.find(r=>r.id===rootId)
     if(!root)fail(404,'ROOT','找不到目录根。')
@@ -44,9 +109,12 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
     for(const p of parts){dir=path.join(dir,p);stat=await checkRoot(dir)}
     return {root,dir,stat,rootIdentity,id:directoryIdentity(root.id,stat)}
   }
-  function childrenOf(rootId:string,rel:string){
-    const {index,journal}=files.directoryContext(),data=index.directoryChildren(rootId,rel),children:IndexChild[]=[]
-    for(const folder of data.folders)children.push({id:'d:'+(folder.folderId??folder.path),kind:'folder',name:path.posix.basename(folder.path),path:folder.path})
+  function childrenOf(rootId:string,rel:string,tree?:Tree){
+    const {index,journal}=files.directoryContext(),data=tree?tree.groups.get(scoped(rootId,rel))??{docs:[],folders:[]}:index.directoryChildren(rootId,rel),children:IndexChild[]=[]
+    for(const folder of data.folders){
+      const name=path.posix.basename(folder.path),target=childTarget(folder,name)
+      children.push({id:'d:'+(folder.folderId??folder.path),kind:'folder',name,path:folder.path,...(target?{target}:{})})
+    }
     for(const doc of data.docs)if(!files.managedIndex(doc.docId))children.push({id:'f:'+doc.docId,docId:doc.docId,kind:'doc',name:path.posix.basename(doc.path),path:doc.path})
     children.sort((a,b)=>a.kind===b.kind?compare(a.name,b.name):a.kind==='folder'?-1:1)
     const order=journal.preferences()?.order?.['in:'+rootId+(rel?'/'+rel:'')]??[]
@@ -63,79 +131,88 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
        journal.preferences()?.favorites?.includes(docId)||journal.preferences()?.tabs?.includes(docId))
       fail(409,'INDEX_OCCUPIED','目标名称有其他文件或历史记录，未覆盖。')
   }
-  async function generate(input:z.infer<typeof request>){
-    const initial=await getFolder(input.root,input.path)
-    if(initial.id!==input.folderId)fail(409,'DIRECTORY_CHANGED','目录身份已变化，请刷新后重试。')
-    return locks.run('generated-index:'+initial.id,()=>files.libraryTask(async(index,journal)=>{
-      await index.reconcile()
-      const f=await getFolder(input.root,input.path)
-      if(f.id!==initial.id)fail(409,'DIRECTORY_CHANGED','目录身份已变化。')
-      const catalog=index.list()
-      // NTFS can resolve several spellings of the same physical directory.
-      // Child and preference paths use the canonical catalog spelling.
-      if(input.path&&!catalog.folders.some(d=>d.rootId===input.root&&d.path===input.path&&d.folderId===f.id))
-        fail(409,'DIRECTORY_CHANGED','目录名称已变化，请刷新后选择实际路径。')
-      if(!reliable(f.stat)||f.root.access!=='edit'||!(f.stat.mode&0o222n)||!journal.writable)fail(403,'READ_ONLY','目录不可写或无法验证物理身份。')
-      const title=path.basename(f.dir)||f.root.id,name=title+'.md'
-      if(!validName(name)||!cfg.scan.extensions.some(x=>x.toLowerCase()==='.md'))fail(403,'EXCLUDED','同名 Markdown 不在文库扫描范围。')
-      const wanted=join(input.path,name),target=path.join(f.dir,name),existing=journal.generatedIndex(f.id)
-      const result=(docId:string)=>({root:input.root,path:input.path,folderId:f.id,title,generated:true,indexDocId:docId,canGenerate:false,children:childrenOf(input.root,input.path)})
-      if(existing){
-        let live:ReturnType<typeof index.get>|undefined
-        try{live=index.get(existing.docId)}catch{}
-        if(live){
-          if(live.root.id===input.root&&parent(live.meta.path)===input.path)return result(existing.docId)
+  async function planCreation(input:Address,tree:Tree){
+    const {index,journal}=files.directoryContext(),f=await getFolder(input.root,input.path)
+    const canonical=tree.folders.get(input.folderId)
+    if(f.id!==input.folderId||!canonical||canonical.root!==input.root||canonical.path!==input.path)
+      fail(409,'DIRECTORY_CHANGED','目录身份或名称已变化，请刷新后重试。')
+    if(!reliable(f.stat))fail(403,'READ_ONLY','无法验证目录物理身份。')
+    const title=path.basename(f.dir)||f.root.id,name=title+'.md'
+    if(!validName(name)||!cfg.scan.extensions.some(x=>x.toLowerCase()==='.md'))fail(403,'EXCLUDED','同名 Markdown 不在文库扫描范围。')
+    const wanted=join(input.path,name),target=path.join(f.dir,name),existing=journal.generatedIndex(f.id)
+    if(existing){
+      let live:ReturnType<typeof index.get>|undefined
+      try{live=index.get(existing.docId)}catch{}
+      if(live){
+        if(live.root.id!==input.root||parent(live.meta.path)!==input.path)
           fail(409,'INDEX_MOVED','原目录索引仍存在于其他位置，未重新生成。')
-        }
-        // The old path is not proof of deletion. Only a detached, absent file
-        // with no pending transaction permits an explicit, fresh generation.
-        const witness=index.witnessOf(existing.docId)
-        if(!witness||witness.detached!==1||journal.blocked.has(existing.docId)||await statIf(witness.filename))
-          fail(409,'INDEX_MISSING','原索引身份尚未确认，未重新生成。')
+        // Stopping recursion is allowed only at an existing verified binding,
+        // never merely at a matching filename or old SQLite row.
+        const verified=await inspect(existing,input.path,tree,true)
+        rememberTarget(existing,verified.item.meta.path,verified.disk)
+        return {kind:'existing' as const,binding:existing,f,title}
       }
-      if(await statIf(target))fail(409,'INDEX_OCCUPIED','存在同名文件，未覆盖或认领。')
-      index.pathId(f.root,target)
-      const key=await index.pathProbe(f.root)(target),docId=index.baseId(key)
-      protectTarget(input.root,wanted,key,docId)
+      const witness=index.witnessOf(existing.docId)
+      if(!witness||witness.detached!==1||journal.blocked.has(existing.docId)||await statIf(witness.filename))
+        fail(409,'INDEX_MISSING','原索引身份尚未确认，未重新生成。')
+    }
+    if(f.root.access!=='edit'||!(f.stat.mode&0o222n)||!journal.writable)fail(403,'READ_ONLY','目录不可写。')
+    if(await statIf(target))fail(409,'INDEX_OCCUPIED','存在同名文件，未覆盖或认领。')
+    index.pathId(f.root,target)
+    const key=await index.pathProbe(f.root)(target),docId=index.baseId(key)
+    protectTarget(input.root,wanted,key,docId)
+    if(cfg.lan&&allows(await (lan??=new LanPolicy(cfg.lan.sharesFile)).read(),input.root,wanted))
+      fail(409,'SHARED','此路径已开放读取，请先调整局域网共享范围。')
+    await access(f.dir,constants.W_OK)
+    return {kind:'new' as const,f,title,wanted,target,key,docId,existing}
+  }
+  async function generateOne(input:Address,tree:Tree){
+    return locks.run('generated-index:'+input.folderId,()=>files.libraryTask(async(index,journal)=>{
+      const plan=await planCreation(input,tree)
+      if(plan.kind==='existing')return {docId:plan.binding.docId,created:false}
+      const {f,title,wanted,target,key,docId,existing}=plan
       return locks.reserve([docId],async()=>{
-      if(cfg.lan&&allows(await (lan??=new LanPolicy(cfg.lan.sharesFile)).read(),input.root,wanted))
-        fail(409,'SHARED','此路径已开放读取，请先调整局域网共享范围。')
-      await access(f.dir,constants.W_OK)
-      if((await getFolder(input.root,input.path)).id!==f.id)fail(409,'DIRECTORY_CHANGED','目录身份已变化。')
-      const token=randomUUID(),bytes=Buffer.from(generatedMarkdown(token,title,childrenOf(input.root,input.path)))
-      if(bytes.length>cfg.ui.maxFileMiB*1048576)fail(413,'SIZE','目录索引超过文件大小限制。')
-      // A watcher can run after exclusive creation but before SQLite ownership
-      // is committed. Keep the generated path out of all ordinary editor/
-      // visitor routes until the complete identity has been recorded.
-      index.pauseIdentity(key)
-      let disk:Awaited<ReturnType<typeof stableRead>>
-      try{
-        try{await durableCreate(target,bytes)}catch(e){if((e as NodeJS.ErrnoException).code==='EEXIST')fail(409,'INDEX_OCCUPIED','目标文件已存在，未覆盖。');throw e}
-        if((await getFolder(input.root,input.path)).id!==f.id)fail(409,'DIRECTORY_CHANGED','目录生成期间移动，请核对文件。')
-        disk=await stableRead(f.root.path,target,cfg.ui.maxFileMiB*1048576,f.rootIdentity,index.checkResolvedDocument)
-        if(disk.large||!disk.bytes.equals(bytes))fail(409,'DIRECTORY_CHANGED','索引在生成期间被修改。')
-        journal.addGeneratedIndex({folderId:f.id,docId,rootId:input.root,token,active:1,digest:hash(bytes)},existing)
-      }finally{index.resumeIdentity(key,target)}
-      // This runs in the same JS turn as resume; the native witness is ready
-      // before another catalog callback can publish the file or follow a rename.
-      index.rememberPath({meta:{docId,rootId:input.root,path:wanted,access:'edit',mtimeNs:String(disk.stat.mtimeNs),size:bytes.length},root:f.root,
-        rootIdentity:f.rootIdentity,fileIdentity:identity(disk.stat),birthtimeNs:String(disk.stat.birthtimeNs),filename:target,pathKey:key},disk.stat)
-      for(const c of childrenOf(input.root,input.path))if(c.docId&&!index.witnessOf(c.docId))index.rememberPath(index.get(c.docId))
-      await index.reconcile()
-      return result(docId)
+        if((await getFolder(input.root,input.path)).id!==f.id)fail(409,'DIRECTORY_CHANGED','目录身份已变化。')
+        const token=randomUUID(),bytes=Buffer.from(generatedMarkdown(token,title,childrenOf(input.root,input.path,tree)))
+        if(bytes.length>cfg.ui.maxFileMiB*1048576)fail(413,'SIZE','目录索引超过文件大小限制。')
+        index.pauseIdentity(key)
+        let disk:Awaited<ReturnType<typeof stableRead>>
+        try{
+          try{await durableCreate(target,bytes)}catch(e){if((e as NodeJS.ErrnoException).code==='EEXIST')fail(409,'INDEX_OCCUPIED','目标文件已存在，未覆盖。');throw e}
+          if((await getFolder(input.root,input.path)).id!==f.id)fail(409,'DIRECTORY_CHANGED','目录生成期间移动，请核对文件。')
+          disk=await stableRead(f.root.path,target,cfg.ui.maxFileMiB*1048576,f.rootIdentity,index.checkResolvedDocument)
+          if(disk.large||!disk.bytes.equals(bytes))fail(409,'DIRECTORY_CHANGED','索引在生成期间被修改。')
+          journal.addGeneratedIndex({folderId:f.id,docId,rootId:input.root,token,active:1,digest:hash(bytes)},existing)
+        }finally{index.resumeIdentity(key,target)}
+        const item={meta:{docId,rootId:input.root,path:wanted,access:'edit' as const,mtimeNs:String(disk.stat.mtimeNs),size:bytes.length},root:f.root,
+          rootIdentity:f.rootIdentity,fileIdentity:identity(disk.stat),birthtimeNs:String(disk.stat.birthtimeNs),filename:target,pathKey:key}
+        index.rememberPath(item,disk.stat)
+        for(const c of childrenOf(input.root,input.path,tree))if(c.docId&&!index.witnessOf(c.docId)){try{index.rememberPath(index.get(c.docId))}catch{}}
+        // Publish only this short, verified mutation. A recursive request must
+        // not perform a complete corpus rescan for every directory.
+        await index.touched(item)
+        if(index.get(docId).filename!==target)fail(409,'DIRECTORY_CHANGED','索引已生成但位置随后变化，请核对。')
+        rememberTarget(journal.generatedIndex(f.id)!,wanted,disk.stat)
+        return {docId,created:true}
       })
     }))
   }
 
-  async function inspect(binding:GeneratedIndexBinding,rel:string){
-    const {index}=files.directoryContext(),f=await getFolder(binding.rootId,rel)
+  async function inspect(binding:GeneratedIndexBinding,rel:string,tree?:Tree,readOnlyOk=false){
+    const {index,journal}=files.directoryContext(),f=await getFolder(binding.rootId,rel)
     if(f.id!==binding.folderId||!reliable(f.stat))fail(409,'DIRECTORY_CHANGED','目录身份未确认。')
     const item=index.get(binding.docId)
     if(item.root.id!==binding.rootId||parent(item.meta.path)!==rel)fail(409,'INDEX_MOVED','目录索引不在原目录。')
-    const title=path.basename(f.dir)||f.root.id,wanted=join(rel,title+'.md'),body=await files.readGeneratedIndex(binding.docId)
-    if(body.access!=='edit'||!validGeneratedMarkdown(binding.token,body.text)||(hash(body.text)!==binding.digest&&hash(body.text)!==binding.preparedDigest))fail(409,'INDEX_EDITED','索引已由外部修改或仍待确认；未覆盖。')
+    const title=path.basename(f.dir)||f.root.id,wanted=join(rel,title+'.md'),before=await lstat(item.filename,{bigint:true})
+    const body=await files.readGeneratedIndex(binding.docId),disk=await lstat(item.filename,{bigint:true})
+    if(witness(before)!==witness(disk)||index.get(binding.docId).filename!==item.filename||
+       !disk.isFile()||disk.isSymbolicLink()||disk.nlink!==1n||(await getFolder(binding.rootId,rel)).id!==binding.folderId)
+      fail(409,'DIRECTORY_CHANGED','索引验证期间发生移动或修改。')
+    if(journal.blocked.has(binding.docId))fail(423,'PENDING','索引保存仍待确认。')
+    if(!validGeneratedMarkdown(binding.token,body.text)||(hash(body.text)!==binding.digest&&hash(body.text)!==binding.preparedDigest))fail(409,'INDEX_EDITED','索引已由外部修改；未覆盖。')
+    if(!readOnlyOk&&body.access!=='edit')fail(403,'READ_ONLY','索引只读，未修改。')
     if(!validName(path.basename(wanted)))fail(403,'EXCLUDED','索引目标名称无效。')
-    return {f,item,wanted,body,children:childrenOf(binding.rootId,rel),title}
+    return {f,item,wanted,body,disk,children:childrenOf(binding.rootId,rel,tree),title}
   }
   // A parent rename must not overwrite a different Markdown file. The old
   // manifest is verified before moving, then checked again before any edit.
@@ -173,29 +250,36 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
     await index.reconcile()
   }
 
-  async function synchronize(binding:GeneratedIndexBinding,rel:string){
-    return locks.run('generated-index:'+binding.folderId,()=>locks.run(binding.docId,()=>locks.reserve([binding.docId],async()=>{
-      let v=await inspect(binding,rel)
+  async function synchronize(binding:GeneratedIndexBinding,rel:string,tree?:Tree){
+    const task=locks.run('generated-index:'+binding.folderId,()=>locks.run(binding.docId,()=>locks.reserve([binding.docId],async()=>{
+      let v=await inspect(binding,rel,tree,true)
+      let changed=false
       const desired=generatedMarkdown(binding.token,v.title,v.children)
+      if((v.item.meta.path!==v.wanted||v.body.text!==desired)&&v.body.access!=='edit')fail(403,'READ_ONLY','索引只读，未修改。')
       if(v.item.meta.path!==v.wanted){
-        await files.libraryTask(async()=>{const next=await inspect(binding,rel);if(next.body.baseRev!==v.body.baseRev)fail(409,'DIRECTORY_CHANGED','索引发生外部变化。');await alignName(binding,next)})
-        const moved=await inspect(binding,rel)
+        await files.libraryTask(async()=>{const next=await inspect(binding,rel,tree);if(next.body.baseRev!==v.body.baseRev)fail(409,'DIRECTORY_CHANGED','索引发生外部变化。');await alignName(binding,next)})
+        const moved=await inspect(binding,rel,tree)
         if(moved.body.baseRev!==v.body.baseRev||JSON.stringify(moved.children)!==JSON.stringify(v.children))fail(409,'DIRECTORY_CHANGED','索引或目录内容已变化。')
-        v=moved
+        v=moved;changed=true
       }
       const {index,journal}=files.directoryContext()
       const observed=hash(v.body.text)
       if(binding.preparedDigest!==null&&binding.preparedDigest!==undefined)journal.confirmGeneratedIndex(binding.docId,observed)
       if(v.body.text!==desired){
-        for(const c of v.children)if(c.docId&&!index.witnessOf(c.docId))index.rememberPath(index.get(c.docId))
+        for(const c of v.children)if(c.docId&&!index.witnessOf(c.docId)){try{index.rememberPath(index.get(c.docId))}catch{}}
         const next=hash(desired);journal.prepareGeneratedIndex(binding.docId,next)
         const result=await files.saveGeneratedIndex(binding.docId,{baseRev:v.body.baseRev,requestId:randomUUID(),branch:'generated-index',editSeq:1,text:desired},()=>{
           if(files.directoryContext().journal.generatedIndex(binding.folderId)?.docId!==binding.docId)fail(409,'DIRECTORY_CHANGED','索引绑定已变化。')
         })
         if('pending' in result)fail(423,'PENDING','索引更新待确认。')
-        journal.confirmGeneratedIndex(binding.docId,next)
+        journal.confirmGeneratedIndex(binding.docId,next);changed=true
+        v=await inspect(binding,rel,tree,true)
       }
+      rememberTarget(binding,v.wanted,v.disk)
+      return changed
     })))
+    activeSyncs.set(binding.docId,task)
+    try{return await task}finally{if(activeSyncs.get(binding.docId)===task)activeSyncs.delete(binding.docId)}
   }
 
   // Rebind only a provably identical pending ReplaceFile transaction when the
@@ -247,40 +331,85 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
     if(stopped||retryTimer||retries>=3)return
     retryTimer=setTimeout(()=>{retryTimer=undefined;schedule(true)},[500,1400,3200][retries++]);retryTimer.unref()
   }
+  function reportProblem(binding:GeneratedIndexBinding|undefined,error:unknown){
+    if(!binding)return
+    verifiedTargets.delete(binding.folderId);signatures.delete(binding.folderId)
+    const e=error as {code?:string;message?:string}
+    if(['INDEX_EDITED','INDEX_OCCUPIED','INDEX_MOVED','INDEX_MISSING','READ_ONLY'].includes(e.code??''))
+      files.reportGeneratedIssue(binding.docId,e.message)
+  }
   async function reconcile(force=false){
-    const {index,journal}=files.directoryContext()
+    const {journal}=files.directoryContext()
     if(!journal.generatedIndexDocs.size||(!force&&files.directoryGeneration===generation))return
     if(files.directoryGeneration!==generation)retries=0
     generation=files.directoryGeneration
-    const cat=index.list(),folderPaths=new Map<string,string>(),groups=new Map<string,string[]>()
-    for(const root of cat.roots)if(root.online&&root.folderId)folderPaths.set(root.folderId,'')
-    for(const folder of cat.folders)if(folder.folderId)folderPaths.set(folder.folderId,folder.path)
-    for(const entry of [...cat.docs,...cat.folders]){
-      const key=entry.rootId+'\0'+parent(entry.path)
-      const group=groups.get(key)??[]
-      group.push(entry.path+('docId' in entry?'#'+entry.docId:'/'+entry.folderId));groups.set(key,group)
-    }
-    const order=journal.preferences()?.order??{}
-    for(const binding of journal.generatedIndexes()){
+    const tree=snapshot()
+    // Direct child target availability is resolved after its own synchronization,
+    // never by constructing a speculative same-name .md path.
+    const active=journal.generatedIndexes().map(binding=>({binding,node:tree.folders.get(binding.folderId)}))
+      .filter(row=>row.node!==undefined).sort((a,b)=>b.node!.path.split('/').length-a.node!.path.split('/').length||b.node!.path.length-a.node!.path.length)
+    for(const {binding,node} of active){
       if(stopped)break
-      const rel=folderPaths.get(binding.folderId)
-      if(rel===undefined)continue // offline or removed folder; never create
-      const current=cat.docs.find(d=>d.docId===binding.docId);
-      const mark=JSON.stringify([rel,current?.mtimeNs,current?.size,groups.get(binding.rootId+'\0'+rel)?.sort(),order['in:'+binding.rootId+(rel?'/'+rel:'')]])
-      if(signatures.get(binding.folderId)===mark&&!journal.blocked.has(binding.docId))continue
+      const rel=node!.path,current=tree.docs.get(binding.docId)
+      const links=childrenOf(binding.rootId,rel,tree)
+      const mark=JSON.stringify([rel,current?.path,current?.mtimeNs,current?.size,links])
+      if(signatures.get(binding.folderId)===mark&&verifiedTargets.get(binding.folderId)?.docId===binding.docId&&!journal.blocked.has(binding.docId))continue
       try{
         if(journal.blocked.has(binding.docId))await recoverMoved(binding,rel)
-        await synchronize(binding,rel);signatures.set(binding.folderId,mark);files.reportGeneratedIssue(binding.docId)
+        await synchronize(binding,rel,tree);signatures.set(binding.folderId,mark);files.reportGeneratedIssue(binding.docId)
       }catch(e){
-        const code=(e as {code?:string}).code??''
-        if(['INDEX_EDITED','INDEX_OCCUPIED','INDEX_MOVED'].includes(code))files.reportGeneratedIssue(binding.docId,(e as Error).message)
-        if(transient.has(code))retry()
+        reportProblem(binding,e)
+        if(transient.has((e as {code?:string}).code??''))retry()
       }
     }
   }
+  async function runExplicit<T>(operation:()=>Promise<T>){
+    if(explicitBusy)fail(429,'INDEX_BUSY','已有目录索引任务正在进行，请稍后重试。')
+    explicitBusy=true;clearTimeout(timer);timer=undefined
+    try{
+      await sweep
+      // Only one full scan at explicit task start. Child publication updates
+      // its own catalog entry immediately; queued watcher events are coalesced.
+      await files.libraryTask(async index=>index.reconcile())
+      return await operation()
+    }finally{explicitBusy=false;pending=false;schedule(true)}
+  }
+  async function walk(input:Address,tree:Tree,out:Summary,visited:Set<string>,update:boolean,top=false){
+    if(visited.has(input.folderId))return
+    visited.add(input.folderId)
+    const {journal}=files.directoryContext()
+    let plan:Awaited<ReturnType<typeof planCreation>>
+    try{
+      const binding=journal.generatedIndex(input.folderId)
+      if(binding&&journal.blocked.has(binding.docId))await recoverMoved(binding,input.path)
+      plan=await planCreation(input,tree)
+      if(plan.kind==='existing'&&!update){out.skippedCount++;return}
+    }catch(e){
+      reportProblem(journal.generatedIndex(input.folderId),e)
+      if(top)throw e
+      recordFailure(out,input.root,input.path,e);return
+    }
+    // The tree is the exact initial filtered catalog, rather than an unchecked
+    // filesystem recursion. Every visited node is still validated physically.
+    const folders=tree.groups.get(scoped(input.root,input.path))?.folders??[]
+    for(const child of folders){
+      if(stopped)break
+      if(!child.folderId){recordFailure(out,child.rootId,child.path,Object.assign(new Error('无法确认子目录物理身份。'),{statusCode:409,code:'DIRECTORY_CHANGED'}));continue}
+      await walk({root:child.rootId,path:child.path,folderId:child.folderId},tree,out,visited,update)
+    }
+    try{
+      if(plan.kind==='existing'){
+        if(await synchronize(plan.binding,input.path,tree))out.updatedCount++;else out.skippedCount++
+        files.reportGeneratedIssue(plan.binding.docId)
+      }else{
+        const result=await generateOne(input,tree)
+        if(result.created)out.createdCount++;else out.skippedCount++
+      }
+    }catch(e){reportProblem(journal.generatedIndex(input.folderId),e);recordFailure(out,input.root,input.path,e)}
+  }
   function schedule(force=false){
     if(stopped||!files.directoryContext().journal?.generatedIndexDocs.size)return
-    if(sweep){pending=true;return}
+    if(explicitBusy||sweep){pending=true;return}
     if(timer||(!force&&generation===files.directoryGeneration))return
     timer=setTimeout(()=>{timer=undefined;sweep=reconcile(force).catch(()=>{}).finally(()=>{sweep=undefined;if(pending){pending=false;schedule(true)}})},350)
     timer.unref()
@@ -290,7 +419,42 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
   app.addHook('onClose',async()=>{stopped=true;clearTimeout(timer);clearTimeout(retryTimer);await sweep})
   app.post('/api/library/directory-page',async req=>{
     const input=request.parse(req.body)
-    try{const result=await generate(input);schedule(true);return result}catch(e){if((e as {statusCode?:number}).statusCode)throw e;return fileError(e)}
+    try{
+      return await runExplicit(async()=>{
+        const tree=snapshot(),out=summary()
+        await walk(input,tree,out,new Set(),false,true)
+        const binding=files.directoryContext().journal.generatedIndex(input.folderId),verified=verifiedTargets.get(input.folderId)
+        const generated=!!binding&&verified?.docId===binding.docId
+        return {...out,root:input.root,path:input.path,folderId:input.folderId,title:input.path?path.posix.basename(input.path):path.basename(cfg.roots.find(r=>r.id===input.root)!.path),
+          generated,canGenerate:!generated,...(generated?{indexDocId:binding!.docId}:{}),children:childrenOf(input.root,input.path,tree)}
+      })
+    }catch(e){if((e as {statusCode?:number}).statusCode)throw e;return fileError(e)}
   })
-  return {schedule:()=>schedule(true)}
+  app.post('/api/library/directory-indexes/update',async()=>{
+    try{
+      return await runExplicit(async()=>{
+        const tree=snapshot(),out=summary(),visited=new Set<string>(),{journal,index}=files.directoryContext()
+        const known=journal.generatedIndexes().flatMap(binding=>{
+          const node=tree.folders.get(binding.folderId)
+          if(node)return [node]
+          const w=index.witnessOf(binding.docId),root=cfg.roots.find(r=>r.id===binding.rootId)
+          const relative=w&&root?path.relative(root.path,path.dirname(w.filename)).split(path.sep).join('/'):''
+          recordFailure(out,binding.rootId,relative,Object.assign(new Error('原管理目录不存在、未连接或身份尚未确认。'),{statusCode:409,code:'INDEX_MISSING'}))
+          return []
+        })
+        const managed=new Set(known.map(n=>scoped(n.root,n.path)))
+        const ancestors=known.filter(n=>{
+          let p=n.path
+          while(p){p=parent(p);if(managed.has(scoped(n.root,p)))return false}
+          return true
+        })
+        for(const node of ancestors)await walk(node,tree,out,visited,true)
+        // An invalid ancestor must not suppress another independently managed
+        // descendant. Only its own already-authorized branch remains eligible.
+        for(const node of known)if(!visited.has(node.folderId))await walk(node,tree,out,visited,true)
+        return out
+      })
+    }catch(e){if((e as {statusCode?:number}).statusCode)throw e;return fileError(e)}
+  })
+  return {schedule:()=>schedule(true),pendingFor:(ids:string[])=>ids.flatMap(id=>{const task=activeSyncs.get(id);return task?[task]:[]})}
 }

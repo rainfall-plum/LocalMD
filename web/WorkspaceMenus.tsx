@@ -59,12 +59,12 @@ function FolderActions({folder,identity,run,info}:{folder:Folder;identity?:strin
   const disabled=!folder.id||!share.data||share.busy||!!share.data.inherited||!folder.online
   const actual=folderAt(ws.catalog,{root:folder.rootId,path:folder.path})
   const index=actual?.boundIndex,match=!!identity&&actual?.folderId===identity
-  const creating=ws.generatingDirectory(identity)
+  const creating=ws.generatingDirectory(identity)||ws.directoryMaintenanceBusy
   return <>
     <div className="menu-caption" title={folder.key}>{folder.label}</div>
     <button role="menuitem" disabled={!folder.online||!actual} onClick={()=>run(()=>void ws.openFolder({root:folder.rootId,path:folder.path,folderId:identity}))}><FolderOpen/>打开目录页</button>
-    <button role="menuitem" disabled={!actual?.writable||!match||!!index||creating} onClick={()=>run(()=>void ws.generateIndex({root:folder.rootId,path:folder.path,folderId:identity}))}>
-      <FileText/>{index?'生成目录索引（已生成）':creating?'正在生成目录索引…':'生成目录索引'}
+    <button role="menuitem" title={actual?.issue??'递归生成本目录及尚未生成索引的子目录；已有索引的分支不重复生成'} disabled={!actual?.writable||!match||!!index||creating} onClick={()=>run(()=>void ws.generateIndex({root:folder.rootId,path:folder.path,folderId:identity}))}>
+      <FileText/>{index?(actual?.issue?'生成目录索引（需核对）':'生成目录索引（已生成）'):creating?(ws.directoryMaintenanceBusy?'正在更新目录索引…':'正在递归生成目录索引…'):'生成目录索引'}
     </button>
     <button role="menuitem" onClick={()=>run(info)}><Folder/>目录信息</button>
     <button role="menuitem" onClick={()=>run(()=>void copyValue(folder.label))}><Clipboard/>复制目录名称</button>

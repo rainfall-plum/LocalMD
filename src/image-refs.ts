@@ -15,7 +15,26 @@ function bracketPairs(line: string) {
 // Markdown backslashes only escape ASCII punctuation, never ordinary letters.
 const decodeDestination = (s: string) => s.replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
 
-export const imageReadPath = (path: string) => path.replace(/%(?![0-9a-f]{2})/gi, '%25')
+// RFC-style image fragment for the display preference of one newly pasted
+// reference. The physical content-addressed image stays byte-identical. Only
+// this exact suffix on the archive naming scheme is presentation metadata;
+// ordinary filenames (including encoded #) and all path checks are unchanged.
+const pasteScaleSuffix='#localmd-scale=85'
+function isManagedReference(path:string){
+  if(/^localmd-asset:[0-9a-f]{64}$/.test(path))return true
+  if(/[?#\r\n\\]/.test(path)||/^(?:[a-z][\w+.-]*:|\/)/i.test(path))return false
+  const entry=path.match(/(?:^|\/)([0-9a-f]{2})\/([0-9a-f]{64})\.(?:png|gif|webp|jpe?g)$/)
+  return Boolean(entry&&entry[2].startsWith(entry[1]))
+}
+export function hasPastedImageScale(path:string){
+  return path.endsWith(pasteScaleSuffix)&&isManagedReference(path.slice(0,-pasteScaleSuffix.length))
+}
+export function withPastedImageScale(path:string){
+  return isManagedReference(path)?path+pasteScaleSuffix:path
+}
+export const imageReadPath = (path: string) =>
+  (hasPastedImageScale(path)?path.slice(0,-pasteScaleSuffix.length):path).replace(/%(?![0-9a-f]{2})/gi, '%25')
+
 // The iframe preserves raw editor markup in data-lmd-src: normalize only the
 // resource request. Never rewrite the Markdown, the DOM attribute or labels.
 export const renderedImageReadPath = (path: string) => imageReadPath(decodeDestination(path))
@@ -154,7 +173,7 @@ export function imageTargets(source: string) {
 
 export function replaceImage(source: string, path: string, next: string) {
   for (const target of imageTargets(source)) {
-    if (target.path === path) source = source.slice(0, target.start) + next + source.slice(target.end)
+    if (target.path === path) source = source.slice(0, target.start) + (hasPastedImageScale(path)?withPastedImageScale(next):next) + source.slice(target.end)
   }
   return source
 }

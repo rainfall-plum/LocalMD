@@ -1,7 +1,7 @@
 import {test,expect,vi} from 'vitest'
 import path from 'node:path'
 import {tmpdir} from 'node:os'
-import {mkdtemp,mkdir,readFile,writeFile,rename,unlink,rm,stat,readdir,realpath,utimes} from 'node:fs/promises'
+import {mkdtemp,mkdir,readFile,writeFile,rename,unlink,rm,stat,readdir,realpath,utimes,symlink} from 'node:fs/promises'
 import * as fs from 'node:fs/promises'
 import * as filesystem from '../src/storage/files'
 import {loadConfig} from '../src/config'
@@ -78,7 +78,7 @@ test('real collation ties have deterministic raw name order despite mtime, and e
    const response=await create(call);expect(response.statusCode,response.body).toBe(200)
    const file=path.join(g,'Group.md'),original=await readFile(file,'utf8'),id=response.json().indexDocId
    const links=Array.from(original.matchAll(/^- \[(.*)\]\(\.\/([^)]*)\)$/gm))
-   expect(links.map(m=>decodeURIComponent(m[2]))).toEqual(['Sub/',...expected])
+   expect(links.map(m=>decodeURIComponent(m[2]))).toEqual(['Sub/Sub.md',...expected])
    for(const [,label,encoded] of links.slice(1)){
      const name=decodeURIComponent(encoded)
      // In CommonMark link text escaped punctuation is literal. Decode this
@@ -110,7 +110,7 @@ test('manual-only generation, exact sidebar ordering, links, file operations, re
    const id=first.json().indexDocId,meta=(await catalog(call)).docs.find((d:any)=>d.docId===id)
    expect(meta).toMatchObject({generatedIndex:true,generatedFolderId:folder.folderId,access:'read'})
    const raw=await readFile(file,'utf8'),mtime=(await stat(file,{bigint:true})).mtimeNs
-   expect(raw).toContain('# Group\n\n- [Sub](./Sub/)\n- [A.md](./A.md)\n- [B.md](./B.md)')
+   expect(raw).toContain('# Group\n\n- [Sub](./Sub/Sub.md)\n- [A.md](./A.md)\n- [B.md](./B.md)')
    for(const match of raw.matchAll(/\]\(\.\/([^)]*)\)/g))expect(await stat(path.join(g,decodeURIComponent(match[1])))).toBeTruthy()
    const second=await create(call);expect(second.json().indexDocId).toBe(id);expect((await stat(file,{bigint:true})).mtimeNs).toBe(mtime)
    expect((await call('GET','/docs/'+id)).json().access).toBe('read')
@@ -123,7 +123,7 @@ test('manual-only generation, exact sidebar ordering, links, file operations, re
      expect((await call('POST','/library/files',{root:'root',action,source:'Group/Group.md',target:'Group/Other.md',expectedDocId:id})).statusCode).toBe(409)
    const prefs=await call('PUT','/library/settings',{revision:0,order:{'in:root/Group':['f:'+b.docId,'f:'+id,'d:root/Group/Sub','f:'+a.docId]},pinned:null,pinnedAt:0,favorites:[],tabs:[]})
    expect(prefs.statusCode,prefs.body).toBe(200)
-   await waitFor(async()=>(await readFile(file,'utf8')).includes('- [B.md](./B.md)\n- [Sub](./Sub/)\n- [A.md](./A.md)'))
+   await waitFor(async()=>(await readFile(file,'utf8')).includes('- [B.md](./B.md)\n- [Sub](./Sub/Sub.md)\n- [A.md](./A.md)'))
    expect((await call('GET','/library/settings')).json().value.order['in:root/Group']).not.toContain('f:'+id)
    const op=(action:string,source:string,target?:string)=>call('POST','/library/files',{root:'root',action,source,target})
    const rr=await op('rename','Group/A.md','Group/A 新名.md');expect(rr.statusCode,rr.body).toBe(200)
@@ -236,7 +236,7 @@ test('empty and root indexes only on demand; external parent collision preserves
    const e=await create(call,'Group/Sub');expect(e.statusCode,e.body).toBe(200)
    expect(await readFile(emptyFile,'utf8')).toMatch(/# Sub\n\n$/)
    const rootResponse=await create(call,'');expect(rootResponse.statusCode,rootResponse.body).toBe(200)
-   expect(await readFile(path.join(root,'notes.md'),'utf8')).toContain('- [Group](./Group/)')
+   expect(await readFile(path.join(root,'notes.md'),'utf8')).toContain('- [Group](./Group/Group.md)')
    const response=await create(call);expect(response.statusCode,response.body).toBe(200)
    const id=response.json().indexDocId
    // Confirm the generated index's settled revision before capturing bytes.
@@ -303,3 +303,194 @@ test.skipIf(process.platform!=='win32')('native link publication followed by tem
    }finally{hook.mockImplementation(actual)}
  })
 },45000)
+
+
+test('recursive generation stops valid existing branches; update completes only managed subtrees, bottom-up, with real child links and partial failures',async()=>{
+ await fixture(async({tmp,root,cfg,call,start,stop})=>{
+   const group=path.join(root,'Group'),sub=path.join(group,'Sub'),outside=path.join(tmp,'outside')
+   const prior=await create(call,'Group/Sub');expect(prior.statusCode,prior.body).toBe(200)
+   const childId=prior.json().indexDocId,childIndex=path.join(sub,'Sub.md')
+   await mkdir(path.join(sub,'NewDeep','Leaf'),{recursive:true})
+   await mkdir(path.join(group,'Tree','Mid'),{recursive:true});await mkdir(path.join(group,'Empty'))
+   await mkdir(path.join(group,'Same','Untouched'),{recursive:true})
+   await writeFile(path.join(group,'Same','Same.md'),'ordinary original')
+   await mkdir(path.join(group,'Legacy','Untouched'),{recursive:true})
+   const retired='<!-- localmd:page-v1 old -->\nlegacy prose';await writeFile(path.join(group,'Legacy','Legacy.md'),retired)
+   await mkdir(outside);await symlink(outside,path.join(group,'Outside link'),process.platform==='win32'?'junction':'dir')
+   const excluded=cfg.scan.excludeDirs[0]
+   if(excluded){await mkdir(path.join(group,excluded));await writeFile(path.join(group,excluded,'secret.md'),'ignored')}
+   await mkdir(path.join(root,'Independent','Leaf'),{recursive:true})
+   const ordinary=await readFile(path.join(group,'A.md')),ordinaryTime=(await stat(path.join(group,'A.md'),{bigint:true})).mtimeNs
+   const order:string[]=[]
+   const actual=filesystem.durableCreate
+   const hook=vi.spyOn(filesystem,'durableCreate').mockImplementation(async(...args)=>{
+     await actual(...args)
+     if(args[0].startsWith(root)&&Buffer.from(args[1]).toString('utf8').startsWith('<!-- localmd:directory-index-v1 '))order.push(path.relative(root,args[0]).split(path.sep).join('/'))
+   })
+   try{
+     const first=await create(call)
+     expect(first.statusCode,first.body).toBe(200)
+     const v=first.json();expect(v).toMatchObject({createdCount:4,skippedCount:1,failedCount:2,conflictCount:2,complete:false,generated:true})
+     expect(v.failures.map((f:any)=>f.path).sort()).toEqual(['Group/Legacy','Group/Same'])
+     expect(order.at(-1)).toBe('Group/Group.md');expect(order.indexOf('Group/Tree/Mid/Mid.md')).toBeLessThan(order.indexOf('Group/Tree/Tree.md'))
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).toContain('[Sub](./Sub/Sub.md)')
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).toContain('[Tree](./Tree/Tree.md)')
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).toContain('[Empty](./Empty/Empty.md)')
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).toContain('[Same](./Same/)')
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).not.toContain('./Same/Same.md')
+     expect(await readFile(path.join(group,'Legacy','Legacy.md'),'utf8')).toBe(retired)
+     for(const missing of [path.join(sub,'NewDeep','NewDeep.md'),path.join(group,'Same','Untouched','Untouched.md'),path.join(root,'notes.md'),path.join(root,'Independent','Independent.md'),path.join(outside,'Outside link.md')])
+       await expect(stat(missing)).rejects.toMatchObject({code:'ENOENT'})
+     if(excluded)await expect(stat(path.join(group,excluded,excluded+'.md'))).rejects.toMatchObject({code:'ENOENT'})
+     await waitFor(async()=>(await readFile(childIndex,'utf8')).includes('[NewDeep](./NewDeep/)'))
+     expect((await catalog(call)).docs.find((d:any)=>d.docId===childId)?.generatedIndex).toBe(true)
+     // An already-manual valid descendant is not recreated by the parent
+     // operation. Explicit update, however, visits the managed branch.
+     await mkdir(path.join(group,'Extra','Leaf'),{recursive:true})
+     order.length=0
+     const update=await call('POST','/library/directory-indexes/update')
+     expect(update.statusCode,update.body).toBe(200)
+     const result=update.json();expect(result).toMatchObject({createdCount:4,failedCount:2,conflictCount:2,complete:false})
+     expect(result.updatedCount).toBeGreaterThanOrEqual(2)
+     expect(order.indexOf('Group/Sub/NewDeep/Leaf/Leaf.md')).toBeLessThan(order.indexOf('Group/Sub/NewDeep/NewDeep.md'))
+     expect(order.indexOf('Group/Extra/Leaf/Leaf.md')).toBeLessThan(order.indexOf('Group/Extra/Extra.md'))
+     expect(await readFile(childIndex,'utf8')).toContain('[NewDeep](./NewDeep/NewDeep.md)')
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).toContain('[Extra](./Extra/Extra.md)')
+     await expect(stat(path.join(root,'Independent','Independent.md'))).rejects.toMatchObject({code:'ENOENT'})
+     await expect(stat(path.join(root,'notes.md'))).rejects.toMatchObject({code:'ENOENT'})
+     const treeFile=path.join(group,'Tree','Tree.md'),altered=(await readFile(treeFile,'utf8'))+'\nUSER added content'
+     await writeFile(treeFile,altered)
+     await waitFor(async()=>(await readFile(path.join(group,'Group.md'),'utf8')).includes('[Tree](./Tree/)'))
+     const partial=await call('POST','/library/directory-indexes/update')
+     expect(partial.statusCode,partial.body).toBe(200);expect(partial.json()).toMatchObject({createdCount:0,conflictCount:3,failedCount:3,complete:false})
+     expect(await readFile(treeFile,'utf8')).toBe(altered)
+     expect(await readFile(path.join(group,'Same','Same.md'),'utf8')).toBe('ordinary original')
+     expect(await readFile(path.join(group,'A.md'))).toEqual(ordinary);expect((await stat(path.join(group,'A.md'),{bigint:true})).mtimeNs).toBe(ordinaryTime)
+     // A closed-service move and rename: existing generated identities follow
+     // the actual physical folders. A new folder remains a directory link
+     // until another explicit update.
+     const ids=(await catalog(call)).docs
+     const extraId=ids.find((d:any)=>d.path==='Group/Extra/Extra.md').docId,deepId=ids.find((d:any)=>d.path==='Group/Sub/NewDeep/NewDeep.md').docId
+     await stop()
+     await nativeMove(path.join(group,'Extra'),path.join(group,'Renamed Extra'))
+     await nativeMove(path.join(sub,'NewDeep'),path.join(group,'Empty','NewDeep'))
+     await mkdir(path.join(group,'Fresh'));await nativeMove(path.join(group,'A.md'),path.join(group,'A renamed.md'))
+     await start()
+     await waitFor(async()=>(await readFile(path.join(group,'Group.md'),'utf8')).includes('[Renamed Extra](./Renamed%20Extra/Renamed%20Extra.md)'))
+     await waitFor(async()=>(await readFile(path.join(group,'Empty','Empty.md'),'utf8')).includes('[NewDeep](./NewDeep/NewDeep.md)'))
+     await waitFor(async()=>(await readFile(childIndex,'utf8')).includes('NewDeep')===false)
+     const latest=(await catalog(call)).docs
+     expect(latest.find((d:any)=>d.docId===extraId)?.path).toBe('Group/Renamed Extra/Renamed Extra.md')
+     expect(latest.find((d:any)=>d.docId===deepId)?.path).toBe('Group/Empty/NewDeep/NewDeep.md')
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).toContain('[Fresh](./Fresh/)')
+     await expect(stat(path.join(group,'Fresh','Fresh.md'))).rejects.toMatchObject({code:'ENOENT'})
+     expect(await readFile(path.join(group,'A renamed.md'))).toEqual(ordinary)
+     const final=await call('POST','/library/directory-indexes/update');expect(final.statusCode,final.body).toBe(200)
+     expect(final.json()).toMatchObject({createdCount:1,failedCount:3})
+     expect(await readFile(path.join(group,'Group.md'),'utf8')).toContain('[Fresh](./Fresh/Fresh.md)')
+   }finally{hook.mockRestore()}
+ })
+},120000)
+
+test('no managed index tree: explicit update is a no-op and overlapping explicit requests cannot race',async()=>{
+ await fixture(async({root,call})=>{
+   const untouched=await call('POST','/library/directory-indexes/update')
+   expect(untouched.statusCode,untouched.body).toBe(200)
+   expect(untouched.json()).toMatchObject({createdCount:0,updatedCount:0,skippedCount:0,failedCount:0,complete:true})
+   await expect(stat(path.join(root,'notes.md'))).rejects.toMatchObject({code:'ENOENT'})
+   const actual=filesystem.durableCreate,file=path.join(root,'Group','Sub','Sub.md')
+   let reached!:()=>void,release!:()=>void
+   const ready=new Promise<void>(r=>{reached=r}),gate=new Promise<void>(r=>{release=r})
+   const hook=vi.spyOn(filesystem,'durableCreate').mockImplementation(async(...args)=>{await actual(...args);if(args[0]===file){reached();await gate}})
+   const first=create(call)
+   try{
+     await Promise.race([ready,first.then(r=>{throw Error('recursive request completed too early '+r.body)})])
+     expect((await call('POST','/library/directory-indexes/update')).statusCode).toBe(429)
+     const other=await create(call);expect(other.statusCode,other.body).toBe(429)
+     // The first descendant exists on disk but is still private/unpublished.
+     expect((await catalog(call)).docs.some((d:any)=>d.path==='Group/Sub/Sub.md')).toBe(false)
+     await expect(stat(path.join(root,'Group','Group.md'))).rejects.toMatchObject({code:'ENOENT'})
+     release()
+     const result=await first;expect(result.statusCode,result.body).toBe(200);expect(result.json()).toMatchObject({createdCount:2,complete:true})
+     expect(await readFile(path.join(root,'Group','Group.md'),'utf8')).toContain('[Sub](./Sub/Sub.md)')
+   }finally{release();await first.catch(()=>{});hook.mockRestore()}
+ })
+},25000)
+
+
+test('folder rename waits only for a proven generated-index sync, never an ordinary active editor lease',async()=>{
+ await fixture(async({root,call})=>{
+   const created=await create(call);expect(created.statusCode,created.body).toBe(200)
+   const id=created.json().indexDocId,cat=await catalog(call),ordinary=cat.docs.find((d:any)=>d.path==='Group/A.md').docId
+   const ordinaryBytes=await readFile(path.join(root,'Group','A.md'))
+   const lease=await call('POST','/docs/'+ordinary+'/lease',{action:'acquire',tabId:'real-editor'})
+   expect(lease.statusCode,lease.body).toBe(200)
+   const actual=Storage.prototype.readGeneratedIndex
+   let reached!:()=>void,release!:()=>void,blocked=false
+   const ready=new Promise<void>(r=>{reached=r}),gate=new Promise<void>(r=>{release=r})
+   const hook=vi.spyOn(Storage.prototype,'readGeneratedIndex').mockImplementation(async function(this:Storage,docId:string){
+     const result=await actual.call(this,docId)
+     if(docId===id&&!blocked){blocked=true;reached();await gate}
+     return result
+   })
+   const renameFolder=()=>call('POST','/library/files',{root:'root',action:'rename',source:'Group',target:'Moved'})
+   let pending:Promise<Receipt>|undefined
+   try{
+     await writeFile(path.join(root,'Group','New.md'),'manual ordinary child')
+     await ready
+     // The true editor conflict must return without waiting even though an
+     // internal derived-index reservation is concurrently blocked.
+     const denied=await Promise.race([renameFolder(),new Promise<never>((_,reject)=>setTimeout(()=>reject(Error('real lease was waited on')),700))])
+     expect(denied.statusCode,denied.body).toBe(409)
+     expect((await call('POST','/docs/'+ordinary+'/lease',{action:'release',tabId:'real-editor',token:lease.json().token})).statusCode).toBe(200)
+     let returned=false
+     pending=renameFolder();void pending.then(()=>{returned=true})
+     await new Promise(r=>setTimeout(r,80));expect(returned).toBe(false)
+     release()
+     const moved=await pending;expect(moved.statusCode,moved.body).toBe(200)
+     await waitFor(async()=>(await readFile(path.join(root,'Moved','Moved.md'),'utf8')).includes('[New.md]'))
+     expect(await readFile(path.join(root,'Moved','A.md'))).toEqual(ordinaryBytes)
+     await waitFor(async()=>{const doc=(await catalog(call)).docs.find((d:any)=>d.docId===id);return doc?.path==='Moved/Moved.md'})
+     const current=await call('GET','/docs/'+id);expect(current.statusCode,current.body).toBe(200)
+   }finally{release();await pending?.catch(()=>{});hook.mockRestore()}
+ })
+},30000)
+
+
+test('folder replacement during generated-sync wait is rejected using the original physical directory identity',async()=>{
+ await fixture(async({root,call})=>{
+   const created=await create(call);expect(created.statusCode,created.body).toBe(200)
+   const id=created.json().indexDocId,original=path.join(root,'Group'),elsewhere=path.join(root,'Elsewhere')
+   const before=await readFile(path.join(original,'B.md'))
+   const actual=Storage.prototype.readGeneratedIndex
+   let reached!:()=>void,release!:()=>void,blocked=false
+   const ready=new Promise<void>(r=>{reached=r}),gate=new Promise<void>(r=>{release=r})
+   const hook=vi.spyOn(Storage.prototype,'readGeneratedIndex').mockImplementation(async function(this:Storage,docId:string){
+     const result=await actual.call(this,docId)
+     if(docId===id&&!blocked){blocked=true;reached();await gate}
+     return result
+   })
+   const storage=Storage.prototype as unknown as {libraryTask:(action:any)=>Promise<any>},libraryTask=storage.libraryTask
+   let waiting!:()=>void
+   const waitingForIndex=new Promise<void>(r=>{waiting=r})
+   const queueHook=vi.spyOn(storage,'libraryTask').mockImplementation(function(this:Storage,action){
+     const task=libraryTask.call(this,action)
+     void task.catch(e=>{if(e.code==='INDEX_SYNC_BUSY')waiting()})
+     return task
+   })
+   let pending:Promise<Receipt>|undefined
+   try{
+     await writeFile(path.join(original,'New.md'),'new child');await ready
+     pending=call('POST','/library/files',{root:'root',action:'rename',source:'Group',target:'Wrong'})
+     await Promise.race([waitingForIndex,pending.then(r=>{throw Error('rename completed before sync wait '+r.body)})])
+     await nativeMove(original,elsewhere);await mkdir(original)
+     await writeFile(path.join(original,'survivor.md'),'different folder must not move')
+     release()
+     const denied=await pending;expect(denied.statusCode,denied.body).toBe(409);expect(denied.json().code).toBe('SOURCE_CHANGED')
+     await expect(stat(path.join(root,'Wrong'))).rejects.toMatchObject({code:'ENOENT'})
+     expect(await readFile(path.join(original,'survivor.md'),'utf8')).toBe('different folder must not move')
+     expect(await readFile(path.join(elsewhere,'B.md'))).toEqual(before)
+     await waitFor(async()=>(await readFile(path.join(elsewhere,'Elsewhere.md'),'utf8')).includes('[New.md]'))
+   }finally{release();await pending?.catch(()=>{});hook.mockRestore();queueHook.mockRestore()}
+ })
+},30000)

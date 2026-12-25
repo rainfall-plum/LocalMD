@@ -6,6 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
+import sharp from 'sharp'
+import {createHash} from 'node:crypto'
 import { loadConfig } from '../src/config'
 import { createServer } from '../src/server'
 import { LanPolicy } from '../src/lan-policy'
@@ -38,7 +40,7 @@ function request(url,{method='GET',headers={},body,localAddress='127.0.0.1',ca}=
     const req=c.request(url,{method,headers,localAddress,ca,agent:false},r=>{
       const chunks=[];r.on('data',b=>chunks.push(b));r.on('error',rej);r.on('end',()=>{
         const text=Buffer.concat(chunks).toString()
-        res({status:r.statusCode,headers:r.headers,text,json:()=>JSON.parse(text)})
+        res({status:r.statusCode,headers:r.headers,text,bytes:Buffer.concat(chunks),json:()=>JSON.parse(text)})
       })
     })
     req.setTimeout(7000,()=>req.destroy(Error('deadline')));req.on('error',rej);req.end(body)
@@ -50,6 +52,7 @@ async function wait(fn){
   while(Date.now()<limit){if(await fn())return;await new Promise(r=>setTimeout(r,80))}
   throw Error('expected listener state not observed')
 }
+let scaledImage,scaledPath,hiddenPath
 let dir,cfg,owner,ownerURL,guestURL,credentials,name,did
 async function start(){
   owner=await createServer(cfg)
@@ -76,6 +79,18 @@ beforeAll(async()=>{
   cfg.roots=[{id:'fixture',path:noteDir,access:'edit'}]
   cfg.storage={...cfg.storage,stateDir:path.join(dir,'state'),imageDir:path.join(dir,'images')}
   cfg.lan={host:'127.0.0.2',port:await port('127.0.0.2'),sharesFile:path.join(dir,'share.yaml')}
+  // One exact archive referenced only with the display fragment, and another
+  // valid archive deliberately not published by the document.
+  scaledImage=await sharp({create:{width:13,height:7,channels:3,background:'#426e83'}}).png().toBuffer()
+  const hidden=await sharp({create:{width:13,height:7,channels:3,background:'#814262'}}).png().toBuffer()
+  for(const [buf,published] of [[scaledImage,true],[hidden,false]]){
+    const sha=createHash('sha256').update(buf).digest('hex'),folder=path.join(cfg.storage.imageDir,sha.slice(0,2))
+    await mkdir(folder,{recursive:true});await writeFile(path.join(folder,sha+'.png'),buf)
+    const ref='localmd-asset:'+sha
+    if(published)scaledPath=ref;else hiddenPath=ref
+  }
+  await writeFile(path.join(noteDir,name),'# Published\nJust this document.\n\n![Scaled]('+scaledPath+'#localmd-scale=85)\n')
+
   cfg.plantuml.enabled=false
   ownerURL='http://127.0.0.1:'+cfg.server.port;guestURL='http://127.0.0.2:'+cfg.lan.port
   await start()
@@ -94,6 +109,14 @@ test('opt-in, direct host redirect, visitor/owner boundaries, persistence and ma
   expect(shown.docs.map(d=>d.path)).toEqual([name])
   const read=(await request(guestURL+'/api/visitor/docs/'+did)).json()
   expect(read.text).toContain('Just this document.')
+  const imageURL=guestURL+'/api/visitor/docs/'+did+'/images?path='
+  expect(read.text).toContain(scaledPath+'#localmd-scale=85')
+  const image=await request(imageURL+encodeURIComponent(scaledPath))
+  expect(image.status).toBe(200)
+  expect(image.bytes).toEqual(scaledImage)
+  expect((await request(imageURL+encodeURIComponent(hiddenPath))).status).toBe(404)
+  expect((await request(imageURL+encodeURIComponent(scaledPath+'#localmd-scale=85'))).status).toBe(404)
+
   expect((await request(guestURL+'/api/catalog')).status).toBe(404)
   expect((await request(guestURL+'/api/lan/status')).status).toBe(404)
   expect((await request(guestURL+'/api/visitor/docs/'+did,{method:'PUT'})).status).toBe(405)
@@ -107,6 +130,7 @@ test('opt-in, direct host redirect, visitor/owner boundaries, persistence and ma
   expect((await request(guestURL+'/api/visitor/docs/'+did)).status).toBe(200)
   expect((await manage('/api/lan/docs/'+did,{shared:false})).status).toBe(200)
   expect((await request(guestURL+'/api/visitor/docs/'+did)).status).toBe(404)
+  expect((await request(imageURL+encodeURIComponent(scaledPath))).status).toBe(404)
   const policy=new LanPolicy(cfg.lan.sharesFile)
   await policy.updateEnabled(false)
   await wait(async()=>!(await canConnect(guestURL)))

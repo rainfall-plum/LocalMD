@@ -1,6 +1,18 @@
 import { type Catalog, type Entry } from './api'
 import { compareTreeNames, sortTreeRows, type Order } from './treeOrder'
 export type FolderAddress = {root:string;path:string;folderId?:string}
+export type IndexGenerationResult = {generated:boolean;indexDocId?:string;createdCount:number;updatedCount?:number;skippedCount:number;failedCount?:number;conflictCount?:number;failuresTruncated?:boolean;failures:{root:string;path:string;code:string;message:string}[];complete:boolean}
+export function generationNotice(result:IndexGenerationResult):{text:string;error:boolean}{
+  const failures=result.failures??[],created=result.createdCount??(result.generated?1:0)
+  const skipped=result.skippedCount??0,updated=result.updatedCount??0,failed=result.failedCount??failures.length
+  const error=failed>0||result.complete===false||!result.generated
+  const prefix=error?'目录索引部分完成':'目录索引生成完成'
+  const counts='生成 '+created+' 个'+(updated?'、更新 '+updated+' 个':'')+'，跳过 '+skipped+' 个'
+  const shorten=(s:string,n:number)=>s.length>n?s.slice(0,n-1)+'…':s
+  const reason=failures.slice(0,2).map(f=>shorten([f.root,f.path].filter(Boolean).join('/'),76)+'：'+shorten(f.message??f.code,108)).join('；')
+  const shown=Math.min(2,failures.length)
+  return {error,text:prefix+'：'+counts+(failed?'，失败 '+failed+' 个。'+reason+(failed>shown?'；另 '+(failed-shown)+' 个目录未完成。':''):error?'；当前目录未确认生成，请核对后重试。':'。')}
+}
 export type FolderInfo = FolderAddress & {title:string;online:boolean;writable:boolean;index?:Entry;boundIndex?:Entry;issue?:string}
 export type FolderChild = {key:string;depth:number;file:Entry;folder?:never}|{key:string;depth:number;folder:FolderAddress & {name:string};file?:never}
 const clean=(s:string)=>s.replaceAll('\\','/')

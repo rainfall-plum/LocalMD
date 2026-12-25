@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {folderAt,folderChildren,historyAddress,sameFolder} from '../web/folderView'
+import {folderAt,folderChildren,generationNotice,historyAddress,sameFolder} from '../web/folderView'
 import {reorder,sortTreeRows} from '../web/treeOrder'
 import type {Catalog,Entry} from '../web/api'
 const doc=(docId:string,path:string,meta:Partial<Entry>={}):Entry=>({docId,rootId:'lib',path,mtimeNs:'1',size:20,access:'edit',...meta})
@@ -41,6 +41,15 @@ describe('readonly directory view',()=>{
     expect(folderAt({...catalog,roots:[{...root,access:'read'}]},{root:'lib',path:'Parent'})?.writable).toBe(false)
     expect(folderAt({...catalog,folders:[]},{root:'lib',path:'Parent'})?.writable).toBe(false)
     expect(folderChildren(catalog,{...at(),online:false},{})).toEqual([])
+  })
+  it('describes recursive generation success and partial failure without claiming discarded writes',()=>{
+    const good=generationNotice({generated:true,indexDocId:'idx',createdCount:4,skippedCount:2,failures:[],complete:true})
+    expect(good).toEqual({error:false,text:'目录索引生成完成：生成 4 个，跳过 2 个。'})
+    const partial=generationNotice({generated:true,indexDocId:'idx',createdCount:3,skippedCount:1,failures:[{root:'lib',path:'Parent/Conflict',code:'COLLISION',message:'已有同名普通文档，未覆盖。' }],complete:false})
+    expect(partial.error).toBe(true);expect(partial.text).toContain('生成 3 个，跳过 1 个，失败 1 个')
+    expect(partial.text).toContain('lib/Parent/Conflict：已有同名普通文档，未覆盖。')
+    const truncated=generationNotice({generated:true,createdCount:4,skippedCount:3,failedCount:125,failuresTruncated:true,complete:false,failures:[{root:'lib',path:'X',code:'COLLISION',message:'同名'}]})
+    expect(truncated.text).toContain('失败 125 个');expect(truncated.text).toContain('另 124 个目录未完成')
   })
   it('does not persist/resolve unverified or malformed history metadata',()=>{
     expect(historyAddress({root:'lib',path:'Parent'})).toBeUndefined()

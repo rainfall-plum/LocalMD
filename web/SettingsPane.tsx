@@ -13,6 +13,7 @@ import { Panel } from './Panel'
 import { FileTools } from './LibraryFileActions'
 import { FullSearch } from './FullSearch'
 import SettingsStorage, {useLogLaunch} from './SettingsStorage'
+import SettingsDirectoryIndex from './SettingsDirectoryIndex'
 import {DocumentActions,useWorkspacePreferences,WorkspaceSettings,WritingSettings,type SettingsAction} from './SettingsWorkspace'
 
 export interface WorkspacePreferences {
@@ -239,6 +240,7 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
             </div>}
           </>}
           {category.id==='width'?<div className="settings-width-controls">{category.preferences.map(preferenceRow)}</div>:category.preferences.map(preferenceRow)}
+          {category.id==='documents'&&<SettingsDirectoryIndex/>}
           {category.id==='editor'&&<WritingSettings state={prefs} done={done}/>}
           {category.id==='workspace'&&<WorkspaceSettings state={prefs} done={done}/>}
           {category.id==='storage'&&<SettingsStorage done={done} categoryButton={()=>tabRefs.current.storage??null} setWriteBusy={setStorageBusy} logs={logs} scrollArea={content}/>}

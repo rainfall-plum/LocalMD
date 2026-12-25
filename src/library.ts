@@ -340,6 +340,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     const owner=data.editor?{...data.editor,id:data.expectedDocId!,session:req.cookies[cookieName]!}:undefined
     // Same lock ordering as save/restore: document queue first, storage
     // transaction second. Never wait for the lease queue while holding storage.
+    let retryFolderId:string|undefined,awaitingIndexes:Promise<boolean>[]=[]
     const transact=()=>files.libraryTask(async(index,journal)=>{
       await index.requireOnlineRoot(root.id)
       if(root.access!=='edit' && action!=='reveal')fail(403,'READ_ONLY','目录只读')
@@ -355,6 +356,10 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       }
       const source=data.source?relative(data.source):''
       const from=path.join(root.path,source)
+      if(retryFolderId){
+        const current=await checkRoot(from).catch(()=>undefined)
+        if(!current||directoryIdentity(root.id,current)!==retryFolderId)fail(409,'SOURCE_CHANGED','目录已发生移动或被替换，未重命名。')
+      }
       const docs=index.visibleEntries().filter(d=>d.rootId===root.id)
       const doc=docs.find(d=>d.path===source)
       // An owner form can outlive the path it was opened for. Check its
@@ -514,6 +519,16 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
           }
           if(cfg.scan.excludeDirs.some(x=>norm(x)===norm(path.basename(to))))fail(403,'EXCLUDED','目标目录已排除')
           if(folderIds)parentIdentity=identity(await checkRoot(path.dirname(from)))
+          // Only derived-index work gets a bounded foreground retry. Do not
+          // wait for an actual editor lease, or wait while holding storage.
+          if(!members.some(item=>locks.occupied(item.docId))){
+            const waiting=generatedIndexes.pendingFor(members.map(item=>item.docId))
+            if(waiting.length){
+              retryFolderId??=directoryIdentity(root.id,await checkRoot(from))
+              awaitingIndexes=waiting
+              fail(409,'INDEX_SYNC_BUSY','目录索引正在同步，请稍后重试。')
+            }
+          }
           await inspect(from)
         }
         return locks.reserve(members.map(item=>item.docId),async()=>{
@@ -663,7 +678,26 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       await index.reconcile()
       return {file:index.visibleEntries().find(d=>d.rootId===root.id && d.path===target)}
     })
-    const result=await (owner?locks.run(owner.id,transact):transact()).catch(e=>{if(e.statusCode)throw e;fileError(e)})
+    const retryStarted=Date.now()
+    const result=await (async()=>{
+      for(let attempt=0;;attempt++){
+        try{return await (owner?locks.run(owner.id,transact):transact())}
+        catch(e:any){
+          const remaining=1000-(Date.now()-retryStarted)
+          if(e?.code==='INDEX_SYNC_BUSY'&&awaitingIndexes.length&&remaining>0&&attempt<3){
+            // The transaction has exited. Re-run its full path, identity,
+            // policy and lease checks afterwards; never force a release.
+            let handle:NodeJS.Timeout|undefined
+            const completed=await Promise.race([Promise.allSettled(awaitingIndexes).then(()=>true),
+              new Promise<boolean>(resolve=>{handle=setTimeout(()=>resolve(false),remaining)})])
+            clearTimeout(handle);awaitingIndexes=[]
+            if(completed)continue
+          }
+          if(e.statusCode)throw e
+          fileError(e)
+        }
+      }
+    })()
     // Waiting for the desktop must not hold the document write queue.
     if(reveal)return openExplorer(reveal.target,reveal.select,requestedAt,log,data.presentationCheck?req.cookies[cookieName]:undefined)
     generatedIndexes.schedule()
