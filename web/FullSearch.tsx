@@ -39,8 +39,8 @@ export function FullSearch({view,done,onNavigate}:Props) {
   const recentRef=useRef(recent)
   const runningKey=useRef<string|undefined>(undefined)
   const originId=useId(),scopeId=useId(),modeLabelId=useId()
-  const dirs=useMemo(()=>[{value:'',label:'所有目录'}, ...ws.catalog.roots.map(r=>({value:r.id,label:r.id})),
-    ...(ws.catalog.folders??[]).map(f=>({value:f.rootId+'/'+f.path,label:f.rootId+'/'+f.path}))],[ws.catalog.roots,ws.catalog.folders])
+  const dirs=useMemo(()=>[{value:'',label:'所有目录',identity:'all'}, ...ws.catalog.roots.map(r=>({value:r.id,label:r.id,identity:'root:'+r.id+':'+(r.folderId??'')})),
+    ...(ws.catalog.folders??[]).map(f=>({value:f.rootId+'/'+f.path,label:f.rootId+'/'+f.path,identity:'folder:'+f.rootId+':'+(f.folderId??f.path)}))],[ws.catalog.roots,ws.catalog.folders])
   const groups=useMemo(()=>{
     const docs=new Map(ws.catalog.docs.map(f=>[f.docId,f]))
     const byId=new Map<string,{file:(typeof ws.catalog.docs)[number];hits:{hit:Hit;index:number;key:string}[]}>()

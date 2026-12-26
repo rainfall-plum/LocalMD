@@ -4,6 +4,7 @@ import net from 'node:net';import {once} from 'node:events'
 import {createHash} from 'node:crypto'
 import fs from 'node:fs/promises';import path from 'node:path';import os from 'node:os'
 import {chromium} from 'playwright';import sharp from 'sharp'
+import {parse} from 'yaml'
 import {loadConfig} from '../dist/server/config.js';import {createServer} from '../dist/server/server.js'
 
 const root=await fs.mkdtemp(path.join(os.tmpdir(),'localmd-picture-scale-')),notes=path.join(root,'notes'),file=path.join(notes,'Resize.md')
@@ -19,12 +20,12 @@ try{
     const buf=await sharp({create:{width,height,channels:3,background}}).png().toBuffer()
     pngs.push(buf);await fs.writeFile(path.join(notes,name+'.png'),buf)
   }
-  const cfg=loadConfig('localmd.example.yaml');cfg.roots=[{id:'qa',path:notes,access:'edit'}]
+  const cfg=process.platform==='win32'?loadConfig('localmd.example.yaml'):parse(await fs.readFile('localmd.example.yaml','utf8'));cfg.roots=[{id:'qa',path:notes,access:'edit'}]
   Object.assign(cfg.storage,{stateDir:path.join(root,'state'),imageDir:path.join(root,'images')})
   cfg.lan.sharesFile=path.join(root,'share.yaml');cfg.logging.enabled=false;cfg.plantuml.enabled=false;cfg.save.mode='manual';cfg.ui.mode='wysiwyg'
   const ss=net.createServer().listen(0,'127.0.0.1');await once(ss,'listening');cfg.server.port=ss.address().port;await new Promise(r=>ss.close(r))
   service=await createServer(cfg);await service.app.listen({host:'127.0.0.1',port:cfg.server.port})
-  browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'chrome'})
+  browser=await chromium.launch({headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE?{executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE}:{channel:process.env.BROWSER_CHANNEL||'chrome'})})
   ctx=await browser.newContext({viewport:{width:1440,height:900}});await ctx.grantPermissions(['clipboard-read','clipboard-write'],{origin:service.origin})
   const p=await ctx.newPage(),f=p.frameLocator('iframe.lmd-editor');p.setDefaultTimeout(9000)
   p.on('pageerror',e=>evidence.errors.push(e.message));await p.route(u=>/^https?:/.test(u.href)&&u.origin!==service.origin,r=>{evidence.errors.push('external request');return r.abort()})
@@ -80,7 +81,21 @@ try{
   await geometries('.vditor-wysiwyg',1440)
   // Scaled box and overlay must have the same hit-test coordinate system.
   const selected=wys().locator('img[data-lmd-src="'+evidence.shapes[0].asset+marker+'"]')
-  await selected.click();const overlay=f.locator('#lmd-image-selection:visible');await overlay.waitFor()
+  // Two trusted clicks ensure a prior text toolbar refresh is still queued
+  // when the image properties open. Wait past the native 200ms callback:
+  // ordinary block actions must not replace these three image fields.
+  await selected.scrollIntoViewIfNeeded()
+  const preceding=await wys().getByText('END',{exact:true}).boundingBox(),target=await selected.boundingBox()
+  assert.ok(preceding&&target&&preceding.y>84&&target.y+target.height<900,'fixture must see both ordinary text and image')
+  const scheduled=performance.now()
+  await p.mouse.click(preceding.x+Math.min(9,preceding.width/2),preceding.y+preceding.height/2)
+  await p.mouse.click(target.x+target.width/2,target.y+target.height/2)
+  const clickDelay=performance.now()-scheduled
+  assert.ok(clickDelay<190,'trusted clicks must precede the native 200ms toolbar refresh: '+clickDelay)
+  const overlay=f.locator('#lmd-image-selection:visible');await overlay.waitFor()
+  await p.waitForTimeout(280)
+  assert.equal(await f.getByRole('group',{name:'图片属性',exact:true}).locator('input').count(),3,'current image retains its actual property fields after delayed toolbar refresh')
+  evidence.checks.push('ordinary text → actual image click '+Math.round(clickDelay)+'ms, same property panel after delayed native toolbar refresh')
   const boxes=await selected.evaluate(im=>{const r=im.getBoundingClientRect(),m=document.querySelector('#lmd-image-selection').getBoundingClientRect();return {r:{x:r.x,y:r.y,w:r.width,h:r.height},m:{x:m.x,y:m.y,w:m.width,h:m.height}}})
   assert.ok(Math.abs((boxes.r.x+boxes.r.w/2)-(boxes.m.x+boxes.m.w/2))<1)
   assert.ok(Math.abs((boxes.r.y+boxes.r.h/2)-(boxes.m.y+boxes.m.h/2))<1)
@@ -95,6 +110,17 @@ try{
   await p.keyboard.press('Control+y')
   await selected.evaluate(async im=>{for(let i=0;i<60;i++){if(im.title==='My real title')return;await new Promise(r=>setTimeout(r,25))}throw Error('title redo not observed')})
 
+  // The guard is not a sticky panel mode: a normal text click still opens
+  // its normal block actions, and a different image changes the anchor.
+  await wys().getByText('END',{exact:true}).click()
+  const blockActions=f.locator('.vditor-wysiwyg .vditor-panel--none[data-lmd-action-strip]:visible')
+  await blockActions.waitFor();assert.equal(await blockActions.locator('input').count(),0)
+  const second=wys().locator('img[data-lmd-src="'+evidence.shapes[1].asset+marker+'"]')
+  await second.click()
+  await f.getByRole('group',{name:'图片属性',exact:true}).waitFor()
+  assert.equal(await f.getByRole('textbox',{name:'图片路径',exact:true}).inputValue(),evidence.shapes[1].asset+marker)
+  assert.equal(await second.evaluate(im=>im.title),'')
+  evidence.checks.push('ordinary block actions and different-image property anchor remain independent')
   await selected.click()
   assert.equal(await selected.getAttribute('data-lmd-src'),evidence.shapes[0].asset+marker)
   assert.equal(await selected.getAttribute('title'),'My real title')

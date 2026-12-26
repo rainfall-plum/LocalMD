@@ -132,6 +132,8 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #editor .vditor-preview img[src^="blob:"],#editor.locked img[src^="blob:"]{cursor:zoom-in}
 #editor .vditor-reset img[data-lmd-src]:not([src]){display:inline-block;min-width:5em;min-height:1.5em;max-width:100%;font-size:.82em;color:var(--text-muted);background:var(--bg-code)}
 #editor .vditor-reset img[data-lmd-src]:not([src])::after{content:'图片 · ' attr(alt);position:absolute;background:var(--bg-code);padding:0 .3em}
+#editor .vditor-reset img[data-lmd-image-error]:not([src])::after{content:'图片 · ' attr(alt) '（未加载）'}
+#editor .vditor-reset img[data-lmd-image-error]:not([src]):hover::after{content:attr(data-lmd-image-error);max-width:min(24em,80vw);white-space:normal;overflow-wrap:anywhere;z-index:1}
 #editor .vditor-wysiwyg__preview .language-plantuml img,#editor .vditor-wysiwyg__preview .language-puml img{pointer-events:auto}
 #editor.locked .vditor-toolbar{pointer-events:none}
 #editor.locked .vditor-toolbar>:not(.localmd-access-tools){opacity:.55}

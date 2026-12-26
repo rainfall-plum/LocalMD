@@ -2,6 +2,7 @@ import { renderedImageReadPath,hasPastedImageScale,withPastedImageScale } from '
 import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
 import {bindStandaloneImageSelection} from './image-selection'
+import {stripFoldView} from './fold-view'
 import {insertImageBlocks,insertImageSource} from './image-paste'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
@@ -17,19 +18,23 @@ import { commitCodeLanguageDraft, grammarFor } from './code-languages'
 import { editableCodeColors, tokenFragment } from './code-colors'
 import DOMPurify from 'dompurify'
 import { annotateContextPanel, fitSuggestion, installNativePopovers } from './native-popovers'
+import {preserveSelectedImagePanel} from './context-anchor'
 import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds'
 import { createPresentation } from './presentation'
 import {hasPossibleHeadingId,previewHeadingIds} from './document-anchors'
 import {changeHeadingLevels,sameHeadingDocument,type HeadingAction,type HeadingBaselineCache} from './heading-levels'
 import {adjustHeadingDom} from './heading-dom'
+import {formattedHeadingExit,watchHeadingSplit} from './heading-split'
 import type { Mode } from './Editor'
 
 type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string }
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string> & {SetHeadingID(enabled:boolean):void}
 const bridge = window as Window & typeof globalThis & {
+  localTableReplacement?: (old:Element,replacement:Element)=>void
   localFitSuggestion?: typeof fitSuggestion
   localContextPanel?: typeof annotateContextPanel
+  localPreserveSelectedImagePanel?: typeof preserveSelectedImagePanel
   localLute?: (lute: LuteMethods) => LuteMethods
   localDiagram?: (root: HTMLElement) => void
   localHighlight?: (root: HTMLElement | Document) => void
@@ -44,8 +49,13 @@ const bridge = window as Window & typeof globalThis & {
 }
 const guard = document.getElementById('guard')!
 const root = document.getElementById('editor')!
+bridge.localTableReplacement=(old,replacement)=>{
+  const original=tableLayout?.byNode.get(old)
+  if(original)tableLayout!.byNode.set(replacement,original)
+}
 bridge.localFitSuggestion = fitSuggestion
 bridge.localContextPanel = annotateContextPanel
+bridge.localPreserveSelectedImagePanel = preserveSelectedImagePanel
 const nativePopovers = installNativePopovers(root,e=>Boolean(editor?.vditor.hint.select(e,editor.vditor)),runHeadingAction)
 let channel: MessagePort
 let contextWatch=0,contextSampleTimer:number|undefined
@@ -89,7 +99,19 @@ function syncReader(){
 }
 let mode: Mode = 'wysiwyg'
 const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data),text=>editor?.vditor.lute.RenderJSON(text))
-const folds=installFolds(root,()=>mode)
+const folds=installFolds(root,()=>mode,{
+  hint:message=>editor?.tip(message,3200),
+  enabled:()=>!!editor&&mode!=='sv'&&!readOnly&&!reading&&!blocked&&!loading&&!composing,
+  commit:mutate=>{
+    if(!editor)return
+    const current=editor,v=current.vditor
+    const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+    if(undo?.takePending?.(mode))undo.addToUndoStack(v)
+    mutate()
+    ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+    undo?.addToUndoStack(v);flush()
+  },
+})
 let blocked = false
 let openingConversion: { original: string; normalized: string } | undefined
 let headingBaseline: {rev:string;text:string} | undefined
@@ -169,7 +191,7 @@ function resource(kind: 'image' | 'diagram', input: string) {
 }
 
 // Keep original image references in an inert attribute while the sandbox displays blob URLs.
-function restore(markup: string,normalizeImageBlank=false) {
+function restore(markup:string,normalizeImageBlank=false,imageHeading?:(h:Element)=>void) {
   if (!markup.includes('data-lmd-src') && !markup.includes('data-localmd-code-view') && !markup.includes('data-localmd-language') &&
       !markup.includes('data-localmd-math-source') && !markup.includes('data-lmd-fold') && !markup.includes(standaloneImageAttr)) return markup
   const t = document.createElement('template')
@@ -186,14 +208,19 @@ function restore(markup: string,normalizeImageBlank=false) {
     }
   }
   for(const el of t.content.querySelectorAll('['+standaloneImageAttr+']'))el.removeAttribute(standaloneImageAttr)
-  for(const el of t.content.querySelectorAll('[data-lmd-fold],[data-lmd-fold-token],[data-lmd-fold-body]')){
-    if(el.hasAttribute('data-lmd-fold-body') && el.id.startsWith('lmd-disclosure-'))el.removeAttribute('id')
-    for(const a of ['data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body'])el.removeAttribute(a)
-  }
+  stripFoldView(t.content)
   for (const img of t.content.querySelectorAll('img[data-lmd-src]')) {
     img.setAttribute('src', img.getAttribute('data-lmd-src')!)
     img.removeAttribute('data-lmd-src')
     img.removeAttribute('data-lmd-paste-scale')
+    if(img.hasAttribute('data-lmd-image-error')){
+      img.removeAttribute('data-lmd-image-error')
+      img.removeAttribute('aria-description')
+    }
+    if(imageHeading){
+      const h=img.closest('h1,h2,h3,h4,h5,h6')
+      if(h&&!h.textContent?.replace(/\u200b/g,'').trim())imageHeading(h)
+    }
   }
   for (const code of t.content.querySelectorAll('code[data-localmd-code-view]')) {
     code.textContent = code.textContent
@@ -207,6 +234,17 @@ function restore(markup: string,normalizeImageBlank=false) {
     math.removeAttribute('data-math')
   }
   return t.innerHTML
+}
+// Lute drops an image-only WYS heading as if it were textually empty.
+// Protect only that detached serialization copy, never the live DOM or MD.
+function convertWys(markup:string,serialize:(s:string)=>string,normalizeBlank=false) {
+  let witness=''
+  const prepared=restore(markup,normalizeBlank,h=>{
+    if(!witness)do{witness='LMDIMAGEHEADING'+crypto.randomUUID().replaceAll('-','')}while(markup.includes(witness))
+    h.append(witness)
+  })
+  const value=serialize(prepared)
+  return witness?value.replaceAll(witness,''):value
 }
 DOMPurify.addHook('afterSanitizeAttributes', node => {
   if (node.nodeName === 'IMG') {
@@ -230,7 +268,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: [standaloneImageAttr,'data-lmd-paste-scale','style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-heading-id','data-lmd-toc-marker'],
+    FORBID_ATTR: [standaloneImageAttr,'data-lmd-image-error','data-lmd-paste-scale','style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-fold-view-id','data-lmd-has-folds','data-lmd-heading-id','data-lmd-toc-marker'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')
@@ -269,12 +307,14 @@ bridge.localLute = lute => {
     const safe=clean(mdToHtml(s,...args))
     return hasPossibleHeadingId(s)?previewHeadingIds(safe,lute.RenderJSON(s)):safe
   }
-  for (const fn of ['SpinVditorDOM','HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
+  for (const fn of ['HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
   // IR re-parses the current table on ordinary input, using the same GFM
   // rule as VditorIRDOM2Md. Apply the structural escape to that copy too.
   const irSpin=lute.SpinVditorIRDOM.bind(lute)
   lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>clean(serializeIrTableCode(restore(s),m=>irSpin(m,...args)))
-  normalize('VditorDOM2Md', s=>restore(s,true), identity)
+  const wysSpin=lute.SpinVditorDOM.bind(lute),wysToMd=lute.VditorDOM2Md.bind(lute)
+  lute.SpinVditorDOM=(s:string,...args:unknown[])=>clean(convertWys(s,m=>wysSpin(m,...args)))
+  lute.VditorDOM2Md=(s:string,...args:unknown[])=>convertWys(s,m=>wysToMd(m,...args),true)
   const irToMd=lute.VditorIRDOM2Md.bind(lute)
   lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>serializeIrTasks(restore(s),m=>serializeIrTableCode(m,h=>irToMd(h,...args)))
   return lute
@@ -357,6 +397,17 @@ bridge.localMath = pane => {
   }
 }
 
+// Image title is authored Markdown, not a resource status. Keep the loading
+// error on the live presentation only; do not let a later ordinary edit adopt it.
+function imageLoadIssue(img:HTMLImageElement,message?:string) {
+  if(message){
+    img.dataset.lmdImageError=message
+    img.setAttribute('aria-description',message)
+  }else{
+    img.removeAttribute('data-lmd-image-error')
+    img.removeAttribute('aria-description')
+  }
+}
 const resolving = new WeakMap<HTMLImageElement, string>()
 function populateImages() {
   for (const img of root.querySelectorAll<HTMLImageElement>('img[data-lmd-src]')) {
@@ -364,13 +415,14 @@ function populateImages() {
     img.toggleAttribute('data-lmd-paste-scale',hasPastedImageScale(path))
     if (resolving.get(img) === path) continue
     resolving.set(img, path)
+    imageLoadIssue(img)
     if (/^(?!localmd-asset:)(?:[a-z][\w+.-]*:|[\\/])/i.test(path.trim())) {
-      img.title = '已阻止远程或绝对路径图片'
+      imageLoadIssue(img,'已阻止远程或绝对路径图片')
       continue
     }
     resource('image', renderedImageReadPath(path)).then(url => {
       if (img.isConnected && img.dataset.lmdSrc === path) img.src = url
-    }).catch(e => { img.title = e.message })
+    }).catch(e => { if(img.isConnected&&img.dataset.lmdSrc===path)imageLoadIssue(img,String(e.message||'图片加载失败')) })
   }
 }
 new MutationObserver(() => {
@@ -800,7 +852,44 @@ window.addEventListener('compositionend', () => {
     deliverEditorJump()
   }, 0)
 }, true)
-window.addEventListener('input', () => queueMicrotask(flush), true)
+let pendingHeadingSplit:(()=>void)|undefined
+function captureHeadingSplit(target:EventTarget|null) {
+  if(composing||readOnly||blocked||reading||loading||mode==='sv')return
+  const pane=editor?.vditor[mode]?.element
+  if(pane&&target===pane)return watchHeadingSplit(pane,mode==='ir')
+}
+window.addEventListener('keydown',e=>{
+  pendingHeadingSplit=undefined
+  // Vditor's first-undo caret bookmark splits a Text node and can temporarily
+  // turn a collapsed caret into an empty non-collapsed Range before beforeinput.
+  if(e.key!=='Enter'||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.isComposing||e.keyCode===229)return
+  if(!composing&&!readOnly&&!blocked&&!reading&&!loading&&mode!=='sv'&&editor&&e.cancelable){
+    const v=editor.vditor,pane=v[mode]?.element
+    if(pane&&e.target===pane){
+      const exit=formattedHeadingExit(pane,mode==='ir')
+      if(exit){
+        e.preventDefault();e.stopImmediatePropagation()
+        const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+        if(undo.takePending?.(mode))undo.addToUndoStack(v)
+        exit()
+        ;(editor as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+        undo.addToUndoStack(v);flush();return
+      }
+    }
+  }
+  pendingHeadingSplit=captureHeadingSplit(e.target)
+},true)
+window.addEventListener('keyup',()=>{pendingHeadingSplit=undefined},true)
+window.addEventListener('beforeinput',e=>{
+  if(e.inputType!=='insertParagraph'||e.isComposing)pendingHeadingSplit=undefined
+  else pendingHeadingSplit??=captureHeadingSplit(e.target)
+},true)
+window.addEventListener('input', e => {
+  const finish=pendingHeadingSplit
+  pendingHeadingSplit=undefined
+  if(e instanceof InputEvent && e.inputType==='insertParagraph' && !e.isComposing)finish?.()
+  queueMicrotask(flush)
+}, true)
 window.addEventListener('blur', () => flush())
 window.addEventListener('click', e => {
   if (e.target instanceof Element && e.target.closest('a')) {
@@ -810,7 +899,18 @@ window.addEventListener('click', e => {
 }, true)
 bindFenceClick(root,()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing)
 bindStandaloneImageSelection(()=>mode==='wysiwyg'&&!readOnly&&!blocked&&!reading&&!loading&&!composing?editor?.vditor.wysiwyg?.element:undefined,
-  ()=>editor?.deleteValue())
+  mutate=>{
+    if(!editor)return
+    const current=editor,v=current.vditor
+    const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+    if(undo?.takePending?.(mode))undo.addToUndoStack(v)
+    mutate()
+    // Use the same DOM-only adapter as image insertion; no native input
+    // event or reparsing can split an unrelated multiline paragraph.
+    v.wysiwyg!.popover.style.display='none'
+    ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+    undo?.addToUndoStack(v);flush()
+  })
 const paneForDrop=()=>mode==='wysiwyg'?editor?.vditor.wysiwyg?.element:mode==='ir'?editor?.vditor.ir?.element:undefined
 function tocBoundary(e:Event,backwards:boolean){
   const pane=mode==='wysiwyg'&&!readOnly&&!blocked&&!reading&&!loading&&!composing&&editor?.vditor.wysiwyg?.element
@@ -837,20 +937,21 @@ function rejectMixedFenceEdit(e:Event, silent=false) {
   return true
 }
 window.addEventListener('cut',rejectMixedFenceEdit,true)
-// Vditor also handles deletion directly in keydown before Chromium emits
-// beforeinput. Limit this to actual deletion keys and the same unsafe range.
+// Some structural keys are handled in Vditor keydown before the browser
+// can emit beforeinput. The corresponding keyup can reopen the source PRE.
 for(const type of ['keydown','keyup'] as const)window.addEventListener(type,e=>{
-  // Its keyup also reopens a PRE and moves the caret, even if keydown was
-  // cancelled. Consume only this pair while the same mixed range exists.
-  if(e.isComposing||e.keyCode===229||!(e.key==='Backspace'||e.key==='Delete'))return
-  if(rejectMixedFenceEdit(e,type==='keyup')||type!=='keydown'||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||
+  if(e.isComposing||e.keyCode===229)return
+  const deletion=e.key==='Backspace'||e.key==='Delete'
+  const structural=(e.key==='Enter'||e.key==='Tab')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!composing
+  if(!deletion&&!structural)return
+  if(rejectMixedFenceEdit(e,type==='keyup')||!deletion||type!=='keydown'||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||
     composing||loading||reading||blocked||readOnly||!editor||!e.cancelable)return
   const pane=paneForDrop()
   if(!pane||!(e.target instanceof Node)||!pane.contains(e.target))return
   const v=editor.vditor
   const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
   const mark=()=>{undo?.takePending?.(mode);undo?.addToUndoStack(v)}
-  if(mergeBeforeSoftLines(pane,e.key==='Backspace',mark)){
+  if(mergeBeforeSoftLines(pane,e.key==='Backspace',mark,html=>mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html))){
     e.preventDefault();e.stopImmediatePropagation();mark();flush()
   }
 },true)
@@ -914,7 +1015,7 @@ for (const name of ['paste', 'drop'] as const) {
     e.preventDefault()
     e.stopImmediatePropagation()
     if (!editor || readOnly || blocked || reading || loading) return
-    if(!drop && rejectMixedFenceEdit(e))return
+    if(!drop && (rejectMixedFenceEdit(e)||folds.protectSelection(e)))return
     if(drop){
       if(composing)return
       const pane=paneForDrop()

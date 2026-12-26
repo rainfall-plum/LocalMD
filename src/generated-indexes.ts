@@ -213,7 +213,7 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
           journal.addGeneratedIndex({folderId:f.id,docId,rootId:input.root,token,active:1,digest:hash(bytes)},existing)
         }finally{index.resumeIdentity(key,target)}
         const item={meta:{docId,rootId:input.root,path:wanted,access:'edit' as const,mtimeNs:String(disk.stat.mtimeNs),size:bytes.length},root:f.root,
-          rootIdentity:f.rootIdentity,fileIdentity:identity(disk.stat),birthtimeNs:String(disk.stat.birthtimeNs),filename:target,pathKey:key}
+          rootIdentity:f.rootIdentity,fileIdentity:identity(disk.stat),birthtimeNs:String(disk.stat.birthtimeNs),ctimeNs:String(disk.stat.ctimeNs),filename:target,pathKey:key}
         index.rememberPath(item,disk.stat)
         for(const c of childrenOf(input.root,input.path,tree))if(c.docId&&!index.witnessOf(c.docId)){try{index.rememberPath(index.get(c.docId))}catch{}}
         // Publish only this short, verified mutation. A recursive request must
@@ -382,7 +382,7 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
       files.reportGeneratedIssue(binding.docId,e.message)
   }
   async function reconcile(force=false){
-    const {journal}=files.directoryContext()
+    const {journal,index}=files.directoryContext()
     if(!journal.generatedIndexDocs.size||(!force&&files.directoryGeneration===generation))return
     if(files.directoryGeneration!==generation)retries=0
     generation=files.directoryGeneration
@@ -395,7 +395,7 @@ export function registerGeneratedIndexes(app:FastifyInstance,cfg:Config,files:St
       if(stopped)break
       const rel=node!.path,current=tree.docs.get(binding.docId)
       const links=childrenOf(binding.rootId,rel,tree)
-      const mark=JSON.stringify([rel,current?.path,current?.mtimeNs,current?.size,links])
+      const mark=JSON.stringify([rel,current?.path,current?.mtimeNs,current?.size,index.nativeChangeStamp(binding.docId),links])
       if(signatures.get(binding.folderId)===mark&&verifiedTargets.get(binding.folderId)?.docId===binding.docId&&!journal.blocked.has(binding.docId))continue
       try{
         if(journal.blocked.has(binding.docId))await recoverMoved(binding,rel)

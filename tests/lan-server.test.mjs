@@ -4,9 +4,10 @@ import https from 'node:https'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, rename } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import sharp from 'sharp'
+import {parse} from 'yaml'
 import {createHash} from 'node:crypto'
 import { loadConfig } from '../src/config'
 import { createServer } from '../src/server'
@@ -75,7 +76,7 @@ beforeAll(async()=>{
   const noteDir=path.join(dir,'docs');await mkdir(noteDir);name='Example.md'
   await writeFile(path.join(noteDir,name),'# Published\nJust this document.\n')
   await writeFile(path.join(noteDir,'Private.md'),'Private fixture\n')
-  cfg=loadConfig('localmd.example.yaml');cfg.server.port=await port('127.0.0.1')
+  cfg=process.platform==='win32'?loadConfig('localmd.example.yaml'):parse(await readFile('localmd.example.yaml','utf8'));cfg.server.port=await port('127.0.0.1')
   cfg.roots=[{id:'fixture',path:noteDir,access:'edit'}]
   cfg.storage={...cfg.storage,stateDir:path.join(dir,'state'),imageDir:path.join(dir,'images')}
   cfg.lan={host:'127.0.0.2',port:await port('127.0.0.2'),sharesFile:path.join(dir,'share.yaml')}
@@ -135,6 +136,50 @@ test('opt-in, direct host redirect, visitor/owner boundaries, persistence and ma
   await policy.updateEnabled(false)
   await wait(async()=>!(await canConnect(guestURL)))
   expect((await manage('/api/lan/status')).json().enabled).toBe(false)
+},30000)
+
+// Cross-feature regression: the scale is presentation metadata, never an
+// authorization grant. External rename must not broaden an exact path share.
+test('scaled references remain authorized only for the shared physical path after rename and withdrawal',async()=>{
+  const folder=cfg.roots[0].path,original='ScaleCross.md',renamed='ScaleCrossRenamed.md'
+  const outside=path.join(dir,'outside'),hash=createHash('sha256').update(scaledImage).digest('hex')
+  const outsideDir=path.join(outside,hash.slice(0,2)),outsideFile=path.join(outsideDir,hash+'.png')
+  await mkdir(outsideDir,{recursive:true});await writeFile(outsideFile,scaledImage)
+  const traversal='../outside/'+hash.slice(0,2)+'/'+hash+'.png'
+  const body='# Scale cross\n\n![Scaled]('+scaledPath+'#localmd-scale=85)\n\n![Blocked]('+traversal+'#localmd-scale=85)\n'
+  await writeFile(path.join(folder,original),body)
+  const find=async name=>(await manage('/api/catalog')).json().docs.find(d=>d.path===name)
+  const waitForDoc=async name=>{await wait(async()=>!!await find(name));return (await find(name)).docId}
+  const oldId=await waitForDoc(original)
+  const uri=(id,ref)=>'/api/visitor/docs/'+id+'/images?path='+encodeURIComponent(ref)
+  let newId
+  try{
+    expect((await manage('/api/lan/docs/'+oldId,{shared:true})).status).toBe(200)
+    expect((await manage('/api/lan/status',{enabled:true})).status).toBe(200)
+    expect((await request(guestURL+uri(oldId,scaledPath))).bytes).toEqual(scaledImage)
+    expect([403,404]).toContain((await request(guestURL+uri(oldId,traversal))).status)
+    await rename(path.join(folder,original),path.join(folder,renamed))
+    newId=await waitForDoc(renamed)
+    // Exact path sharing (not a folder grant) must not leak a moved document.
+    await wait(async()=>!(await request(guestURL+'/api/visitor/catalog')).json().docs.some(d=>d.path===renamed))
+    expect((await request(guestURL+uri(oldId,scaledPath))).status).toBe(404)
+    expect((await request(guestURL+uri(newId,scaledPath))).status).toBe(404)
+    expect((await manage('/api/lan/docs/'+newId,{shared:true})).status).toBe(200)
+    const disclosed=await request(guestURL+'/api/visitor/docs/'+newId)
+    expect(disclosed.status).toBe(200);expect(disclosed.json().text).toBe(body)
+    expect((await request(guestURL+uri(newId,scaledPath))).bytes).toEqual(scaledImage)
+    expect([403,404]).toContain((await request(guestURL+uri(newId,traversal))).status)
+    expect((await request(guestURL+uri(newId,hiddenPath))).status).toBe(404)
+    expect((await manage('/api/lan/docs/'+newId,{shared:false})).status).toBe(200)
+    expect((await request(guestURL+uri(newId,scaledPath))).status).toBe(404)
+    expect(await readFile(path.join(folder,renamed),'utf8')).toBe(body)
+    expect(await readFile(outsideFile)).toEqual(scaledImage)
+  }finally{
+    if(newId)await manage('/api/lan/docs/'+newId,{shared:false}).catch(()=>{})
+    await manage('/api/lan/status',{enabled:false}).catch(()=>{})
+    // Remove only the two explicitly named synthetic documents.
+    await rm(path.join(folder,original),{force:true});await rm(path.join(folder,renamed),{force:true})
+  }
 },30000)
 test('idle owner status reads do not read the share policy or send lifecycle notifications',async()=>{
   const changed=vi.fn(), access=new LanAccess(cfg,{},changed)

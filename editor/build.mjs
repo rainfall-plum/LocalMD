@@ -1,3 +1,4 @@
+import {adaptListKeys} from './list-keyboard-adapter.mjs'
 import { build } from 'esbuild'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { resolve, basename } from 'node:path'
@@ -13,7 +14,10 @@ const patched = new Set()
 const offline = {
   name: 'localmd-vditor',
   setup(builder) {
+    builder.onResolve({ filter: /^localmd:code-indent$/ }, () => ({path:resolve('editor/code-indent.ts')}))
+    builder.onResolve({filter:/^localmd:fold-view$/},()=>({path:resolve('editor/fold-view.ts')}))
     builder.onResolve({ filter: /^vditor$/ }, () => ({path: root + '/src/index.ts'}))
+    builder.onResolve({filter:/^localmd:list-keyboard$/},()=>({path:resolve('editor/list-keyboard.ts')}))
     builder.onLoad({ filter: /[\\/]vditor[\\/]src[\\/].*\.ts$/ }, async ({path}) => {
       const file = basename(path, '.ts')
       const result = contents => ({contents, loader: 'ts'})
@@ -42,7 +46,12 @@ const offline = {
         const flip = 'if (this.element.getBoundingClientRect().bottom > window.innerHeight) {\n            this.element.style.top = `${y - this.element.offsetHeight}px`;\n        }'
         const lf = original.replace(/\r\n/g,'\n')
         if(!lf.includes(flip))throw new Error('Vditor completion positioning has changed')
-        return result(lf.replace(flip,'window.localFitSuggestion(this.element, editorElement, y, lineHeight || 22);'))
+        const language='this.recentLanguage = value.trimRight();'
+        const info=lf.indexOf('if (preBeforeElement) {'),end=lf.indexOf(language,info)
+        if(info<0||end<0||end-info>850)throw Error('Vditor IR language-completion adapter changed')
+        const moved=lf.slice(0,end)+'focusCodeStart(preBeforeElement.nextElementSibling?.querySelector("code"));\n                '+lf.slice(end)
+        patched.add('hint/code-language')
+        return result('import {focusCodeStart} from "localmd:code-indent";\n'+moved.replace(flip,'window.localFitSuggestion(this.element, editorElement, y, lineHeight || 22);'))
       }
       // The clipboard adapter uses this narrow block insertion for a fully
       // selected/empty plain paragraph. Parse once, replace only that block,
@@ -125,6 +134,63 @@ const offline = {
       // Vditor replaces the WYSIWYG heading wrapper on a native level change.
       // Keep only the authored heading anchor when both wrappers are headings;
       // a paragraph conversion must not acquire a hidden ID.
+      // Source mode has a real textarea. Upstream uses the optional options.tab
+      // without a default and overwrites complete text selections.
+      if(relative==='wysiwyg/input.ts'){
+        const start='let blockElement = hasClosestBlock(range.startContainer);'
+        if(!original.includes(start))throw Error('Vditor WYS typed fence changed')
+        patched.add('wysiwyg/input.ts')
+        return result('import {plainFenceOpener} from "localmd:code-indent";\n'+original.replace(start,start+`
+    if (event && !event.isComposing && blockElement && plainFenceOpener(blockElement)) {
+        afterRenderEvent(vditor);
+        return;
+    }`))
+      }
+      if(relative==='ir/input.ts'){
+        // Lute rebuilds the current table on ordinary cell typing. Transfer
+        // its original whitespace witness only for this exact one-for-one
+        // replacement. Never rediscover a table by name, row text or position.
+        const at='blockElement.outerHTML = html;'
+        if(original.split(at).length!==2)throw Error('Vditor inline-table replacement changed')
+        patched.add('ir/input.ts')
+        return result(original.replace(at,`if (blockElement.tagName === "TABLE" && event && ["insertText","deleteContentBackward","deleteContentForward"].includes(event.inputType)) {
+            const old=blockElement, parent=old.parentElement, prev=old.previousElementSibling, next=old.nextElementSibling;
+            old.outerHTML=html;
+            const same=prev ? prev.nextElementSibling : parent.firstElementChild;
+            if(same?.tagName==="TABLE" && same.nextElementSibling===next) window.localTableReplacement(old,same);
+        } else {blockElement.outerHTML = html;}`))
+      }
+      if(relative==='ir/expandMarker.ts'){
+        // Marker expansion only changes CSS classes. Reinstalling the same
+        // native noncollapsed Range in keyup turns a backward selection into
+        // a forward one. Keep the selected glyphs AND the active end. Leave
+        // the original collapsed Safari caret path and changed ranges alone.
+        const anchor='setSelectionFocus(range);'
+        if(original.split(anchor).length!==2)throw Error('Vditor IR marker selection hook changed')
+        patched.add(relative)
+        return result(original.replace(anchor,`const selected=window.getSelection();
+        const current=selected?.rangeCount ? selected.getRangeAt(0) : undefined;
+        if (range.collapsed || !current ||
+            current.startContainer!==range.startContainer || current.startOffset!==range.startOffset ||
+            current.endContainer!==range.endContainer || current.endOffset!==range.endOffset) {
+            setSelectionFocus(range);
+        }`))
+      }
+      if(relative==='ir/processKeydown.ts'){
+        const toBody='range.selectNodeContents(preBeforeElement.nextElementSibling.firstChild);',src=original.replace(/\r\n/g,'\n')
+        if(!src.includes(toBody))throw Error('Vditor IR fence body change')
+        patched.add('ir/processKeydown.ts')
+        return result('import {focusCodeStart} from "localmd:code-indent";\n'+src.replace(toBody+'\n            range.collapse(true);','focusCodeStart(preBeforeElement.nextElementSibling?.querySelector("code"));'))
+      }
+      if (relative === 'sv/processKeydown.ts') {
+        const js=original.replace(/\r\n/g,'\n'), start=js.indexOf('    const element = vditor.sv.element;'),
+          end=js.indexOf('    event.preventDefault();',start)
+        if(start<0||end<0||!js.slice(start,end).includes('setRangeText(vditor.options.tab'))throw Error('Vditor source indentation adapter changed')
+        patched.add('sv/processKeydown.ts')
+        return result('import {indentSourceArea} from "localmd:code-indent";\n'+js.slice(0,start)+
+          '    if (event.keyCode === 229 || vditor.sv.element.readOnly || vditor.sv.element.disabled) return false;\n'+
+          '    if (indentSourceArea(vditor.sv.element,event.shiftKey)) processAfterRender(vditor);\n'+js.slice(end))
+      }
       if (relative === 'wysiwyg/setHeading.ts') {
         const source = original.replace(/\r\n/g, '\n')
         const marker = 'const replaceBlockElement = (element: HTMLElement, tagName: string) => {\n    const blockElement = createBlockElement(element, tagName);'
@@ -135,6 +201,22 @@ const offline = {
         const anchor = element.getAttribute("data-id");
         if (anchor !== null) blockElement.setAttribute("data-id", anchor);
     }`))
+      }
+      if (relative === 'wysiwyg/processKeydown.ts') {
+        // The native undo bookmark may split a text node at the caret. End of
+        // that text node is not end of the H6; it might also be inside bold.
+        const source = original.replace(/\r\n/g, '\n')
+        const check = 'headingElement.tagName === "H6" && startContainer.textContent.length === range.startOffset &&\n            !isCtrl(event) && !event.shiftKey && !event.altKey && event.key === "Enter"'
+        const insert = 'startContainer.parentElement.insertAdjacentElement("afterend", pTempElement);'
+        if (source.split(check).length !== 2 || source.split(insert).length !== 2) throw new Error('Vditor H6 Enter adapter changed')
+        patched.add(relative)
+        return result(source.replace(check, `headingElement.tagName === "H6" && range.collapsed &&
+            event.key === "Enter" && !isCtrl(event) && !event.shiftKey && !event.altKey && (() => {
+                const tail = range.cloneRange();
+                tail.setEnd(headingElement, headingElement.childNodes.length);
+                const remaining = tail.cloneContents();
+                return !remaining.textContent.replace(/\\u200b/g, "") && !remaining.querySelector("img,br,input,video,math");
+            })()`).replace(insert,'headingElement.insertAdjacentElement("afterend", pTempElement);'))
       }
       const snapshotTimer = snapshotTimers[relative]
       if (snapshotTimer) {
@@ -190,6 +272,21 @@ const offline = {
             + 'if (this.takePending(vditor.currentMode)) this.addToUndoStack(vditor);\n        '
             + js.slice(end)
         }
+        // Fold controls decorate hundreds of unchanged rows after the initial
+        // snapshot. Diffing those view-only attributes can consume the full
+        // one-second diff budget. Normalize only the existing undo clone;
+        // leave the live DOM and the original undo/redo transaction intact.
+        const foldSnapshot = 'const text = cloneElement.innerHTML;'
+        if(js.split(foldSnapshot).length!==2)throw new Error('Vditor fold snapshot hook changed')
+        const marks=['let cloneRange: Range;', 'cloneRange = range.cloneRange();', 'range.insertNode(wbrElement);',
+          'const cloneElement = vditor[vditor.currentMode].element.cloneNode(true) as HTMLElement;']
+        if(marks.some(m=>js.split(m).length!==2))throw new Error('Vditor rich caret snapshot hook changed')
+        js=js.replace(marks[0],marks[0]+'\n        let mappedCaret: ReturnType<typeof richSnapshotCaret>;')
+          .replace(marks[1],'mappedCaret = richSnapshotCaret(vditor[vditor.currentMode].element, range);\n                if (!mappedCaret) { '+marks[1])
+          .replace(marks[2],marks[2]+' }')
+          .replace(marks[3],marks[3]+'\n        mappedCaret?.(cloneElement);')
+        js='import {stripFoldView,richSnapshotCaret} from "localmd:fold-view";\n'+js.replace(foldSnapshot,
+          'if (cloneElement.hasAttribute("data-lmd-has-folds")) stripFoldView(cloneElement);\n        '+foldSnapshot)
         // A delayed undo snapshot temporarily marks and restores the caret.
         // Restoring a live Range implicitly focuses contenteditable in Chrome,
         // so don't restore it over the heading toolbar's own keyboard focus.
@@ -198,6 +295,24 @@ const offline = {
         const caretRestore = 'if (setFocus && cloneRange) {'
         if (!js.includes(caretRestore)) throw new Error('Vditor undo caret adapter changed')
         js = js.replace(caretRestore, 'if (setFocus && cloneRange && !document.activeElement?.closest(".vditor-toolbar__item")?.firstElementChild?.matches("button[data-type=headings]") && !document.activeElement?.closest(".vditor-panel--none[data-lmd-title=图片属性]")) {')
+        // Undo snapshots insert a transient marker and then restore a Range.
+        // addRange() always restores it forwards. Keep the user's active end
+        // when a backwards selection in a literal fence is reinstalled.
+        const cloneCaret = 'cloneRange = range.cloneRange();', restoreRange = 'setSelectionFocus(cloneRange);'
+        if (js.split(cloneCaret).length!==2 || !js.includes('            '+restoreRange))
+          throw new Error('Vditor backwards fence selection adapter changed')
+        js=js.replace('let cloneRange: Range;', 'let cloneRange: Range; let backwardsFence = false;')
+          .replace(cloneCaret, cloneCaret + `
+                if (!range.collapsed && setFocus) {
+                    const start=range.startContainer.nodeType===3?range.startContainer.parentElement:range.startContainer as Element;
+                    const code=start?.closest("pre > code");
+                    const sel=getSelection();
+                    backwardsFence=!!code && code.contains(range.endContainer) &&
+                        (sel.anchorNode!==range.startContainer || sel.anchorOffset!==range.startOffset);
+                }`)
+          .replace('            '+restoreRange, `            if (backwardsFence) {
+                getSelection().setBaseAndExtent(cloneRange.endContainer,cloneRange.endOffset,cloneRange.startContainer,cloneRange.startOffset);
+            } else {setSelectionFocus(cloneRange);}`)
         // A rich history entry can lack its caret bookmark. Resolve the prior
         // caret in the rebuilt editor, rather than placing it outside the PRE
         // and silently dropping the next keystroke.
@@ -281,6 +396,10 @@ const offline = {
       if (file === 'highlightToolbarWYSIWYG') {
         // The image popover must edit the durable reference, never a sandbox blob URL.
         const hook = 'vditor.wysiwyg.popover.setAttribute("data-top", (targetElement.offsetTop - 21).toString());'
+        // Vditor's generic 200ms toolbar callback can arrive after a
+        // subsequent image click already opened the correct property panel.
+        const beforeContext = 'const footnotesElement = hasClosestByAttribute(typeElement, "data-type", "footnotes-block");'
+        if(!original.includes(beforeContext))throw new Error('Vditor delayed context adapter has changed')
         const imageHistory=/(const updateImg = \(\) => \{[\s\S]*?)(\n    \};)/
         if(!imageHistory.test(original))throw new Error('Vditor image property adapter changed')
         // Upstream replaces code DOM on input (including paste and IME) before
@@ -303,7 +422,7 @@ const offline = {
         // stale row in Vditor's debounced toolbar. Keep upstream notifications.
         const tableMoves = /gen(Up|Down)\(range, tableElement, vditor\);/g
         if ((original.match(tableMoves) || []).length !== 2) throw new Error('Vditor table move adapter has changed')
-        return result(original.replace(tableMoves,'').replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) });')
+        return result(original.replace(beforeContext,'if (window.localPreserveSelectedImagePanel(vditor.wysiwyg.popover, typeElement)) return;\n        '+beforeContext).replace(tableMoves,'').replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) });')
           .replace('imgElement.getAttribute("src")', 'imgElement.getAttribute("data-lmd-src")')
           .replace(imageHistory, '$1\n        afterRenderEvent(vditor, {enableAddUndoStack:true,enableHint:false,enableInput:false});$2')
           .replace('imgElement.setAttribute("src", inputElement.value);',
@@ -312,7 +431,7 @@ const offline = {
       if (file === 'fixBrowserBehavior' && /[\\/]util[\\/]fixBrowserBehavior\.ts$/.test(path)) {
         const from = 'export const setTableAlign = (tableElement: HTMLTableElement, type: string) => {'
         const after = '\nexport const isHrMD ='
-        const source = original.replace(/\r\n/g, '\n')
+        const source = adaptListKeys(original.replace(/\r\n/g, '\n'))
         const start=source.indexOf(from), end=source.indexOf(after,start)
         if(start<0||end<0||!source.slice(start,end).includes('startContainer.parentElement')||!source.slice(start,end).includes('let currentColumn = 0;'))throw new Error('Vditor table alignment adapter has changed')
         const fixed = from + `
@@ -328,7 +447,63 @@ const offline = {
     }
 };
 `
-        return result(source.slice(0,start)+fixed+source.slice(end))
+        const indent='export const fixCodeBlock = (vditor: IVditor, event: KeyboardEvent, codeRenderElement: HTMLElement, range: Range) => {'
+        const tabEnd='if (nextElement) {\n                range.selectNodeContents(nextElement);'
+        const edited=source.slice(0,start)+fixed+source.slice(end)
+        if(edited.split(indent).length!==2||edited.split(tabEnd).length!==2)throw Error('Vditor code/table keys adapter changed')
+        const pMarker='const pText = String.raw', enterCell='range.insertNode(brElement);\n            range.setStartAfter(brElement);'
+        if(edited.split(pMarker).length!==2||edited.split(enterCell).length!==2)throw Error('Vditor fence/table-Enter adapter changed')
+        const tableFirstBody='cellElement.parentElement.parentElement.nextElementSibling.firstElementChild.firstElementChild;', lastBody='if (!trElement.nextElementSibling && cellElement.tagName === "TD") {'
+        if(!edited.includes(lastBody)||!edited.includes(tableFirstBody))throw Error('Vditor header-only table navigation changed')
+        const contextual=edited.replace(tableFirstBody,'cellElement.parentElement.parentElement.nextElementSibling.firstElementChild?.firstElementChild;')
+          .replace(lastBody,'if (!trElement.nextElementSibling && (cellElement.tagName === "TD" || !tableElement.tBodies[0]?.rows.length)) {')
+          .replace('if (!cellElement.lastElementChild ||', 'if (!cellElement.contains(range.endContainer)){event.preventDefault();return true;}\n            if (!cellElement.lastElementChild ||')
+          .replace(pMarker,`
+        const opener=vditor.currentMode==="wysiwyg" && !event.shiftKey && plainFenceOpener(pElement);
+        // Undo can leave a non-collapsed Range spanning only empty Text siblings.
+        const tail=opener && pElement.contains(range.endContainer) && (range.collapsed || !range.toString()) && range.cloneRange();
+        if(tail)tail.setEnd(pElement,pElement.childNodes.length);
+        if(tail && !tail.toString()){
+            const t=document.createElement("template"), marker=opener.match(/^\x60+/)[0];
+            t.innerHTML=vditor.lute.Md2VditorDOM(opener+"\\n\\n"+marker);
+            const block=t.content.firstElementChild, code=block?.querySelector("pre:first-child > code");
+            if(block?.getAttribute("data-type")==="code-block" && code){
+                pElement.replaceWith(block); code.parentElement.style.display="block";
+                focusCodeStart(code);execAfterRender(vditor);event.preventDefault();return true;
+            }
+        }
+        `+pMarker).replace(enterCell,`range.deleteContents();
+            range.insertNode(brElement);
+            const after=brElement.nextSibling;
+            if(after?.nodeType===Node.TEXT_NODE) range.setStart(after,0);
+            else range.setStartAfter(brElement);
+            range.collapse(true);
+            setSelectionFocus(range);`)
+        patched.add('util/fixBrowserBehavior.ts')
+        return result('import {indentCodeRange,plainFenceOpener,focusCodeStart} from "localmd:code-indent";\n'+contextual.replace(indent,indent+`
+    if(event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && event.keyCode !== 229 && codeRenderElement.isContentEditable){
+        const changed=indentCodeRange(codeRenderElement,range,event.shiftKey);
+        if(changed!==null){
+            if(changed)execAfterRender(vditor);
+            event.preventDefault();
+            return true;
+        }
+    }`).replace(tabEnd,`if (!nextElement && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing && event.keyCode !== 229 &&
+                cellElement.isContentEditable && cellElement.contains(range.endContainer)) {
+                // Final Tab extends only this table. Use its actual header
+                // alignment; missing align is NOT align="null".
+                const table=cellElement.closest("table"), section=table.tBodies[0] || table.createTBody();
+                const row=section.insertRow();
+                for(const header of Array.from(table.rows[0].cells)) {
+                    const cell=row.insertCell(), align=header.getAttribute("align");
+                    if (align) cell.setAttribute("align",align);
+                    cell.textContent=" ";
+                }
+                nextElement=row.cells[0];
+                execAfterRender(vditor);
+            }
+            `+tabEnd))
+
       }
       if (file === 'constants') return result(original.replace(/https:\/\/unpkg.com\/vditor@[^'"\s]+?\}/, '/offline'))
       if (file === 'function') return result(original.replace(/return Function\(.*$/m, 'return JSON.parse(text);'))
@@ -345,7 +520,7 @@ const output = await build({
   minify: true, legalComments: 'inline', define: {VDITOR_VERSION: JSON.stringify(version)},
   target: ['es2022'], plugins: [offline], loader: {'.less': 'empty'}
 })
-if (patched.size !== 15) throw new Error('离线补丁未完整应用')
+if (patched.size !== 23) throw new Error('离线补丁未完整应用')
 const parts = await Promise.all(['lute/lute.min', 'icons/ant', 'i18n/zh_CN'].map(name => read(root + '/dist/js/' + name + '.js')))
 const highlight = root + '/dist/js/highlight.js'
 const highlightLicense = await read(highlight + '/LICENSE')

@@ -35,7 +35,7 @@ function focusBeside(p:Element,end:boolean){
 
 // Only an image-only WYS paragraph is a block. Mixed text, linked pictures,
 // modifier-based/range selection and other modes retain native editing.
-export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,removeSelection:()=>void){
+export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,commitDeletion:(mutate:()=>void)=>void){
   // Selection paint is outside of contenteditable; in particular it cannot
   // pollute a pending Vditor undo snapshot or its Markdown conversion.
   const overlay=document.createElement('div')
@@ -136,15 +136,35 @@ export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,r
     if(e.key!=='Delete'&&e.key!=='Backspace')return
     if(e.repeat&&held===e.key){e.preventDefault();e.stopImmediatePropagation();return}
     if(selected&&pane.contains(selected)&&exactImage(selected)){
-      // Delete the whole standalone paragraph, not just IMG: leaving the
-      // vacated P would fabricate a new empty line in the Markdown. Keep the
-      // native empty editing block when this is the only child of its container.
-      const p=selected.parentElement!
-      if(p.parentElement&&p.parentElement.children.length>1){
-        const range=document.createRange();range.selectNode(p);setRange(range)
-      }
+      // A synthetic native Delete reparses the following P: for a picture
+      // followed by A\nB\nC Chromium/Vditor may split it into A | B\nC.
+      // This command owns exactly the clicked image block, not adjacent text.
+      const p=selected.parentElement!,parent=p.parentElement!
       clear();e.preventDefault();e.stopImmediatePropagation();held=e.key
-      removeSelection();return
+      commitDeletion(()=>{
+        if(parent.children.length===1){
+          // Keep the only block editable, including inside a quote/list.
+          p.removeAttribute(standaloneImageAttr)
+          p.replaceChildren(document.createTextNode('\u200b'))
+          focusBeside(p,true)
+          return
+        }
+        // The Markdown serializer already treats a sole BR in an image-
+        // adjacent blank P as a caret placeholder, not an authored break.
+        // Once the image disappears that rule no longer identifies it;
+        // retain the existing blank P using the equivalent ZWSP placeholder.
+        for(const neighbor of [p.previousElementSibling,p.nextElementSibling]){
+          if(neighbor?.matches('p[data-block="0"]')&&neighbor.childNodes.length===1&&neighbor.firstElementChild?.matches('br'))
+            neighbor.replaceChildren(document.createTextNode('\u200b'))
+        }
+        // Resolve a natural caret while the sibling links are available.
+        // Consecutive image blocks stay atomic. With only structural
+        // neighbors, retain the collapsed boundary instead of adding a P.
+        if(!around(p,false)&&!around(p,true)){
+          const range=document.createRange();range.setStartBefore(p);range.collapse(true);setRange(range)
+        }
+        p.remove()
+      });return
     }
     clear()
     if(boundary(pane,e.key)){e.preventDefault();e.stopImmediatePropagation();held=e.key}

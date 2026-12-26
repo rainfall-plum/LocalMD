@@ -117,6 +117,8 @@ scan:
 
 在空段落把光标放到想插入的位置，点「更多格式 → 插入折叠列表」（完整工具栏直接点该按钮），再修改标题、子项。点击左侧三角收起或展开；键盘聚焦三角后，Enter / 空格可切换，左右方向键分别收起和展开。点击标题文字仍然是编辑。 在已有标题上点同一按钮，会保留标题级别和原有行内样式，加入子项占位；相邻的正文不会自动移入折叠。
 
+在所见即所得和即时渲染中，光标位于折叠标题末尾时，Enter 在展开项内新建第一个子项，在收起项后新建同级项。标题开头的 Enter 在前面插入同级项。删除操作碰到隐藏子项时，第一次按键只展开、不改文档；按住删除键不会连续删掉刚展开的内容。在展开标题开头按 Backspace 可转为普通列表项，原有子项仍然保留。
+
 这是普通的 Markdown 无序列表，只在项首预留了一个精确的行内代码标记：
 
 ````markdown
@@ -168,6 +170,8 @@ Windows x64，使用 Node.js 24.11 或更新的 24.x、npm、Windows PowerShell�
 
 - npm run check 检查 TypeScript。npm run build 构建 dist/server 和 dist/web，并校验 Vditor 离线补丁。
 - npm test 运行 Windows 文件与服务测试。需先构建，因为集成测试使用真实静态资源和 CSP 摘要。
+- [智能编辑交互规则](docs/smart-editing.md) 说明三个编辑模式的按键差异及保真保护。
+- `npm run test:smart-editor` 专项验证列表续号、嵌套缩进、标题/折叠、代码及表格键盘操作、混合选区、撤销、保存与重开。先运行 `npm run build`；使用合成测试数据及随机回环端口，测试结束关闭浏览器。
 - npm run test:browser 使用本机 Chrome 进行无头浏览器验证。如需 Edge，先执行 `$env:BROWSER_CHANNEL='msedge'`。
 - `npm run verify` 依次执行类型检查、构建、单元与集成测试、Windows 启停脚本、两份设置专项和浏览器回归。发布前可用 `npm run verify:release`，另外跑文档链接、撤销、压力和独立的局域网浏览器专项。测试使用已安装的浏览器。
 - 单独验证设置时，先运行 `npm run build`。用 `npm run test:settings` 检查四种窗口尺寸、偏好持久化和存储失败；用 `npm run test:settings:desktop` 检查桌面交互。两份专项均使用临时数据和随机回环端口。

@@ -32,6 +32,7 @@ const command=z.strictObject({
   root:name, source:name.optional(), target:name.optional(), template:name.optional(), token:recycleToken.optional(),
   presentationCheck:z.literal(true).optional(),
   expectedDocId:z.string().regex(/^[0-9a-f]{32}$/).optional(),
+  expectedFolderId:z.string().regex(/^[0-9a-f]{32}$/).optional(),
   editor:z.strictObject({token:z.string().min(1).max(256),epoch:z.number().int().positive(),
     tabId:z.string().min(1).max(256),baseRev:z.string().min(1).max(512),branch:z.string().min(1).max(100),
     editSeq:z.number().int().nonnegative(),dirty:z.boolean()}).optional()
@@ -176,7 +177,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     const {revision,...value}=prefs.parse(req.body)
     const managed=files.directoryContext().journal.generatedIndexDocs
     if(managed.size)for(const groups of [value.order,value.pinned])if(groups)for(const group of Object.keys(groups))
-      groups[group]=groups[group].filter(k=>!(k.startsWith('f:')&&managed.has(k.slice(2))))
+      groups[group]=groups[group].filter(k=>!(k.startsWith('f:')&&files.managedIndex(k.slice(2))))
     const result=files.savePreferences(revision,value)
     generatedIndexes.schedule()
     return result
@@ -335,6 +336,8 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
     if(!root)fail(404,'ROOT','找不到文档根目录')
     const requestedAt=action==='reveal'?Date.now():0
     let reveal:{target:string;select:boolean}|undefined
+    if(data.expectedFolderId&&(action!=='reveal'||data.expectedDocId))
+      fail(400,'SOURCE','目录定位请求不匹配。')
     if(data.editor&&(action!=='rename'||!data.expectedDocId))
       fail(400,'EDITOR_RENAME','仅支持当前编辑文档重命名。')
     const owner=data.editor?{...data.editor,id:data.expectedDocId!,session:req.cookies[cookieName]!}:undefined
@@ -374,9 +377,19 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
       if(action==='reveal'){
         const dir=doc?path.dirname(from):from
         await checkDir(dir)
+        // A stale folder context menu may still name a replaced directory.
+        // The old physical identity must match the actual native directory,
+        // not just its catalog path. Keep legacy path-only requests compatible.
+        if(data.expectedFolderId&&(doc||directoryIdentity(root.id,await checkRoot(dir))!==data.expectedFolderId))
+          fail(409,'SOURCE_CHANGED','目录已移动或被替换，请重新选择目录。')
         if(doc){
           const item=index.get(doc.docId)
-          await checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument)
+          const actual=await checkPath(root.path,from,item.rootIdentity,index.checkResolvedDocument)
+          // The catalog can still describe the old physical file just after
+          // an external rename and replacement. Verify the stat already read
+          // by checkPath before handing the path over to the native shell.
+          if(data.expectedDocId&&(identity(actual)!==item.fileIdentity||String(actual.birthtimeNs)!==item.birthtimeNs))
+            fail(409,'SOURCE_CHANGED','文档位置已变化或原位置已被其他文件占用。请重新选择文档。')
         }
         reveal={target:doc?from:dir,select:!!doc}
         return {}
@@ -419,7 +432,9 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
         if(action==='copy'){
           if(!doc)fail(404,'SOURCE','找不到文档')
           const item=index.get(doc.docId)
-          const disk=await stableRead(root.path,from,cfg.ui.maxFileMiB*1048576,item.rootIdentity)
+          const disk=await stableRead(root.path,from,cfg.ui.maxFileMiB*1048576,item.rootIdentity,index.checkResolvedDocument)
+          index.assertObservedFile(item,disk.stat)
+          if(files.managedIndex(doc.docId,disk.stat))fail(409,'GENERATED_INDEX','目录索引固定在第一项，不能单独修改。')
           if(disk.large)fail(413,'SIZE','文档过大')
           bytes=Buffer.from(disk.bytes)
         } else if(data.template) {

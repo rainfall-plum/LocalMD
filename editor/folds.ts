@@ -3,6 +3,7 @@
 // Native editing nodes are never replaced; controls live outside contenteditable.
 import type Vditor from 'vditor'
 import type { Mode } from './Editor'
+import { bindFoldEditing } from './fold-editing'
 import { linkUnique, linkIdenticalPresentation } from './fold-identity'
 const marker='lmd:toggle'
 // Outside the editable text: JS placement and CSS hit area use the same size.
@@ -50,7 +51,7 @@ export function foldedHeadingToken(heading:HTMLElement){
   return token?.parentElement===heading?token:null
 }
 
-export function installFolds(root:HTMLElement,mode:()=>Mode){
+export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>boolean;hint:(message:string)=>void;commit:(fn:()=>void)=>void}){
   const layer=document.createElement('div');layer.id='lmd-fold-controls';layer.style.setProperty('--fold-target-size',foldTargetSize+'px');document.body.append(layer)
   const closed=new Set<string>()
   let entries:Entry[]=[], frame=0,dirty=true,seq=0
@@ -68,9 +69,13 @@ export function installFolds(root:HTMLElement,mode:()=>Mode){
     if(next)closed.add(key);else closed.delete(key)
     setState(e,next);schedule(false)
   }
+  const protectSelection=bindFoldEditing(root,{...edit,pane,lookup:li=>byLi.get(li),hasEntries:()=>entries.length>0,
+    closed:()=>closed.size?entries.filter(row=>closed.has(row.key)):[], hasClosed:()=>closed.size>0,
+    clearDecoration:row=>{const entry=byLi.get(row.li);if(entry)unmark(entry)},
+    reveal:row=>{if(closed.delete(row.key)){const entry=byLi.get(row.li);if(entry)setState(entry,false);schedule(false)}}})
   function unmark(e:Entry){
     delete e.li.dataset.lmdFold;delete e.token.dataset.lmdFoldToken
-    for(const body of e.bodies){delete body.dataset.lmdFoldBody;if(body.id.startsWith('lmd-disclosure-'))body.removeAttribute('id')}
+    for(const body of e.bodies){delete body.dataset.lmdFoldBody;if(body.dataset.lmdFoldViewId&&body.id===body.dataset.lmdFoldViewId)body.removeAttribute('id');delete body.dataset.lmdFoldViewId}
   }
   // Hints describe only a bounded beginning and end of each fold body;
   // never serialize the whole subtree on a typing or scrolling event.
@@ -152,14 +157,14 @@ export function installFolds(root:HTMLElement,mode:()=>Mode){
         layer.append(button);buttons.set(key,button)
       }
       v.token.dataset.lmdFoldToken=''
-      for(const b of v.bodies){b.dataset.lmdFoldBody='';if(!b.id)b.id='lmd-disclosure-'+(++seq)}
+      for(const b of v.bodies){b.dataset.lmdFoldBody='';if(!b.id)b.dataset.lmdFoldViewId=b.id='lmd-disclosure-'+(++seq)}
       button.setAttribute('aria-controls',v.bodies.map(b=>b.id).join(' '))
       const entry={...v,button,key,parentKey};rows.push(entry);byLi.set(v.li,entry);setState(entry,closed.has(key))
     }
     for(const [key,b] of buttons)if(!seen.has(key)){b.remove();buttons.delete(key);closed.delete(key)}
     // Preserve keyboard traversal order when a fold was moved above another.
     for(let i=0;i<rows.length;i++)if(layer.children[i]!==rows[i].button)layer.insertBefore(rows[i].button,layer.children[i]??null)
-    entries=rows
+    active?.toggleAttribute('data-lmd-has-folds',rows.length>0);entries=rows
   }
   function position(){
     const p=pane();if(!p)return
@@ -307,7 +312,7 @@ export function installFolds(root:HTMLElement,mode:()=>Mode){
       if(row)focusTitle(row,p)
     })
   }
-  return {insert,reset(){closed.clear();schedule()}}
+  return {insert,protectSelection,reset(){closed.clear();schedule()}}
 }
 
 type Boundary={index:number;left:string;right:string;original:string[];canonical:string[]}

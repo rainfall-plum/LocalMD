@@ -1,8 +1,9 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { Fragment, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import './choiceSelect.css'
 
-type Choice = { value: string; label: string }
+type Choice = { value: string; label: string; identity?:string }
+const identity = (option:Choice) => option.identity ?? option.value
 type Props = {
   label: string; value: string; options: readonly Choice[]; onChange: (value: string) => void
   disabled?: boolean; id?: string; className?: string; matchTriggerWidth?: boolean; triggerRef?: RefObject<HTMLButtonElement | null>
@@ -17,15 +18,18 @@ const listInset = 6
 export function ChoiceSelect({label, value, options, onChange, disabled, id, className, matchTriggerWidth = false, triggerRef}: Props) {
   const name = useId(), localTrigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
   const trigger = triggerRef ?? localTrigger
-  const [open, setOpen] = useState(false), [active, setActive] = useState(0), [offset, setOffset] = useState(0)
+  const [open, setOpen] = useState(false), [activeIdentity, setActiveIdentity] = useState<string>(), [offset, setOffset] = useState(0)
   const selected = options.findIndex(o => o.value === value)
+  const active = options.findIndex(o => identity(o) === activeIdentity)
   const buffer = useRef({text: '', at: 0})
   const count = options.length
+  const setActive = (i:number) => setActiveIdentity(options[i]&&identity(options[i]))
   const expand = () => {setActive(Math.max(0, selected)); setOpen(true)}
-  function choose(i: number) {
-    if (!options[i]) return
+  function choose(key: string | undefined) {
+    const next=options.find(o=>identity(o)===key)
+    if (!next) return
     setOpen(false)
-    if (options[i].value !== value) onChange(options[i].value)
+    if (next.value !== value) onChange(next.value)
     trigger.current?.focus({preventScroll:true})
   }
   useLayoutEffect(() => {
@@ -66,6 +70,11 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
   useLayoutEffect(()=>{
     const el=list.current
     if(!open || !el)return
+    // Catalog refresh can change the option order while a keyboard user is
+    // choosing a directory. Never retarget that choice to an array position.
+    // If its value disappears, dismiss the picker instead of selecting its
+    // replacement; the combobox still owns keyboard focus.
+    if(active<0){setOpen(false);return}
     const top=active*rowHeight, bottom=top+rowHeight
     if(top<el.scrollTop)el.scrollTop=top
     else if(bottom>el.scrollTop+el.clientHeight-2*listInset)el.scrollTop=bottom-el.clientHeight+2*listInset
@@ -78,7 +87,7 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
     if(e.key==='Enter' || e.key===' ' || e.key==='ArrowDown' || e.key==='ArrowUp' || e.key==='Home' || e.key==='End'){
       e.preventDefault(); e.stopPropagation()
       if(!open){expand();return}
-      if(e.key==='Enter'||e.key===' '){choose(active);return}
+      if(e.key==='Enter'||e.key===' '){choose(activeIdentity);return}
       setActive(e.key==='Home'?0:e.key==='End'?count-1: Math.min(count-1, Math.max(0,active+(e.key==='ArrowDown'?1:-1))))
     } else if(open && e.key.length===1 && !e.ctrlKey && !e.metaKey && !e.altKey){
       const now=performance.now(), key=e.key.toLocaleLowerCase()
@@ -90,24 +99,31 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
   const windowed=count>80
   const first=windowed?Math.max(0,Math.floor(offset/rowHeight)-3):0
   const last=windowed?Math.min(count,first+Math.ceil(listHeight/rowHeight)+7):count
+  // Retain the active option as one extra row when a pointer scrolls the
+  // virtual window away from keyboard focus. aria-activedescendant must
+  // always reference an existing option, without mounting the full list.
+  const windowRows=Array.from({length:Math.max(0,last-first)},(_,i)=>first+i)
+  if(open && active>=0 && (active<first || active>=last))windowRows.push(active)
+  windowRows.sort((a,b)=>a-b)
   const text=options[selected]?.label??'未选择'
   return <span className={'choice-select'+(className?' '+className:'')}>
     <button id={id} ref={trigger} type="button" className="choice-trigger" role="combobox" aria-label={label}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open?name:undefined}
-      aria-activedescendant={open?name+'-'+active:undefined} title={text}
+      aria-activedescendant={open&&active>=0?name+'-'+active:undefined} title={text}
       disabled={disabled||!count} onClick={()=>open?setOpen(false):expand()} onKeyDown={key}>
       <span>{text}</span><ChevronDown size={15} aria-hidden="true"/>
     </button>
     {open&&<div ref={list} id={name} popover="manual" role="listbox" aria-label={label}
       className="choice-list" onScroll={windowed?e=>setOffset(e.currentTarget.scrollTop):undefined}>
-      {windowed&&<div aria-hidden="true" style={{height:first*rowHeight}}/>}
-      {options.slice(first,last).map((o,j)=>{const i=first+j;return <div key={o.value} id={name+'-'+i} role="option"
-        aria-selected={i===selected} aria-setsize={count} aria-posinset={i+1} title={o.label}
-        className={'choice-option'+(i===active?' current':'')}
-        onMouseDown={e=>e.preventDefault()} onClick={()=>choose(i)}>
-        <span>{o.label}</span>{i===selected&&<Check size={15} aria-hidden="true"/>}
-      </div>})}
-      {windowed&&<div aria-hidden="true" style={{height:(count-last)*rowHeight}}/>}
+      {windowRows.map((i,j)=>{const o=options[i],previous=windowRows[j-1]??-1;return <Fragment key={identity(o)}>
+        {i>previous+1&&<div aria-hidden="true" style={{height:(i-previous-1)*rowHeight}}/>}
+        <div id={name+'-'+i} role="option" aria-selected={i===selected} aria-setsize={count} aria-posinset={i+1} title={o.label}
+          className={'choice-option'+(i===active?' current':'')}
+          onMouseDown={e=>e.preventDefault()} onClick={()=>choose(identity(o))}>
+          <span>{o.label}</span>{i===selected&&<Check size={15} aria-hidden="true"/>}
+        </div>
+      </Fragment>})}
+      {count>(windowRows.at(-1)??-1)+1&&<div aria-hidden="true" style={{height:(count-(windowRows.at(-1)??-1)-1)*rowHeight}}/>}
     </div>}
   </span>
 }

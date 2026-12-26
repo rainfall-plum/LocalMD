@@ -1,36 +1,58 @@
 /**
- * At a plain paragraph seam Chromium's forward Delete moves just the first
- * visual line of the next P and leaves the others in a new paragraph. For
- * A | B↵C this produces AB | C. Consume one Markdown LF at this particular
- * seam; leave ordinary paragraph merging, true blank paragraphs, selections,
- * inline formatting, nested blocks, IME and the source textarea to the editor.
+ * Chromium's native paragraph join moves only the first visual line of the
+ * next P and puts the rest in a new paragraph. At A | B↵C consume one Markdown
+ * LF instead. A local serialization witness is important: Home often inserts
+ * Vditor's transient ZWSP, and a paragraph may contain rich inline nodes.
+ * This is NOT a general paragraph join or global whitespace normalization.
  */
-export function mergeBeforeSoftLines(pane:HTMLElement, backwards:boolean, beforeEdit:()=>void):boolean {
+export function mergeBeforeSoftLines(pane:HTMLElement, backwards:boolean, beforeEdit:()=>void,
+    serialize:(html:string)=>string):boolean {
   const sel=pane.ownerDocument.getSelection()
   if(!pane.isContentEditable||!sel||sel.rangeCount!==1||!sel.isCollapsed)return false
   const anchor=sel.anchorNode
-  const p=anchor instanceof Element?anchor:anchor?.parentElement
-  if(!anchor||!p||p.tagName!=='P'||p.parentNode!==pane)return false
-  // Most Delete/Backspace keystrokes edit inside a text node. Reject those
-  // before reading neighboring paragraph contents or measuring a range.
-  if(anchor instanceof Text&&sel.anchorOffset!==(backwards?0:anchor.length))return false
+  const p=(anchor instanceof Element?anchor:anchor?.parentElement)?.closest('p[data-block]')
+  if(!anchor||!p||p.parentNode!==pane)return false
+  // Most keystrokes are inside a text node. Reject them before reading or
+  // serializing surrounding blocks. A lone Vditor caret sentinel is invisible.
+  const empty=(s:string)=>/^[\u200b]*$/.test(s)
+  if(anchor instanceof Text&&!empty(backwards?anchor.data.slice(0,sel.anchorOffset):anchor.data.slice(sel.anchorOffset)))return false
   const left=backwards?p.previousElementSibling:p
   const right=backwards?p:p.nextElementSibling
-  if(!left?.matches('p[data-block]')||!right?.matches('p[data-block]')||
-    [...left.childNodes,...right.childNodes].some(n=>n.nodeType!==Node.TEXT_NODE))return false
+  if(!left?.matches('p[data-block]')||!right?.matches('p[data-block]'))return false
+  // Images, hard line-breaks, special rendered blocks and non-editable
+  // widgets have their own boundary behavior; do not flatten them.
+  const special='br,img,svg,video,audio,iframe,input,textarea,pre,table,blockquote,ul,ol,div,[contenteditable=false]'
+  if(left.querySelector(special)||right.querySelector(special))return false
   const a=left.textContent||'',b=right.textContent||''
   const line=b.indexOf('\n')
-  if(line<=0||line===b.length-1||!a.trim()||!b.slice(0,line).trim()||!b.slice(line+1).trim()||
-    a.endsWith('\n')||/[\r\u200b]/.test(a)||/[\r\u200b]/.test(b))return false
+  if(line<=0||line===b.length-1||!a.replaceAll('\u200b','').trim()||
+    !b.slice(0,line).replaceAll('\u200b','').trim()||
+    !b.slice(line+1).replaceAll('\u200b','').trim()||a.endsWith('\n')||/[\r]/.test(a+b))return false
   const before=pane.ownerDocument.createRange()
-  before.selectNodeContents(p);before.setEnd(anchor,sel.anchorOffset)
-  if(before.toString().length!==(backwards?0:a.length))return false
-  // Taking an undo snapshot temporarily splits text nodes to mark the caret.
-  // Retain the strings, never keep their individual Text nodes across it.
+  before.selectNodeContents(p)
+  if(backwards)before.setEnd(anchor,sel.anchorOffset)
+  else before.setStart(anchor,sel.anchorOffset)
+  if(!empty(before.toString()))return false
+  // Work on detached nodes first; the ordinary serializer must prove that the
+  // exact two-paragraph Markdown source differs by only one LF. This also
+  // validates temporary ZWSPs and rich inline markup without deleting them
+  // globally, interpreting user text, or reparsing the entire document.
+  const trimmed=(html:string)=>serialize(html).replace(/\n+$/,'')
+  const merged=left.cloneNode(true) as Element
+  const rhs=right.cloneNode(true) as Element
+  const seam=pane.ownerDocument.createTextNode('\n')
+  merged.append(seam,...Array.from(rhs.childNodes))
+  try{
+    const originalLeft=trimmed(left.outerHTML),original=trimmed(left.outerHTML+right.outerHTML)
+    if(!originalLeft||!original.startsWith(originalLeft+'\n\n')||!original.slice(originalLeft.length+2).includes('\n'))return false
+    if(trimmed(merged.outerHTML)!==original.slice(0,originalLeft.length)+original.slice(originalLeft.length+1))return false
+  }catch{return false}
+  // Freeze the undo record before replacing the nodes. The Vditor snapshot
+  // temporarily splits Text nodes to mark the caret; never reuse those live
+  // nodes after it. This detached candidate already passed the witness.
   beforeEdit()
-  const merged=pane.ownerDocument.createTextNode(a+'\n'+b)
-  left.replaceChildren(merged);right.remove()
-  sel.collapse(merged,a.length+(backwards?1:0))
+  left.replaceChildren(...Array.from(merged.childNodes));right.remove()
+  sel.collapse(seam,backwards?1:0)
   return true
 }
 

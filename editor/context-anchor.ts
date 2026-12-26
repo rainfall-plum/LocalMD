@@ -1,4 +1,5 @@
 import {placeProperty,propertyInlineSize} from './property-placement'
+import {standaloneImageAttr} from './standalone-images'
 
 /** Context controls and their anchors live in the same opaque iframe: all
  * geometry below is in iframe viewport CSS pixels, not host coordinates. */
@@ -137,6 +138,21 @@ function applyPosition(panel:HTMLElement,side:string,x:number,y:number,room:numb
   panel.style.setProperty('--lmd-anchor-x',x+'px')
   panel.style.setProperty('--lmd-anchor-y',y+'px')
   panel.style.setProperty('--lmd-anchor-room',room+'px')
+}
+/** A queued native toolbar refresh for an earlier text click must not
+ * replace the current image properties with the ordinary block menu. Only
+ * preserve an actually selected standalone image, and only while the live
+ * property panel is already anchored to that exact DOM image. */
+export function preserveSelectedImagePanel(panel:HTMLElement,target:HTMLElement|undefined) {
+  if(!(target instanceof HTMLImageElement)||!target.matches('p['+standaloneImageAttr+'] > img[data-lmd-src]'))return false
+  const entry=entries.get(panel)
+  if(!entry||entry.target!==target||dismissed===target||!target.isConnected||!entry.area.contains(target)||
+      !entry.area.isContentEditable||!panel.isConnected||panel.dataset.lmdTitle!=='图片属性'||
+      panel.querySelectorAll(':scope > span > input.vditor-input').length!==3||!panel.getClientRects().length)return false
+  const s=getSelection(),p=target.parentNode
+  if(!s||s.rangeCount!==1||s.isCollapsed||!p)return false
+  const r=s.getRangeAt(0)
+  return r.startContainer===p&&r.endContainer===p&&r.endOffset===r.startOffset+1&&p.childNodes[r.startOffset]===target
 }
 export function anchorPanel(panel:HTMLElement,target:HTMLElement) {
   const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')

@@ -32,6 +32,7 @@ export interface Item {
   rootIdentity: string;
   fileIdentity: string;
   birthtimeNs: string;
+  ctimeNs: string;
   pathKey: string;
 }
 
@@ -196,6 +197,36 @@ export class Catalog {
     this.rememberPath(actual,stat);
   }
   witnessOf(id:string) { return this.witnesses.get(id); }
+  // This lookup is a read-only quarantine proof, not a relocation of a
+  // document ID, history, draft, or grant between configured roots.
+  hasPhysicalWitness(id:string,accept:(previousId:string)=>boolean,observed?:BigIntStats) {
+    const item=this.entries.get(id);
+    if(!item||!this.identityMatches(item))return false;
+    const fileIdentity=observed?identity(observed):item.fileIdentity;
+    const birthtimeNs=observed?String(observed.birthtimeNs):item.birthtimeNs;
+    if(fileIdentity.endsWith('-0')||BigInt(birthtimeNs)<=0n)return false;
+    for(const priorId of this.witnessFiles.get(fileIdentity)??[]){
+      if(priorId===id||!accept(priorId))continue;
+      const prior=this.witnesses.get(priorId);
+      if(prior?.birthtimeNs===birthtimeNs)return true;
+    }
+    return false;
+  }
+  // A first access may have no persisted path witness yet. The stable read
+  // still has a native identity: do not authorize from a stale Catalog entry
+  // while the watcher is replacing that entry. Existing identities can be
+  // reconciled by recheckWitness; a still-stale entry is briefly unavailable.
+  assertObservedFile(item:Item,observed:BigIntStats) {
+    this.requireIdentity(item);
+    const current=this.entries.get(item.meta.docId);
+    if(!current||current.filename!==item.filename||current.fileIdentity!==identity(observed)||
+       current.birthtimeNs!==String(observed.birthtimeNs))
+      fail(409,'IDENTITY_RECHECK','文件身份正在变化，请刷新后再试。');
+  }
+  nativeChangeStamp(id:string) {
+    const item=this.entries.get(id);
+    return item&&[item.fileIdentity,item.birthtimeNs,item.ctimeNs].join(':');
+  }
   private pathStat(filename:string) {
     try{return lstatSync(filename,{bigint:true})}catch(error){
       if(['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??''))return null;
@@ -219,6 +250,56 @@ export class Catalog {
   }
   private detachMissing(row:PathWitness) {
     if(this.canDetach(row)&&this.pathStat(row.filename)===null)this.detach(row);
+  }
+  // A generated index belongs to its original physical folder and native
+  // document witness. A different physical folder reusing its former path is
+  // not that index. A witnessed original in another configured root is also
+  // positive evidence that the former pathname is a separate occupant.
+  // Only separate the former alias; never adopt the other root or transfer
+  // the index's original binding/history to the new occupant.
+  private separateGeneratedOccupant(item:Item) {
+    const journal=this.pathJournal;
+    if(!journal?.writable||!journal.generatedIndexDocs.size||
+       item.fileIdentity.endsWith('-0')||BigInt(item.birthtimeNs)<=0n)return;
+    const same=(row:PathWitness,s:BigIntStats)=>identity(s)===row.fileIdentity&&String(s.birthtimeNs)===row.birthtimeNs;
+    const reliable=(row:PathWitness)=>!row.fileIdentity.endsWith('-0')&&!!row.birthtimeNs&&BigInt(row.birthtimeNs)>0n;
+    const confirm=(candidate:Item)=>{
+      const stat=this.pathStat(candidate.filename);
+      if(!stat||!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1n||
+         identity(stat)!==candidate.fileIdentity||String(stat.birthtimeNs)!==candidate.birthtimeNs)return false;
+      try{return norm(realpathSync.native(candidate.filename))===norm(candidate.filename)}catch{return false}
+    };
+    const separate=(row:PathWitness,original:Item)=>{
+      const binding=journal.generatedIndexDocs.get(row.docId),root=binding&&this.config.roots.find(r=>r.id===binding.rootId);
+      if(!binding||!root||root.id===original.root.id||!this.canDetach(row)||!reliable(row)||
+         original.fileIdentity!==row.fileIdentity||original.birthtimeNs!==row.birthtimeNs||!inside(root.path,row.filename))return false;
+      const rootKey=this.online.get(root.id),parent=this.pathStat(root.path),old=this.pathStat(row.filename);
+      if(!rootKey||!parent?.isDirectory()||parent.isSymbolicLink()||identity(parent)!==rootKey||
+         this.keyFor(root,rootKey,row.filename)!==row.pathKey||old===undefined||old&&same(row,old))return false;
+      try{
+        if(norm(realpathSync.native(root.path))!==norm(root.path)||
+           old&&norm(realpathSync.native(row.filename))!==norm(row.filename))return false;
+      }catch{return false}
+      if(!confirm(original)||!this.detach(row))return false;
+      this.queue(false,row.filename);return true;
+    };
+    const own=this.witnesses.get(item.meta.docId),binding=journal.generatedIndexDocs.get(item.meta.docId);
+    if(own&&binding&&own.pathKey===item.pathKey&&reliable(own)&&this.canDetach(own)&&
+       (own.fileIdentity!==item.fileIdentity||own.birthtimeNs!==item.birthtimeNs)){
+      const dir=this.pathStat(path.dirname(item.filename));
+      const parentId=dir?.isDirectory()&&!dir.isSymbolicLink()?knownFolderId(item.root.id,dir):undefined;
+      const original=[...this.entries.values()].find(c=>c.root.id!==item.root.id&&c.fileIdentity===own.fileIdentity&&c.birthtimeNs===own.birthtimeNs);
+      const differentFolder=!!parentId&&parentId!==binding.folderId&&confirm(item);
+      if((differentFolder&&this.detach(own))||(!differentFolder&&original&&separate(own,original))){
+        const id=this.mappedId(item.root.id,item.meta.path,item.pathKey);
+        if(id)item.meta.docId=id;
+      }
+    }
+    // The destination may be scanned *after* the original pathname. In that
+    // case invalidate only the original alias and queue its normal rescan.
+    const matches=[...(this.witnessFiles.get(item.fileIdentity)??[])].map(id=>this.witnesses.get(id)!).filter(row=>
+      row.docId!==item.meta.docId&&journal.generatedIndexDocs.has(row.docId)&&row.birthtimeNs===item.birthtimeNs&&this.canDetach(row));
+    if(matches.length===1)separate(matches[0]!,item);
   }
   // Same root, unique native file reference AND birth time. A legacy witness
   // lacking birth time, inaccessible paths, destination state and simultaneous
@@ -305,12 +386,13 @@ export class Catalog {
     return {
       meta: { docId, rootId: root.id, path: relative,
         access, mtimeNs: String(s.mtimeNs), size: Number(s.size) },
-      filename, root, rootIdentity: key, fileIdentity: identity(s), birthtimeNs:String(s.birthtimeNs), pathKey,
+      filename, root, rootIdentity: key, fileIdentity: identity(s), birthtimeNs:String(s.birthtimeNs),ctimeNs:String(s.ctimeNs), pathKey,
     };
   }
 
   private update(item: Item, force = false) {
     if (!this.identityMatches(item)) return;
+    this.separateGeneratedOccupant(item);
     this.adoptMovedWitness(item);
     if (!this.identityMatches(item)) return;
     const { docId } = item.meta;
@@ -327,10 +409,12 @@ export class Catalog {
     // An application-controlled move or a case-only rename already has the
     // same mapped ID. Update the persisted location without reassigning it.
     if(witness && !witness.detached && witness.fileIdentity===item.fileIdentity &&
+       (!this.pathJournal?.generatedIndexDocs.has(docId)||witness.birthtimeNs===item.birthtimeNs)&&
        (witness.pathKey!==item.pathKey || witness.filename!==item.filename))this.rememberPath(item);
     if (!previous || previous.meta.path !== item.meta.path) this.publicGeneration++;
     if (!this.ready) return docId;
-    if (!previous || previous.fileIdentity !== item.fileIdentity || JSON.stringify(previous.meta) !== JSON.stringify(item.meta)) {
+    if (!previous || previous.fileIdentity !== item.fileIdentity || previous.birthtimeNs!==item.birthtimeNs ||
+         previous.ctimeNs!==item.ctimeNs || JSON.stringify(previous.meta) !== JSON.stringify(item.meta)) {
       this.emit('catalog.upsert', { ...item.meta });
       force = true;
     }

@@ -212,7 +212,7 @@ try {
                 for(const t of outside) assert.ok(!rec.copy.includes(t),'copied unselected token '+t);
                 assert.deepEqual(await fs.readFile(file),eol(raw));
                 const tip=fin().locator('.vditor-tip:visible');
-                for(const key of ['Control+v','Control+x','Backspace','Delete']){
+                for(const key of ['Control+v','Control+x','Backspace','Delete','Enter','Shift+Enter','Tab','Shift+Tab']){
                     await p.keyboard.press(key);
                     await tip.filter({hasText:'选区跨越代码块边界'}).waitFor();
                     assert.equal(await frame().evaluate(()=>getSelection().toString()),rec.selection.text,'unsafe operation altered selection: '+key);

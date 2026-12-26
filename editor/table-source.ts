@@ -115,7 +115,7 @@ export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:El
   rows.forEach((m,i)=>{
     let prefix=serialized.slice(end,m.at)
     const r=known[i], unchanged=r&&r.aligned===m.raw
-    if(unchanged&&r.gap!==undefined){const n=neighbors(serialized,m);if(n.left===r.left&&n.gap===r.gap+1)prefix=prefix.slice(0,-1)}
+    if(r?.gap!==undefined){const n=neighbors(serialized,m);if(n.left===r.left&&(unchanged||n.right===r.right)&&n.gap===r.gap+1)prefix=prefix.slice(0,-1)}
     parts.push(prefix,unchanged?r.original:(r && permutedSource(r,m.raw)) ?? m.raw);end=m.at+m.raw.length
   })
   return {text:parts.join('')+serialized.slice(end),ambiguous}

@@ -53,7 +53,7 @@ export class Storage {
 
   constructor(private config: Config, private emit: Emit = noop, private readonly log?: DiagnosticLog) {
     this.index = new Catalog(config, (type,data)=>{
-      if(type==='catalog.upsert'&&this.journal?.generatedIndexDocs.has(String(data.docId))){data={...data,...this.generatedMeta(String(data.docId))};this.directoryEpoch++;}
+      if(type==='catalog.upsert'&&this.journal&&this.managedIndex(String(data.docId))){data={...data,...this.generatedMeta(String(data.docId))};this.directoryEpoch++;}
       emit(type,data);
       if(type==='catalog.folders')this.directoryEpoch++;
       if(type.startsWith('catalog.')||type==='root.status')this.directoryListener?.();
@@ -66,8 +66,14 @@ export class Storage {
   private directoryListener?:()=>void;
   watchGeneratedIndexes(cb:()=>void){this.directoryListener=cb}
   directoryContext(){return {index:this.index,journal:this.journal}}
-  managedIndex(id:string){
-    if(this.journal.generatedIndexDocs.has(id))return true;
+  // A native same-volume move between configured roots deliberately does
+  // not migrate document IDs/private state. Keep physically witnessed
+  // generated files read-only and private without adopting a new location.
+  private relocatedGeneratedDocument(id:string,observed?:BigIntStats){
+    return !!this.journal.generatedIndexDocs.size&&this.index.hasPhysicalWitness(id,prior=>this.journal.generatedIndexDocs.has(prior),observed);
+  }
+  managedIndex(id:string,observed?:BigIntStats){
+    if(this.journal.generatedIndexDocs.has(id)||this.relocatedGeneratedDocument(id,observed))return true;
     if(!this.journal.generatedIndexDocs.size||!this.journal.blocked.size)return false;
     return this.pendingGeneratedDocument(id);
   }
@@ -75,15 +81,15 @@ export class Storage {
   private generatedMeta(id:string){
     const binding=this.journal.generatedIndexDocs.get(id);
     return {generatedIndex:true,access:'read' as const,generatedFolderId:binding?.active?binding.folderId:undefined,
-      generatedIndexIssue:this.generatedIndexIssues.get(id)??null};
+      generatedIndexIssue:this.generatedIndexIssues.get(id)??(!binding&&this.relocatedGeneratedDocument(id)?'目录索引已移动，原绑定尚未确认。':null)};
   }
   reportGeneratedIssue(id:string,notice?:string){
     if(this.generatedIndexIssues.get(id)===notice)return;
     if(notice)this.generatedIndexIssues.set(id,notice);else this.generatedIndexIssues.delete(id);
     try{this.emit('catalog.upsert',{...this.index.get(id).meta,...this.generatedMeta(id)});}catch{}
   }
-  private protectGeneratedIndex(id:string){
-    if(this.managedIndex(id))fail(409,'GENERATED_INDEX','目录索引为只读，由应用维护。');
+  private protectGeneratedIndex(id:string,observed?:BigIntStats){
+    if(this.managedIndex(id,observed))fail(409,'GENERATED_INDEX','目录索引为只读，由应用维护。');
   }
   private storageWarning(event: 'storage.read-only' | 'storage.recovery-deferred' | 'storage.prune-failed', message: string) {
     if (this.log) this.log.record(event);
@@ -159,12 +165,14 @@ export class Storage {
   }
   usage() { return this.journal.usage(); }
   async verifySearchSource(id:string,stamp:string) {
-    return await this.livePublishedStamp(this.index.get(id))===stamp;
+    const verified=await this.livePublishedStamp(this.index.get(id))===stamp;
+    return verified&&!this.managedIndex(id);
   }
   async searchRecord(id:string) {
     const item=this.index.get(id);
     if(item.meta.size>this.maxBytes)return;
     const disk=await this.current(item);
+    if(this.managedIndex(id,disk.stat))return;
     if(!disk.large) {
       const info=decode(disk.bytes,false);
       if(info.warning?.includes('二进制') || info.warning?.includes('解码'))return;
@@ -175,16 +183,34 @@ export class Storage {
     const data = this.index.list();
     const pending=this.pendingLegacyFolders(true);
     for (const doc of data.docs) {
-      if(this.journal.generatedIndexDocs.has(doc.docId)||this.candidateInFolder(doc,pending))Object.assign(doc,this.generatedMeta(doc.docId));
+      if(this.journal.generatedIndexDocs.has(doc.docId)||this.relocatedGeneratedDocument(doc.docId)||this.candidateInFolder(doc,pending))Object.assign(doc,this.generatedMeta(doc.docId));
       if (!this.journal.writable || this.isPending(doc.docId)) doc.access = 'read';
     }
     return data;
   }
 
+  private generatedWitnessMismatch(id:string,stat:BigIntStats) {
+    const prior=this.journal.generatedIndexDocs.has(id)?this.index.witnessOf(id):undefined;
+    return !!prior&&!!prior.birthtimeNs&&BigInt(prior.birthtimeNs)>0n&&!prior.fileIdentity.endsWith('-0')&&
+      (prior.fileIdentity!==identity(stat)||prior.birthtimeNs!==String(stat.birthtimeNs));
+  }
+  private rememberObservedPath(item:Item,stat:BigIntStats) {
+    const id=item.meta.docId;
+    if(!this.generatedWitnessMismatch(id,stat)&&(!this.managedIndex(id,stat)||this.journal.generatedIndexDocs.has(id)))
+      this.index.rememberPath(item,stat);
+  }
+  private async checkObserved(item:Item,stat:BigIntStats) {
+    // Do not reassign an ordinary path witness to a physically relocated
+    // generated index. Its original binding remains independent of its new
+    // directory, including while the catalog is still catching up.
+    if(!this.relocatedGeneratedDocument(item.meta.docId,stat)&&!this.generatedWitnessMismatch(item.meta.docId,stat))
+      await this.index.recheckWitness(item,stat);
+    this.index.assertObservedFile(item,stat);
+  }
   private async current(item: Item, committedReplacement = false) {
     const disk=await stableRead(item.root.path, item.filename, this.maxBytes, item.rootIdentity, this.index.checkResolvedDocument);
     this.index.requireIdentity(item);
-    if(!committedReplacement)await this.index.recheckWitness(item,disk.stat);
+    if(!committedReplacement)await this.checkObserved(item,disk.stat);
     return disk;
   }
 
@@ -244,8 +270,9 @@ export class Storage {
         await access(item.filename, constants.W_OK);
       }
       this.index.requireIdentity(item);
-      await this.index.recheckWitness(item,s);
-      if(!this.pendingGeneratedDocument(id)||this.journal.generatedIndexDocs.has(id))this.index.rememberPath(item,s);
+      await this.checkObserved(item,s);
+      if(write&&!parentRename)this.protectGeneratedIndex(id,s);
+      this.rememberObservedPath(item,s);
       return item.filename;
     } catch (error) { fileError(error); }
   }
@@ -258,6 +285,7 @@ export class Storage {
     if(item.filename!==filename)fail(409,'SOURCE_CHANGED','文档位置已变化，请重新选择文档。');
     this.assertWritable(item);
     const disk=await this.current(item);
+    this.protectGeneratedIndex(id,disk.stat);
     if(disk.baseRev!==proof.baseRev)fail(409,'CONFLICT','磁盘内容已变化，请先核对文档再重命名。');
     if(disk.large||decode(disk.bytes,disk.large).warning||!(disk.stat.mode & 0o222n))
       fail(403,'READ_ONLY','当前文档不可写，未重命名。');
@@ -270,20 +298,23 @@ export class Storage {
     const item = this.index.get(id);
     try {
       const disk = await this.current(item);
-      if(!this.pendingGeneratedDocument(id)||this.journal.generatedIndexDocs.has(id))this.index.rememberPath(item,disk.stat);
+      const managed=this.managedIndex(id,disk.stat),unconfirmed=this.generatedWitnessMismatch(id,disk.stat);
+      if(generatedSync&&unconfirmed)fail(409,'DIRECTORY_CHANGED','目录索引的原始文件身份尚未确认。');
+      this.rememberObservedPath(item,disk.stat);
       const info = decode(disk.bytes, disk.large);
       if (this.isPending(id)) info.warning = '存在未决保存，已保留原件、临时备份与恢复记录';
       if (!this.journal.writable) info.warning = '状态库不可写，已进入只读模式';
       const access: 'read' | 'edit' = info.warning || !(disk.stat.mode & 0o222n) ? 'read' : item.meta.access;
       const observed = this.remember(id, disk.baseRev, disk.stat);
-      const managed=this.managedIndex(id);
       if(managed&&!generatedSync){
         const binding=this.journal.generatedIndexDocs.get(id);
         if(binding&&(!validGeneratedMarkdown(binding.token,info.text)||(hash(info.text)!==binding.digest&&hash(info.text)!==binding.preparedDigest)))info.warning='目录索引已由外部修改，原文不会自动覆盖。';
+        if(unconfirmed)info.warning='目录索引的原始文件身份尚未确认，原文不会自动覆盖。';
+        if(!binding&&this.relocatedGeneratedDocument(id,disk.stat))info.warning='目录索引已移动，原绑定尚未确认。';
       }
       if (access === 'edit'&&!managed) this.draftable.add(id);
       const doc = { ...info, access:managed&&!generatedSync?'read' as const:access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
-      return { doc, observed, policy: this.policy(id, item) };
+      return { doc, observed, policy: this.policy(id, item,disk.stat) };
     } catch (error) { fileError(error); }
   }
 
@@ -295,10 +326,11 @@ export class Storage {
 
   // Visitor validators cache only a bounded set of stamps, never saved content or owner state.
   // ACL, path identity and existence are checked against disk before serving a conditional hit.
-  private async livePublishedStamp(item: Item) {
+  private async livePublishedStamp(item: Item, publicOnly=false) {
     const live = await checkPath(item.root.path, item.filename, item.rootIdentity, this.index.checkResolvedDocument);
     await access(item.filename, constants.R_OK);
-    this.index.requireIdentity(item);
+    this.index.assertObservedFile(item,live);
+    if(publicOnly)this.assertPublicDocument(item.meta,live);
     return this.publishedStamp(item, live);
   }
   private publishedStamp(item: Item, stat: BigIntStats) {
@@ -310,10 +342,11 @@ export class Storage {
       this.assertPublicDocument(item.meta);
       const prev = this.publishedStamps.get(id);
       if (prev && match?.(prev.etag) && Date.now() - prev.verified < fullVerifyMs &&
-          await this.livePublishedStamp(item) === prev.stamp) {
+          await this.livePublishedStamp(item,true) === prev.stamp) {
         return { etag: prev.etag, stamp: prev.stamp };
       }
       const disk = await this.current(item);
+      this.assertPublicDocument(item.meta,disk.stat);
       // Retired directory notes may include links to private descendants. The
       // on-disk prefix also guards a copied note or an unavailable legacy DB.
       if (/^\uFEFF?<!-- localmd:(?:page-v1|directory-index-v1) /.test(disk.bytes.subarray(0,96).toString('utf8')))
@@ -333,7 +366,7 @@ export class Storage {
     }
   }
   async confirmPublished(id: string, stamp: string) {
-    try { const item=this.index.get(id); this.assertPublicDocument(item.meta); return await this.livePublishedStamp(item) === stamp; }
+    try { const item=this.index.get(id); this.assertPublicDocument(item.meta); return await this.livePublishedStamp(item,true) === stamp; }
     catch (error) { this.publishedStamps.delete(id); fileError(error); }
   }
   /** Resolve a tree selection without accepting any path from the browser. */
@@ -384,12 +417,14 @@ export class Storage {
     // Orphan draft access must not be lost merely because no ordinary live file remains.
     try{return this.candidateInFolder(this.index.get(id).meta,pending)}catch{return false;}
   }
-  private privateLegacyDocument(meta:Entry,legacy=this.pendingLegacyFolders(),generated=this.pendingLegacyFolders(true)){
+  private privateLegacyDocument(meta:Entry,legacy=this.pendingLegacyFolders(),generated=this.pendingLegacyFolders(true),observed?:BigIntStats){
     return this.journal.legacyPrivateDirectoryDocs.has(meta.docId)||this.journal.generatedIndexDocs.has(meta.docId)||
+      this.relocatedGeneratedDocument(meta.docId,observed)||
+      (!!this.journal.legacyPrivateDirectoryDocs.size&&this.index.hasPhysicalWitness(meta.docId,prior=>this.journal.legacyPrivateDirectoryDocs.has(prior),observed))||
       this.candidateInFolder(meta,legacy)||this.candidateInFolder(meta,generated);
   }
-  private assertPublicDocument(meta:Entry) {
-    if (this.privateLegacyDocument(meta)) fail(404,'NOT_FOUND','文档不在共享范围');
+  private assertPublicDocument(meta:Entry,observed?:BigIntStats) {
+    if (this.privateLegacyDocument(meta,undefined,undefined,observed)) fail(404,'NOT_FOUND','文档不在共享范围');
   }
   publishedMeta(id: string) { const meta=this.index.get(id).meta; this.assertPublicDocument(meta); return { ...meta }; }
   get publishedGeneration() { return this.index.publishedGeneration; }
@@ -401,11 +436,11 @@ export class Storage {
     const pending=this.pendingLegacyFolders(true);
     // Generated link lists are navigation, not an additional body of text.
     // Keep all ordinary and retired user-authored notes searchable.
-    return this.index.visibleEntries().filter(e=>!this.journal.generatedIndexDocs.has(e.docId)&&!this.candidateInFolder(e,pending));
+    return this.index.visibleEntries().filter(e=>!this.journal.generatedIndexDocs.has(e.docId)&&!this.relocatedGeneratedDocument(e.docId)&&!this.candidateInFolder(e,pending));
   }
 
-  private policy(id: string, item: Item) {
-    return [item.meta.access, this.journal.writable, this.isPending(id),this.managedIndex(id)].join(':');
+  private policy(id: string, item: Item, observed?:BigIntStats) {
+    return [item.meta.access, this.journal.writable, this.isPending(id),this.managedIndex(id,observed)].join(':');
   }
 
   async snapshot(id: string, instance: string, validator?: string) {
@@ -419,7 +454,7 @@ export class Storage {
         await access(item.filename, constants.R_OK);
         this.index.requireIdentity(item);
         if (this.openDocs.get(id) === previous && previous.stamp === statStamp(s) &&
-            validator === tag(previous, this.policy(id, item))) {
+            validator === tag(previous, this.policy(id, item,s))) {
           previous.seen = Date.now();
           return { etag: validator };
         }
@@ -527,12 +562,12 @@ export class Storage {
   }
   save(id: string, opts: Options, check: Check = noop) {
     this.protectGeneratedIndex(id);
-    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { text: opts.text });
+    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { text: opts.text },true);
   }
 
   restore(id: string, version: string, opts: Submission, check: Check = noop) {
     this.protectGeneratedIndex(id);
-    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { version });
+    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { version },true);
   }
 
   private async prune() {
@@ -540,7 +575,7 @@ export class Storage {
     await this.journal.prune().catch(() => this.storageWarning('storage.prune-failed', '历史清理未完成，保留已有版本'));
   }
 
-  private enqueue(id: string, opts: Submission, check: Check, content: { text: string } | { version: string }): Promise<Outcome> {
+  private enqueue(id: string, opts: Submission, check: Check, content: { text: string } | { version: string },ordinary=false): Promise<Outcome> {
     if (this.closing) fail(503, 'CLOSING', '服务正在退出');
     // Bounded speculative reads for independent documents. All CAS checks,
     // staging, replacement and recovery remain serialized. A changed stamp
@@ -564,7 +599,9 @@ export class Storage {
         const initial = await prepared;
         const disk = initial && await this.livePublishedStamp(item) === this.publishedStamp(item,initial.stat)
           ? initial : await this.current(item);
-        this.index.rememberPath(item,disk.stat);
+        if(ordinary)this.protectGeneratedIndex(id,disk.stat);
+        else if(this.generatedWitnessMismatch(id,disk.stat))fail(409,'DIRECTORY_CHANGED','目录索引的原始文件身份尚未确认。');
+        this.rememberObservedPath(item,disk.stat);
         if (disk.baseRev !== opts.baseRev) fail(409, 'CONFLICT', '磁盘内容已更改，请对比后选择');
         const info = decode(disk.bytes, disk.large);
         if (info.warning) fail(422, 'UNSAFE_WRITE', info.warning);
@@ -606,6 +643,7 @@ export class Storage {
           const latest = await this.current(item);
           if (latest.baseRev !== opts.baseRev) fail(409, 'CONFLICT', '保存前磁盘内容已更改');
           check();
+          if(ordinary)this.protectGeneratedIndex(id,latest.stat);
           replacing = true;
           await replaceExisting(item.filename, tmp, bak, previous);
         } catch (error) {
@@ -671,7 +709,9 @@ export class Storage {
     await unlink(bak).catch(noop);
     if (p.candidateStored) await this.journal.discardUnused(p.candidate).catch(noop);
     this.remember(p.doc, disk.baseRev, disk.stat);
-    this.index.rememberPath(item,disk.stat);
+    // A successful managed CAS may advance the physical witness, but a
+    // displaced candidate after an external race cannot establish ownership.
+    if(!race||!this.journal.generatedIndexDocs.has(p.doc))this.index.rememberPath(item,disk.stat);
     await this.index.touched(item);
     this.emit('doc.changed', { docId: p.doc, revision: disk.baseRev });
     this.emit('save.resolved', { docId: p.doc, revision: disk.baseRev, requestId: p.requestId });

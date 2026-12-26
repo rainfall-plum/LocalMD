@@ -24,10 +24,10 @@ export function watchRevealIntent(event: MouseEvent) {
     close:()=>{invalidate();listeners.abort()}
   }
 }
-export async function revealLibraryEntry(event: MouseEvent, root:string, source:string, expectedDocId?:string) {
+export async function revealLibraryEntry(event: MouseEvent, root:string, source:string, expectedDocId?:string, expectedFolderId?:string) {
   const intent=watchRevealIntent(event)
   try {
-    const result=await api<{confirm?:string}>('/library/files','POST',{action:'reveal',root,source,expectedDocId,...(intent.current()?{presentationCheck:true}:{})})
+    const result=await api<{confirm?:string}>('/library/files','POST',{action:'reveal',root,source,expectedDocId,expectedFolderId,...(intent.current()?{presentationCheck:true}:{})})
     if(result.confirm)await api('/library/confirm-explorer','POST',{token:result.confirm,allow:intent.current()})
   } finally {intent.close()}
 }

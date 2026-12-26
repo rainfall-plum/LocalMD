@@ -71,7 +71,7 @@ function FolderActions({folder,identity,run,info}:{folder:Folder;identity?:strin
     <button role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(folder.rootId,folder.path)))}><Clipboard/>复制目录路径</button>
     {[true,false].map(open=><button role="menuitem" key={String(open)} onClick={()=>run(()=>window.dispatchEvent(new CustomEvent('localmd:folder-disclosure',{detail:{key:folder.key,open}})))}>{open?<ChevronsUpDown/>:<ChevronsDownUp/>}{open?'展开全部子目录':'折叠全部子目录'}</button>)}
     <button ref={sortTrigger} role="menuitem" aria-haspopup="menu" onKeyDown={e=>{if(e.key==='ArrowRight'){e.preventDefault();setSorting(true)}}} onClick={()=>setSorting(true)}><ListOrdered/>目录排序…<ChevronRight className="menu-next" aria-hidden="true"/></button>
-    <FileCommands root={folder.rootId} path={folder.path} folder run={run}/>
+    <FileCommands root={folder.rootId} path={folder.path} folder expectedFolderId={identity} run={run}/>
     <hr role="separator"/>
     <button role="menuitemcheckbox" aria-checked={share.data?.shared??'mixed'} disabled={disabled} onClick={()=>setConfirm(c=>!c)}>
       <Network/>{share.data?.inherited?'由上级目录共享':share.data?.shared?'取消目录共享':'允许局域网查看目录内容'}</button>

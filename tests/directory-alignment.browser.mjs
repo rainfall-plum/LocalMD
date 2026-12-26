@@ -10,7 +10,7 @@ import {parse} from 'yaml'
 import {createServer} from '../dist/server/server.js'
 const tmp=await mkdtemp(path.join(tmpdir(),'localmd-folder-align-')),root=path.join(tmp,'notes'),collection=path.join(root,'Collection')
 const evidence=process.env.LOCALMD_DIRECTORY_ALIGNMENT_EVIDENCE
-const longName='特别长的文件名称'.repeat(13)+'测试.md'
+const longName='特别长的文件名称'.repeat(process.platform==='win32'?13:9)+'测试.md'
 const names=['a.md','中等名称的文件.md',longName,'Short','较长的子目录名称']
 let browser,service
 const reports=[],errors=[]

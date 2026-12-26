@@ -22,7 +22,7 @@ try{
  await writeFile(path.join(blocked,'Inner','note.md'),'# Child of blocked branch\n')
  const blockedBytes=await readFile(blockedIndex),blockedMtime=(await stat(blockedIndex,{bigint:true})).mtimeNs
  for(const name of ['2.md','Á.md','02.md','A.md'])await writeFile(path.join(ties,name),'# tie '+name+'\n')
- const veryLong='长名称'.repeat(34)
+ const veryLong='长名称'.repeat(process.platform==='win32'?34:26)
  const files=[[path.join(group,'A.md'),'# Document A\n'],[path.join(group,'B.md'),'# Document B\r\n'],[path.join(group,'Child',veryLong+'.md'),'# Long title test\n'],[path.join(read,'Readonly.md'),'# read me\n']]
  for(const [file,text] of files)await writeFile(file,text)
  await utimes(files[0][0],new Date(),new Date(Date.now()+5000))

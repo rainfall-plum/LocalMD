@@ -30,3 +30,13 @@ it('never rewrites identical literal lines in fences of varying type, nesting an
     expect(restoreTableStyles(literal+'\n\n'+wrap(normal),layout,[n]).text).toBe(literal+'\n\n'+wrap(table1))
   }
 })
+
+it('keeps a known IR table edit from adding a blank before that table, never guesses after replacement',()=>{
+  const tracked=node(),source=wrap(table1),rendered=wrap(normal).replace('left.\n\n','left.\n\n\n')
+  const layout=rememberTables(source,rendered,[tracked],true)
+  const edited=rendered.replace('| 1 |','| 6 |')
+  expect(restoreTableStyles(edited,layout,[tracked]).text).toBe(edited.replace('left.\n\n\n','left.\n\n'))
+  expect(restoreTableStyles(edited,layout,[node()]).text).toBe(edited)
+  const moved=edited.replace('Repeated right.','Other neighbor')
+  expect(restoreTableStyles(moved,layout,[tracked]).text).toBe(moved)
+})
