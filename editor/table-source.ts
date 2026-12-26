@@ -44,7 +44,13 @@ export function rememberTables(src:string,serialized:string,nodes:Element[],ir:b
     if(bucket)bucket.push(rec);else byHeader.set(key,[rec])
     const g=byContent.get(rec.aligned);if(g)g.push(rec);else byContent.set(rec.aligned,[rec])
   }
-  return {records,byNode,byContent,byHeader}
+  // Only undo snapshots receive ephemeral provenance. Never infer the
+  // identity of a newly inserted/reordered table from its current position.
+  const history=new Map<string,Rec>(),historyId=new Map<Rec,string>()
+  for(const rec of records)if(rec.gap!==undefined){
+    const token=crypto.randomUUID();history.set(token,rec);historyId.set(rec,token)
+  }
+  return {records,byNode,byContent,byHeader,history,historyId}
 }
 // Moving a row changes its position, not its source spelling. Preserve the
 // original separator, escapes and spacing only on a proven row permutation.
@@ -119,4 +125,29 @@ export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:El
     parts.push(prefix,unchanged?r.original:(r && permutedSource(r,m.raw)) ?? m.raw);end=m.at+m.raw.length
   })
   return {text:parts.join('')+serialized.slice(end),ambiguous}
+}
+
+// Vditor restores rich history by replacing all live nodes. Only an exact
+// token we put on the detached undo clone can restore the gap witness for
+// an edited table. Unknown/copy/reorder cases still use the conservative
+// ordinary rules above. This metadata never appears in Markdown or a live
+// editor outside the synchronous history restore.
+const undoTable='data-lmd-history-table'
+export function snapshotTableHistory(layout:TableStyles|undefined,live:HTMLElement,clone:HTMLElement){
+  if(!layout?.history.size)return
+  const from=live.querySelectorAll('table'),to=clone.querySelectorAll('table')
+  if(from.length!==to.length)return
+  for(let i=0;i<from.length;i++){
+    const table=to[i],rec=layout.byNode.get(from[i]),token=rec&&layout.historyId.get(rec)
+    if(token)table.setAttribute(undoTable,token)
+    else table.removeAttribute(undoTable)
+  }
+}
+export function restoreTableHistory(layout:TableStyles|undefined,pane:HTMLElement){
+  if(!layout?.history.size)return
+  for(const table of pane.querySelectorAll('table['+undoTable+']')){
+    const rec=layout.history.get(table.getAttribute(undoTable)!)
+    if(rec)layout.byNode.set(table,rec)
+    table.removeAttribute(undoTable)
+  }
 }

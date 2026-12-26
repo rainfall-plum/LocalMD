@@ -110,6 +110,12 @@ const offline = {
             const selection = window.getSelection();
             selection.removeAllRanges();
             selection.addRange(range);
+            this.localCommitBlockPaste(inserted);
+            return true;
+        }
+
+        public localCommitBlockPaste(inserted: HTMLElement[]) {
+            const v = this.vditor;
             for (const block of inserted) {
                 block.querySelectorAll(".vditor-wysiwyg__preview[data-render='2'],.vditor-ir__preview[data-render='2']")
                     .forEach((preview: HTMLElement) => {
@@ -118,7 +124,6 @@ const offline = {
             }
             v.outline.render(v);
             execAfterRender(v);
-            return true;
         }
 
 ` + marker))
@@ -189,7 +194,7 @@ const offline = {
         patched.add('sv/processKeydown.ts')
         return result('import {indentSourceArea} from "localmd:code-indent";\n'+js.slice(0,start)+
           '    if (event.keyCode === 229 || vditor.sv.element.readOnly || vditor.sv.element.disabled) return false;\n'+
-          '    if (indentSourceArea(vditor.sv.element,event.shiftKey)) processAfterRender(vditor);\n'+js.slice(end))
+          '    if (indentSourceArea(vditor.sv.element,event.shiftKey,source=>vditor.lute.RenderJSON(source))) processAfterRender(vditor);\n'+js.slice(end))
       }
       if (relative === 'wysiwyg/setHeading.ts') {
         const source = original.replace(/\r\n/g, '\n')
@@ -287,6 +292,10 @@ const offline = {
           .replace(marks[3],marks[3]+'\n        mappedCaret?.(cloneElement);')
         js='import {stripFoldView,richSnapshotCaret} from "localmd:fold-view";\n'+js.replace(foldSnapshot,
           'if (cloneElement.hasAttribute("data-lmd-has-folds")) stripFoldView(cloneElement);\n        '+foldSnapshot)
+        const setHistory = 'vditor[vditor.currentMode].element.innerHTML = text;'
+        if(js.split(setHistory).length!==2)throw new Error('Vditor table history restore hook changed')
+        js=js.replace(marks[3],marks[3]+'\n        if(vditor.currentMode==="ir")window.localSnapshotTableHistory?.(vditor.ir.element,cloneElement);')
+          .replace(setHistory,setHistory+'\n            if(vditor.currentMode==="ir")window.localRestoreTableHistory?.(vditor.ir.element);')
         // A delayed undo snapshot temporarily marks and restores the caret.
         // Restoring a live Range implicitly focuses contenteditable in Chrome,
         // so don't restore it over the heading toolbar's own keyboard focus.

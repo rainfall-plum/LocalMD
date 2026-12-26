@@ -69,7 +69,19 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
     if(next)closed.add(key);else closed.delete(key)
     setState(e,next);schedule(false)
   }
-  const protectSelection=bindFoldEditing(root,{...edit,pane,lookup:li=>byLi.get(li),hasEntries:()=>entries.length>0,
+  // Typing can replace an LI before the next animation frame decorates it.
+  // Home must still find the visible title, not the hidden Markdown marker.
+  // Only inspect this LI; normal text/list items never trigger a subtree scan.
+  function titleAtCaret(li:HTMLElement){
+    const row=byLi.get(li)
+    if(row&&li.contains(row.anchor))return row
+    const first=li.firstElementChild
+    const head=first?.matches('p,h1,h2,h3,h4,h5,h6')?first:li
+    let token=head.firstElementChild
+    while(token?.matches('wbr,[data-type=heading-marker]'))token=token.nextElementSibling
+    if(token?.matches('code,span[data-type=code]'))return parse(li)
+  }
+  const protectSelection=bindFoldEditing(root,{...edit,pane,lookup:li=>byLi.get(li),titleAtCaret,hasEntries:()=>entries.length>0,
     closed:()=>closed.size?entries.filter(row=>closed.has(row.key)):[], hasClosed:()=>closed.size>0,
     clearDecoration:row=>{const entry=byLi.get(row.li);if(entry)unmark(entry)},
     reveal:row=>{if(closed.delete(row.key)){const entry=byLi.get(row.li);if(entry)setState(entry,false);schedule(false)}}})

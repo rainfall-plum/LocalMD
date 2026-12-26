@@ -7,6 +7,7 @@ import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERE
 import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Mode, type Session } from './api'
 import { BufferDoc, closingLeaseMessage, releaseClosingTicket, type ClosingLeaseResult, type ClosingLeaseTicket } from './BufferDoc'
 import type { ActiveRenameProof } from '../src/contracts'
+import {isNestedOrderedMarkers,type NestedOrderedMarkers} from '../shared/listMarkerStyle'
 import { asBool, readPref, tryWritePref } from './navPrefs'
 export { BufferDoc } from './BufferDoc'
 
@@ -29,6 +30,11 @@ class Workspace {
     if(this.folderMemo?.target!==target||this.folderMemo.catalog!==this.catalog)
       this.folderMemo={target,catalog:this.catalog,info:folderAt(this.catalog,target)}
     return this.folderMemo.info
+  }
+  nestedOrderedMarkers=readPref<NestedOrderedMarkers>('nestedOrderedMarkers','decimal',isNestedOrderedMarkers)
+  setNestedOrderedMarkers(value:NestedOrderedMarkers){
+    if(!isNestedOrderedMarkers(value))return false
+    this.nestedOrderedMarkers=value;this.update();return tryWritePref('nestedOrderedMarkers',value)
   }
   directoryHeading=readPref<number>('directoryHeading',1,v=>Number.isInteger(v)&&Number(v)>=1&&Number(v)<=6)
   setDirectoryHeading(value:number){

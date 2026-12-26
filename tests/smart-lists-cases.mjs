@@ -30,9 +30,21 @@ add('task-range-enter','- [x] ALPHABRAVO','ALPHABRAVO',5,['Shift+ArrowRight','Sh
 add('outdent-subtree-at-start','- ALPHA\n  - BRAVO\n    - CHILD\n      - LEAF\n  - COUSIN\n    - OTHER\n- CHARLIE','BRAVO',0,['Shift+Tab'],'- ALPHA\n- BRAVO\n  - CHILD\n    - LEAF\n  - COUSIN\n    - OTHER\n- CHARLIE',{undo:true})
 add('indent-mid-task','- [ ] ALPHA\n- [x] BRAVO\n- [ ] CHARLIE','BRAVO',3,['Tab','type:X'],'- [ ] ALPHA\n  - [x] BRAXVO\n- [ ] CHARLIE')
 add('indent-two-items','- ALPHA\n- BRAVO\n- CHARLIE\n- DELTA','BRAVO',0,['Shift+ArrowDown','Shift+End','Tab'],'- ALPHA\n  - BRAVO\n  - CHARLIE\n- DELTA')
+// Split source edits only unambiguous item headers. Do not renumber unrelated
+// authored sibling numbering if non-sequential; otherwise match rendered counters.
+export const sourceListCases=[
+ ['indent'],['outdent'],['indent-children'],['outdent-children'],['indent-mid-task'],['outdent-sibling-tree'],
+ ['ordered-indent-mid'],
+ ['ordered-outdent-mid'],
+ ['mixed-outdent'],['mixed-ordered-parent'],
+]
 // SV is a literal text editor: verify the actual string, not rich list continuation.
 // Its independent indentation behavior is covered by the source/code suite.
 export function rawSource(c) {
+ if(c.id==='task-shift-home-open'||c.id==='task-shift-home-checked')return 'NewENT\n  - [ ] Sub\n- [ ] Tail'
+ if(c.id==='task-home-type')return 'Z'+c.body
+ if(c.id==='task-home-range')return c.body.replace('- [X] ALPHA','Z[X] ALPHA987')
+ if(c.id==='task-home-nested')return c.body.replace('  - [X] BRAVO','Z  - [X] BRAVO')
  const markers={ol:'1. ',ul:'- ',task:'- [ ] ',done:'- [x] '}
  for(const [id,mark] of Object.entries(markers)){
   if(c.id===id+'-continue')return mark+'ALPHA\nBeta'
@@ -82,3 +94,15 @@ add('soft-mid-key-child',foldTree,'AChild',3,['Shift+Enter','type:NEWLINE'],fold
 add('soft-mid-delete','- ALPHABRAVO\n- END','ALPHABRAVO',5,['Shift+Enter','Delete'],'- ALPHA\n  RAVO\n- END')
 add('soft-mid-undo','- ALPHABRAVO\n- END','ALPHABRAVO',5,['Shift+Enter','type:NEWLINE'],'- ALPHA\n  NEWLINEBRAVO\n- END',{undo:true})
 add('soft-mid-title',foldTree,'Parent',3,['Shift+Enter','type:NEWLINE'],foldTree.replace('Parent','Par\n  NEWLINEent'))
+
+// Home in a rich task must skip the native checkbox and the Markdown space.
+// The source editor retains literal, physical-line Home in all three cases.
+add('task-home-type','- [ ] ALPHA\n- [X] END','ALPHA',5,['Home','type:Z'],'- [ ] ZALPHA\n- [X] END')
+add('task-home-range','- [X] ALPHA\n- [ ] END','ALPHA',5,['type:987','Home','Shift+ArrowRight','Shift+ArrowRight','type:Z'],'- [X] ZPHA987\n- [ ] END')
+add('task-home-nested','- [ ] PARENT\n  - [X] BRAVO\n  - [ ] PEER\n- [ ] END','BRAVO',5,['Home','type:Z'],'- [ ] PARENT\n  - [X] ZBRAVO\n  - [ ] PEER\n- [ ] END')
+
+// Shift+Home selects the task *label*, never its Markdown checkbox delimiter.
+for(const mark of ['[ ]','[x]']) {
+ const id=mark==='[ ]'?'task-shift-home-open':'task-shift-home-checked'
+ add(id,'- '+mark+' PARENT\n  - [ ] Sub\n- [ ] Tail','PARENT',3,['Shift+Home','type:New'],'- '+mark+' NewENT\n  - [ ] Sub\n- [ ] Tail')
+}

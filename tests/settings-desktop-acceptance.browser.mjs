@@ -49,7 +49,7 @@ const browserOpts = { headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE
   ? { executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE } : { channel:process.env.BROWSER_CHANNEL || 'chrome' }) }
 let browser, service, profile
 const fields = {
-  '外观':['theme','documentLinks'], '编辑区宽度':['width','documentWidthPercent','widthPreviewTransparency'], '编辑与保存':['toolbar','showHeadingActions','markdownConversion','mode','size','original','draft','history'],
+  '外观':['theme','documentLinks'], '编辑区宽度':['width','documentWidthPercent','widthPreviewTransparency'], '编辑与保存':['toolbar','nestedOrderedMarkers','showHeadingActions','markdownConversion','mode','size','original','draft','history'],
   '工作区':[], '文档目录':['directoryHeading','roots','scan','excludes'], '存储与维护':[], '局域网与服务':['lanAccess','access','config'],
 }
 

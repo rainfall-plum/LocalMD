@@ -26,6 +26,9 @@ button:focus-visible, summary:focus-visible {outline:2px solid var(--accent)!imp
  --list-marker-color:var(--text-muted);--code-background-color:var(--bg-code);--inline-code-background-color:var(--bg-code);
  --editor-bottom:2rem;--resize-background-color:var(--border-subtle);
 }
+/* Native counters respect ordered-list start values and leave task/fold markers alone.
+   Styling the list, not its items or text, keeps source, undo and clipboard clean. */
+html[data-nested-ordered-markers="lower-alpha"] #editor .vditor-reset li > ol{list-style-type:lower-alpha}
 #editor .vditor-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:0;padding:3px clamp(8px,2vw,22px)!important;min-height:30px;border-bottom:1px solid var(--border-subtle);background:var(--bg-primary)}
 #editor .vditor-toolbar__item{padding:0}
 #editor .vditor-toolbar__item > button,#editor .vditor-toolbar__item > [data-type=upload]{border-radius:var(--control-radius);height:29px;width:29px;display:grid;place-items:center;padding:0}

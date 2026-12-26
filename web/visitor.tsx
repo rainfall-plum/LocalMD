@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createRoot } from 'react-dom/client'
 import { ChevronRight, FileText, Folder, FolderOpen, PanelLeftOpen, Search, Settings2, X } from 'lucide-react'
 import { incomingDocument } from './document-links'
+import {nestedOrderedOptions,isNestedOrderedMarkers,type NestedOrderedMarkers} from '../shared/listMarkerStyle'
 import VisitorReader from './VisitorReader'
 import { resolveSharedLink } from './visitor-links'
 import { BrandMark } from './BrandMark'
@@ -116,11 +117,11 @@ function Dialog({ label, close, drawer = false, onShown, children }: { label: st
 
 type Theme = 'system' | 'light' | 'dark'
 const prefKey = 'localmd.visitor.appearance.v1'
-function preferences(): { theme: Theme; full: boolean } {
+function preferences(): { theme: Theme; full: boolean; nestedOrderedMarkers:NestedOrderedMarkers } {
   try {
     const p = JSON.parse(localStorage.getItem(prefKey) || '{}')
-    return { theme: p.theme === 'dark' || p.theme === 'light' ? p.theme : 'system', full: p.full === true }
-  } catch { return { theme:'system', full:false } }
+    return { theme: p.theme === 'dark' || p.theme === 'light' ? p.theme : 'system', full: p.full === true, nestedOrderedMarkers:isNestedOrderedMarkers(p.nestedOrderedMarkers)?p.nestedOrderedMarkers:'decimal' }
+  } catch { return { theme:'system', full:false, nestedOrderedMarkers:'decimal' } }
 }
 function useMedia(query: string) {
   const [matches, set] = useState(() => matchMedia(query).matches)
@@ -244,7 +245,7 @@ function GuestApp() {
       </header>
       {linkNotice > 0 && <p className="guest-link-notice" role="status">链接对应的文档不可访问。</p>}
       {shown ? <>{shown.truncated && <p className="guest-notice" role="status">文档较大，仅显示开头部分。</p>}
-        <VisitorReader key={shown.id} docId={shown.id} value={shown.text} theme={theme} fullWidth={prefs.full} onSearch={search}
+        <VisitorReader key={shown.id} docId={shown.id} value={shown.text} theme={theme} fullWidth={prefs.full} nestedOrderedMarkers={prefs.nestedOrderedMarkers} onSearch={search}
           onFollow={href => follow(shown.id, href)} jump={jump?.id === shown.id ? jump : undefined}
           onJumpSent={seq => setJump(current => current?.seq === seq ? undefined : current)}/></> :
         <section className="guest-empty" aria-live="polite"><BrandMark size={26}/><h1>{message}</h1>
@@ -260,6 +261,10 @@ function GuestApp() {
       <div className="guest-pref-row"><div id="guest-theme">主题</div><div className="guest-segment" role="radiogroup" aria-labelledby="guest-theme">
         {([['system','跟随系统'],['light','浅色'],['dark','深色']] as const).map(([key, label]) => <label key={key}><input name="guest-theme" type="radio" checked={prefs.theme === key}
           onChange={() => change({...prefs, theme:key})}/><span>{label}</span></label>)}
+      </div></div>
+      <div className="guest-pref-row"><span id="guest-markers">子级有序列表编号</span><div className="guest-segment" role="radiogroup" aria-labelledby="guest-markers">
+        {nestedOrderedOptions.map(([key,label])=><label key={key}><input name="guest-markers" type="radio" checked={prefs.nestedOrderedMarkers===key}
+          onChange={()=>change({...prefs,nestedOrderedMarkers:key})}/><span>{label}</span></label>)}
       </div></div>
       <div className="guest-pref-row"><span id="guest-wide">全宽阅读</span><button type="button" role="switch" aria-labelledby="guest-wide" aria-checked={prefs.full}
         className="guest-switch" onClick={() => change({...prefs,full:!prefs.full})}><span aria-hidden="true"><i/></span></button></div>

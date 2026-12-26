@@ -2,15 +2,16 @@
 // display:none bodies and can therefore remove an entire unseen subtree when
 // joining visible lines. Keep the native path for ordinary lists and text.
 type Fold={li:HTMLElement;head:HTMLElement;anchor:Text;token:HTMLElement;bodies:HTMLElement[];key:string}
+type TitleRow=Pick<Fold,'li'|'head'|'anchor'>
 interface Context{
   enabled:()=>boolean;pane:()=>HTMLElement|null;hasEntries:()=>boolean
-  lookup:(li:HTMLElement)=>Fold|undefined;hasClosed:()=>boolean;closed:()=>Fold[]
+  lookup:(li:HTMLElement)=>Fold|undefined;titleAtCaret:(li:HTMLElement)=>TitleRow|undefined;hasClosed:()=>boolean;closed:()=>Fold[]
   hint:(message:string)=>void;reveal:(row:Fold)=>void;clearDecoration:(row:Fold)=>void;commit:(mutate:()=>void)=>void
 }
 const prefix=(n:Text)=>n.data.match(/^[\s\u200b]*/u)?.[0].length??0
 const elem=(n:Node)=>n instanceof Element?n:n.parentElement
 const structural=(e:Element)=>e.matches('wbr,.vditor-ir__marker,[data-type=heading-marker]')
-function atStart(row:Fold,range:Range){
+function atStart(row:TitleRow,range:Range){
   // Home/ArrowUp can place a Chromium caret in the zero-width text before the
   // hidden marker, especially with an IR heading or bold title.
   return range.comparePoint(row.anchor,prefix(row.anchor))>=0
@@ -24,7 +25,7 @@ function atEnd(row:Fold,range:Range){
   return !fragment.textContent?.replace(/[\u200b\n]/g,'')&&!fragment.querySelector('img,br,input,video,math')
 
 }
-function onTitle(row:Fold|undefined,n:Node):row is Fold{
+function onTitle<T extends TitleRow>(row:T|undefined,n:Node):row is T{
   if(!row||!row.head.contains(n))return false
   if(row.head!==row.li)return true
   let direct=n
@@ -272,7 +273,7 @@ export function bindFoldEditing(root:HTMLElement,ctx:Context){
     if(!ctx.hasEntries()||!ctx.enabled())return
     const s=root.ownerDocument.getSelection()
     if(!s?.isCollapsed||s.rangeCount!==1||!s.anchorNode||!(e.target instanceof Node)||!ctx.pane()?.contains(e.target))return
-    const li=elem(s.anchorNode)?.closest<HTMLElement>('li'),row=li?ctx.lookup(li):undefined
+    const li=elem(s.anchorNode)?.closest<HTMLElement>('li'),row=li?ctx.titleAtCaret(li):undefined
     if(!onTitle(row,s.anchorNode)||!atStart(row,s.getRangeAt(0)))return
     if(left)s.collapse(row.li,0) // let native ArrowLeft cross to the preceding item
     else if(s.anchorNode!==row.anchor||s.anchorOffset!==prefix(row.anchor))s.collapse(row.anchor,prefix(row.anchor))

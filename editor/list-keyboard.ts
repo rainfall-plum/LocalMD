@@ -84,3 +84,36 @@ export function softListBreak(range:Range):boolean {
   getSelection()?.collapse(node,offset+1)
   return true
 }
+
+
+// Native Home can enter the structural checkbox boundary before the task's
+// Markdown separator. The next inserted character then turns a task into an
+// ordinary list item. Clamp Home and same-label Shift+Home only; retain
+// the native selection direction, and do not narrow cross-item selections.
+export function normalizeTaskHome(pane:HTMLElement,extend=false):void {
+  const s=pane.ownerDocument.getSelection(), n=s?.focusNode
+  if(!s||s.rangeCount!==1||!n||!pane.contains(n)||(!extend&&!s.isCollapsed))return
+  const li=(n instanceof Element?n:n.parentElement)?.closest('li')
+  // Do not treat an ordinary nested list or block inside a task as its label.
+  if(!(li instanceof HTMLElement)||!li.matches('li.vditor-task')||!li.isContentEditable)return
+  const first=li.firstElementChild
+  const head=first?.matches('p')?first:li
+  if(!head.contains(n))return
+  const cb=head.firstElementChild
+  if(!cb?.matches('input[type=checkbox]'))return
+  const text=cb.nextSibling
+  if(!(text instanceof Text))return
+  // Preserve user-authored spaces: exactly one ASCII space is syntax.
+  const match=text.data.match(/^\u200b* \u200b*/u)
+  if(!match)return
+  const start=match[0].length
+  const boundary=pane.ownerDocument.createRange()
+  boundary.setStart(text,start);boundary.collapse(true)
+  if(boundary.comparePoint(n,s.focusOffset)>=0)return
+  if(!extend){s.collapse(text,start);return}
+  const anchor=s.anchorNode
+  if(!anchor||!head.contains(anchor)||
+    (anchor instanceof Element?anchor:anchor.parentElement)?.closest('li')!==li||
+    boundary.comparePoint(anchor,s.anchorOffset)<0)return
+  s.setBaseAndExtent(anchor,s.anchorOffset,text,start)
+}

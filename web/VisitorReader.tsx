@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 
+import type {NestedOrderedMarkers} from '../shared/listMarkerStyle'
+
 type Props = {
+  nestedOrderedMarkers:NestedOrderedMarkers
   docId: string
   value: string
   theme: 'dark' | 'light'
@@ -25,7 +28,7 @@ export default function VisitorReader(props: Props) {
   const resources = useRef<AbortController | null>(null)
 
   function appearance(open: boolean) {
-    return { type: 'appearance', reading: true, theme: latest.current.theme, fullWidth: latest.current.fullWidth,
+    return { type: 'appearance', nestedOrderedMarkers:latest.current.nestedOrderedMarkers, reading: true, theme: latest.current.theme, fullWidth: latest.current.fullWidth,
       toolbar: 'hidden', canSearch: true, outlineOpen: open }
   }
   function teardown() {
@@ -43,7 +46,7 @@ export default function VisitorReader(props: Props) {
     const timeout = window.setTimeout(() => { teardown(); setFailed(true) }, 20000)
     return () => clearTimeout(timeout)
   }, [ready, failed])
-  useEffect(() => { current.current?.postMessage(appearance(outline)) }, [outline, props.theme, props.fullWidth])
+  useEffect(() => { current.current?.postMessage(appearance(outline)) }, [outline, props.theme, props.fullWidth, props.nestedOrderedMarkers])
   useEffect(() => {
     current.current?.postMessage({ type: 'state', mode: 'sv', readOnly: true, value: props.value })
   }, [props.value])

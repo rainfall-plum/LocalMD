@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest'
-import {rememberTables,restoreTableStyles} from '../editor/table-source'
+import {rememberTables,restoreTableStyles,snapshotTableHistory,restoreTableHistory} from '../editor/table-source'
 const table1='|X|Y|\n|---|---|\n|1|2|', table2='| X | Y |\n| ---- | ---- |\n| 1 | 2 |', normal='| X | Y |\n| - | - |\n| 1 | 2 |'
 const wrap=(t:string)=>'Repeated left.\n\n'+t+'\n\nRepeated right.'
 const join=(a:string,b:string)=>wrap(a)+'\n\n'+wrap(b)+'\n'
@@ -39,4 +39,19 @@ it('keeps a known IR table edit from adding a blank before that table, never gue
   expect(restoreTableStyles(edited,layout,[node()]).text).toBe(edited)
   const moved=edited.replace('Repeated right.','Other neighbor')
   expect(restoreTableStyles(moved,layout,[tracked]).text).toBe(moved)
+})
+
+it('only the originating undo clone reinstates an edited IR table gap',()=>{
+  const make=()=>{const attrs=new Map<string,string>();return {setAttribute:(k:string,v:string)=>attrs.set(k,v),getAttribute:(k:string)=>attrs.get(k)??null,removeAttribute:(k:string)=>attrs.delete(k)} as unknown as HTMLElement}
+  const pane=(...ns:HTMLElement[])=>({querySelectorAll:()=>ns}) as unknown as HTMLElement
+  const source=wrap(table1),rendered=wrap(normal).replace('left.\n\n','left.\n\n\n')
+  const live=make(),trackedUndo=make(),edited=rendered.replace('| 1 |','| 6 |')
+  const layout=rememberTables(source,rendered,[live],true),raw=()=>restoreTableStyles(edited,layout,[trackedUndo]).text
+  snapshotTableHistory(layout,pane(live),pane(trackedUndo));expect(raw()).toBe(edited)
+  const token=trackedUndo.getAttribute('data-lmd-history-table');expect(token).toBeTruthy()
+  restoreTableHistory(layout,pane(trackedUndo));expect(trackedUndo.getAttribute('data-lmd-history-table')).toBe(null)
+  expect(raw()).toBe(edited.replace('left.\n\n\n','left.\n\n'))
+  const stranger=make();stranger.setAttribute('data-lmd-history-table',token!)
+  const fresh=rememberTables(source,rendered,[make()],true);restoreTableHistory(fresh,pane(stranger))
+  expect(restoreTableStyles(edited,fresh,[stranger]).text).toBe(edited)
 })

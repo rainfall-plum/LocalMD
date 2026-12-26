@@ -1,7 +1,7 @@
 // One index for the owner settings dialog. Each setting belongs to one category.
 export const preferenceLabels = {
   theme:'主题', width:'全宽显示', documentLinks:'浏览器地址', documentWidthPercent:'正文宽度', widthPreviewTransparency:'设置背景透明度',
-  directoryHeading:'目录页标题大小', toolbar:'编辑工具栏', showHeadingActions:'显示标题批量调整', markdownConversion:'默认允许 Markdown 格式转换',
+  directoryHeading:'目录页标题大小', toolbar:'编辑工具栏', nestedOrderedMarkers:'子级有序列表编号', showHeadingActions:'显示标题批量调整', markdownConversion:'默认允许 Markdown 格式转换',
 } as const
 export const policyLabels = {
   roots:'监听目录', scan:'扫描范围', excludes:'排除规则', size:'编辑大小上限', mode:'默认编辑模式',
@@ -12,7 +12,7 @@ export type PolicyId = keyof typeof policyLabels
 export const settingsCategories = [
   {id:'appearance', label:'外观', preferences:['theme','documentLinks'], policies:[]},
   {id:'width', label:'编辑区宽度', preferences:['width','documentWidthPercent','widthPreviewTransparency'], policies:[]},
-  {id:'editor', label:'编辑与保存', preferences:['toolbar','showHeadingActions','markdownConversion'], policies:['mode','size','original','draft','history']},
+  {id:'editor', label:'编辑与保存', preferences:['toolbar','nestedOrderedMarkers','showHeadingActions','markdownConversion'], policies:['mode','size','original','draft','history']},
   {id:'workspace', label:'工作区', preferences:[], policies:[]},
   {id:'documents', label:'文档目录', preferences:['directoryHeading'], policies:['roots','scan','excludes']},
   {id:'storage', label:'存储与维护', preferences:[], policies:[]},

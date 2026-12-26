@@ -53,6 +53,16 @@ function fixture(c){
 }
 // Verify Markdown bytes, not just visible text. For pointer-midpoint cases
 // derive the offset Chrome actually hit (font metrics differ on Windows).
+async function readCommitted(file,expected){
+ // Ctrl+S may still be atomically replacing the file after the UI has updated.
+ // Do not issue a second save: poll for the actual commit and fail on timeout.
+ const end=performance.now()+6000
+ for(;;){
+  const text=await fs.readFile(file,'utf8')
+  if(text===expected||performance.now()>=end)return text
+  await new Promise(resolve=>setTimeout(resolve,40))
+ }
+}
 function verify(c,r){
  const id=c.id.slice(0,-(c.mode.length+1)),raw=r.initial
  const pre=(r.before.text||'').slice(0,r.before.off).replace(/^[\s\u200b]+/u,'')
@@ -192,7 +202,7 @@ try{
     if(c.id.startsWith('open-enter-')){await p.keyboard.press('Control+z');await p.waitForTimeout(160);r.undoLis=await pane.locator('li').count();await p.keyboard.press('Control+y');await p.waitForTimeout(160)}
     await p.keyboard.press('Control+y');await p.waitForTimeout(150);r.redoText=await pane.innerText();r.redoFolds=await pane.locator('li[data-lmd-fold]').count()
    }
-    await p.getByRole('button',{name:'分屏预览',exact:true}).click();const sv=f.locator('textarea.vditor-sv:visible');await sv.waitFor();r.source=await sv.inputValue();r.saved=await fs.readFile(file,'utf8');
+    await p.getByRole('button',{name:'分屏预览',exact:true}).click();const sv=f.locator('textarea.vditor-sv:visible');await sv.waitFor();r.source=await sv.inputValue();r.saved=await readCommitted(file,r.source);
    if(c.id.startsWith('open-enter-')||c.id.startsWith('unfold-')){
     await p.reload();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();await p.getByRole('button',{name:'分屏预览',exact:true}).click();r.reopened=await sv.inputValue()
    }

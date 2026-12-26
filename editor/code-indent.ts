@@ -1,3 +1,4 @@
+import {planSourceList} from './source-list-indent'
 // The edit spans only the touched line prefixes; never run this on ordinary typing.
 // A selection ending at column zero excludes the following line (standard editors).
 export function planCodeIndent(text:string,start:number,end:number,outdent:boolean){
@@ -19,8 +20,10 @@ export function planCodeIndent(text:string,start:number,end:number,outdent:boole
   }
   return changed?{from,to,insert:parts.join('\n'),start:newStart,end:newEnd}:undefined
 }
-export function indentSourceArea(area:HTMLTextAreaElement,outdent:boolean){
-  const direction=area.selectionDirection, p=planCodeIndent(area.value,area.selectionStart,area.selectionEnd,outdent)
+export function indentSourceArea(area:HTMLTextAreaElement,outdent:boolean,render?:(s:string)=>string){
+  const {value,selectionStart:start,selectionEnd:end,selectionDirection:direction}=area
+  const list=planSourceList(value,start,end,outdent,render)
+  const p=list===undefined?planCodeIndent(value,start,end,outdent):list
   if(!p)return false
   area.setRangeText(p.insert,p.from,p.to,'preserve')
   area.setSelectionRange(p.start,p.end,direction)

@@ -1,4 +1,5 @@
 import type {ContentWidthMetrics,DocumentWidthPercent} from '../shared/documentWidth'
+import {nestedOrderedOptions} from '../shared/listMarkerStyle'
 import {DocumentWidthRange,WidthTransparencyRange} from './SettingsWidth'
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { Database, FolderOpen, MoveHorizontal, Network, PanelsTopLeft, PencilLine, SunMoon } from 'lucide-react'
@@ -131,6 +132,12 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
       <span className="settings-row-label" id={id}>{item.label}</span>
       <Choice id={id} value={String(ws.directoryHeading)} options={(['1','2','3','4','5','6'] as const).map(n=>[n,'H'+n] as const)}
         set={v=>change(key,ws.setDirectoryHeading(Number(v)),'目录页标题大小：H'+v)}/>
+    </div>
+    if(item.id==='nestedOrderedMarkers')return <div className="settings-row" key={key} data-setting={key}>
+      <div className="settings-conversion-label"><span id={id} className="settings-row-label">{item.label}</span>
+        <span className="settings-conversion-help" id={id+'-help'}>仅改变子级编号的显示，Markdown 源码仍使用数字。</span></div>
+      <Choice id={id} value={ws.nestedOrderedMarkers} options={nestedOrderedOptions} describedBy={id+'-help'}
+        set={(v,label)=>change(key,ws.setNestedOrderedMarkers(v),'子级有序列表编号：'+label)}/>
     </div>
     if(item.id==='showHeadingActions') return <div className="settings-row" key={item.id} data-setting={item.id}>
       <label className="settings-row-label" htmlFor={id}>{item.label}</label>

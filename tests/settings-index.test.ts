@@ -8,20 +8,20 @@ it('exposes seven distinct owner categories in navigation order',()=>{
   ])
   expect(new Set(settingsCategories.map(g=>g.id)).size).toBe(7)
 })
-it('preserves all nine browser preferences and ten host policies exactly once',()=>{
+it('preserves all ten browser preferences and ten host policies exactly once',()=>{
   const pref=Array.from(settingsCategories,g=>Array.from<string>(g.preferences)).flat()
   const policy=Array.from(settingsCategories,g=>Array.from<string>(g.policies)).flat()
   expect(pref.slice().sort()).toEqual(Object.keys(preferenceLabels).sort())
   expect(policy.slice().sort()).toEqual(Object.keys(policyLabels).sort())
-  expect(pref).toHaveLength(9)
+  expect(pref).toHaveLength(10)
   expect(policy).toHaveLength(10)
-  expect(new Set([...pref,...policy]).size).toBe(19)
+  expect(new Set([...pref,...policy]).size).toBe(20)
 })
 it('groups document roots, editing policies and LAN with their associated controls',()=>{
   const category=(id:string)=>settingsCategories.find(item=>item.id===id)!
   expect(category('appearance').preferences).toEqual(['theme','documentLinks'])
   expect(category('width').preferences).toEqual(['width','documentWidthPercent','widthPreviewTransparency'])
-  expect(category('editor').preferences).toEqual(['toolbar','showHeadingActions','markdownConversion'])
+  expect(category('editor').preferences).toEqual(['toolbar','nestedOrderedMarkers','showHeadingActions','markdownConversion'])
   expect(category('editor').policies).toContain('mode')
   expect(category('documents').policies).toEqual(['roots','scan','excludes'])
   expect(category('workspace').policies).toEqual([])

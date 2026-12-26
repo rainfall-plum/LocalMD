@@ -21,7 +21,13 @@ async function fixture<T>(run:(root:string,cfg:Config)=>Promise<T>,settle=50){
   }
 }
 const eventually=async(probe:()=>Promise<boolean>)=>{
-  for(let attempt=0;attempt<120;attempt++){if(await probe())return;await new Promise(r=>setTimeout(r,75))}
+  for(let attempt=0;attempt<120;attempt++){
+    // The Windows atomic replacement briefly denies simultaneous file reads.
+    try{if(await probe())return}catch(err){
+      if(process.platform!=='win32'||(err as NodeJS.ErrnoException).code!=='EBUSY'||attempt===119)throw err
+    }
+    await new Promise(r=>setTimeout(r,75))
+  }
   throw Error('Expected ordinary file operation did not converge')
 }
 

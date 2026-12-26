@@ -1,3 +1,4 @@
+import {normalizeTaskHome} from './list-keyboard'
 import { renderedImageReadPath,hasPastedImageScale,withPastedImageScale } from '../src/image-refs'
 import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
@@ -6,13 +7,15 @@ import {stripFoldView} from './fold-view'
 import {insertImageBlocks,insertImageSource} from './image-paste'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
+import {pasteMarkdownList} from './list-paste'
 import { wholePasteParagraph } from './block-paste'
 import { crossTocBoundary } from './toc-boundary'
 import { mergeBeforeSoftLines, simpleClipboardLines, partialPlainPaste } from './paragraph-break'
 import { lossyCodeClipboard, pasteRichCode, pasteImmediateCode } from './code-paste'
+import {protectListQuote,markCopiedListQuote,retainCopiedListQuote} from './list-literal-quote'
 import {serializeIrTasks} from './ir-task-spacing'
 import {serializeIrTableCode} from './ir-table-code'
-import {rememberTables,restoreTableStyles,type TableStyles} from './table-source'
+import {rememberTables,restoreTableStyles,snapshotTableHistory,restoreTableHistory,type TableStyles} from './table-source'
 import Vditor from 'vditor'
 import { commitCodeLanguageDraft, grammarFor } from './code-languages'
 import { editableCodeColors, tokenFragment } from './code-colors'
@@ -31,6 +34,8 @@ type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean;
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string> & {SetHeadingID(enabled:boolean):void}
 const bridge = window as Window & typeof globalThis & {
+  localSnapshotTableHistory?: (live:HTMLElement,clone:HTMLElement)=>void
+  localRestoreTableHistory?: (pane:HTMLElement)=>void
   localTableReplacement?: (old:Element,replacement:Element)=>void
   localFitSuggestion?: typeof fitSuggestion
   localContextPanel?: typeof annotateContextPanel
@@ -49,6 +54,8 @@ const bridge = window as Window & typeof globalThis & {
 }
 const guard = document.getElementById('guard')!
 const root = document.getElementById('editor')!
+bridge.localSnapshotTableHistory=(live,clone)=>snapshotTableHistory(tableLayout,live,clone)
+bridge.localRestoreTableHistory=pane=>restoreTableHistory(tableLayout,pane)
 bridge.localTableReplacement=(old,replacement)=>{
   const original=tableLayout?.byNode.get(old)
   if(original)tableLayout!.byNode.set(replacement,original)
@@ -112,6 +119,13 @@ const folds=installFolds(root,()=>mode,{
     undo?.addToUndoStack(v);flush()
   },
 })
+
+root.addEventListener('keyup',e=>{
+  if(e.key!=='Home'||e.isComposing||e.keyCode===229||e.ctrlKey||e.altKey||e.metaKey||
+    !editor||mode==='sv'||readOnly||reading||blocked||loading||composing)return
+  const pane=editor.vditor[mode]?.element
+  if(pane&&e.target instanceof Node&&pane.contains(e.target))normalizeTaskHome(pane,e.shiftKey)
+},true)
 let blocked = false
 let openingConversion: { original: string; normalized: string } | undefined
 let headingBaseline: {rev:string;text:string} | undefined
@@ -880,11 +894,21 @@ window.addEventListener('keydown',e=>{
   pendingHeadingSplit=captureHeadingSplit(e.target)
 },true)
 window.addEventListener('keyup',()=>{pendingHeadingSplit=undefined},true)
+let nativeQuoteTarget:EventTarget|null=null
 window.addEventListener('beforeinput',e=>{
+  // execCommand('insertText') in the clipboard adapter also emits 'input';
+  // only arm for a native typing intention, never for paste/drop.
+  nativeQuoteTarget=e.inputType==='insertText'&&e.data==='>'&&!e.isComposing?e.target:null
   if(e.inputType!=='insertParagraph'||e.isComposing)pendingHeadingSplit=undefined
   else pendingHeadingSplit??=captureHeadingSplit(e.target)
 },true)
 window.addEventListener('input', e => {
+  const quoteTarget=nativeQuoteTarget;nativeQuoteTarget=null
+  if(quoteTarget && quoteTarget===e.target && e instanceof InputEvent && e.inputType==='insertText' && e.data==='>' && !e.isComposing &&
+    !composing && !readOnly && !blocked && !reading && !loading && mode!=='sv'){
+    const pane=editor?.vditor[mode]?.element
+    if(pane && e.target===pane)protectListQuote(pane)
+  }
   const finish=pendingHeadingSplit
   pendingHeadingSplit=undefined
   if(e instanceof InputEvent && e.inputType==='insertParagraph' && !e.isComposing)finish?.()
@@ -911,6 +935,10 @@ bindStandaloneImageSelection(()=>mode==='wysiwyg'&&!readOnly&&!blocked&&!reading
     ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
     undo?.addToUndoStack(v);flush()
   })
+for(const name of ['copy','cut'] as const)root.addEventListener(name,e=>{
+  const pane=mode==='wysiwyg'||mode==='ir'?editor?.vditor[mode]?.element:undefined
+  if(pane && e.target instanceof Node && pane.contains(e.target))markCopiedListQuote(e,pane)
+},true)
 const paneForDrop=()=>mode==='wysiwyg'?editor?.vditor.wysiwyg?.element:mode==='ir'?editor?.vditor.ir?.element:undefined
 function tocBoundary(e:Event,backwards:boolean){
   const pane=mode==='wysiwyg'&&!readOnly&&!blocked&&!reading&&!loading&&!composing&&editor?.vditor.wysiwyg?.element
@@ -998,6 +1026,7 @@ for (const name of ['paste', 'drop'] as const) {
   window.addEventListener(name, (e: ClipboardEvent | DragEvent) => {
     // A popover textbox owns its native paste. A retained editor Selection is
     // not the target when the focused link/language field is handling Ctrl+V.
+    nativeQuoteTarget=null
     const data = 'clipboardData' in e ? e.clipboardData : e.dataTransfer
     if (!data) return
     const drop='dataTransfer' in e
@@ -1064,6 +1093,15 @@ for (const name of ['paste', 'drop'] as const) {
       if(!composing && (mode==='wysiwyg'||mode==='ir') &&
          (table||/[\r\n]/.test(content))) {
         const pane=editor.vditor[mode]!.element
+        if(!table){
+          const lute=editor.vditor.lute
+          const list=pasteMarkdownList(pane,content,md=>mode==='ir'?lute.Md2VditorIRDOM(md):lute.Md2VditorDOM(md))
+          if(list){
+            if(list==='protected')editor.tip('未改动原文：此处含有特殊格式，请粘贴到普通段落，或使用分屏源码。',3600)
+            else{(editor as Vditor & {localCommitBlockPaste(nodes:HTMLElement[]):void}).localCommitBlockPaste(list);flush()}
+            return
+          }
+        }
         const paragraph=wholePasteParagraph(pane)
         const adapter=editor as Vditor & {localInsertMarkdownBlock(md:string,paragraph:HTMLElement,suffix?:string):boolean}
         const partial=!paragraph&&!table?partialPlainPaste(pane,content):undefined
@@ -1076,7 +1114,7 @@ for (const name of ['paste', 'drop'] as const) {
       }
       if(table)editor.insertMD(table)
       else if (mode === 'sv') editor.insertMD(content)
-      else document.execCommand('insertText', false, content)
+      else document.execCommand('insertText', false, drop?content:retainCopiedListQuote(content,data,editor.vditor[mode]!.element,mode==='ir'))
       flush()
     }
   }, true)
