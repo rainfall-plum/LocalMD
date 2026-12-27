@@ -118,6 +118,13 @@ dialog.md-panel-settings {
 }
 .md-panel-settings .settings-option:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
 .md-panel-settings .settings-option:has(input:disabled) { cursor: not-allowed; }
+.md-panel-settings [data-setting="persistenceMode"] .settings-options {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:min(184px,100%);
+}
+.md-panel-settings .settings-save-help {display:block; min-height:0}
+.md-panel-settings .settings-save-help p {margin:0 0 5px}
+.md-panel-settings .settings-mode-progress {font-size:12px;color:var(--text-secondary);margin:0 0 6px}
+.md-panel-settings .settings-mode-live {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 /* The switch hit area is larger than the visible track. */
 .md-panel-settings .settings-switch {

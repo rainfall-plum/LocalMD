@@ -410,7 +410,7 @@ function ModeReview(){
     void ws.confirmModeReview(Object.fromEntries(review.docs.map(d=>[d.id,selection(d.id)])))
   }
   const choiceOptions:readonly (readonly [Choice,string])[]=direct?[['retain','保留草稿'],['save','写入原文件'],['discard','放弃当前修改']]:[['retain','转为草稿'],['save','写入原文件']]
-  return <Panel title="切换保存模式" subtitle={direct?'草稿模式 → 直接写入原文件':'直接写入原文件 → 草稿模式'}
+  return <Panel title="切换保存模式" subtitle={direct?'草稿模式 → 直写模式':'直写模式 → 草稿模式'}
     context={direct?'选择当前修改的处理方式。已有历史草稿和其他窗口不受影响。':'先处理当前修改，再切换。已有普通草稿和其他窗口不受影响。'} onDismiss={()=>{if(!review.busy)ws.cancelModeReview()}}>
     <div className="dialog-content mode-review" aria-busy={review.busy}>
       {review.busy&&<p role="status" className="panel-context"><Busy>正在核对编辑内容及保存状态…</Busy></p>}
@@ -435,7 +435,7 @@ function ModeReview(){
       {discarded>0&&<label className="mode-review-confirm panel-error-text"><input type="checkbox" checked={confirmDiscard} disabled={review.busy} onChange={e=>setConfirmDiscard(e.target.checked)}/><span>确认放弃所选当前修改（{discarded} 篇）；未写入原文件的文字可能无法恢复。</span></label>}
       {review.error&&<p className="panel-callout panel-error" role="alert">{review.error}</p>}
     </div>
-    <PanelActions detail={review.busy?'处理中，请稍候。':direct?'保留草稿不会改写原文件；进入直接模式后仍可查看。':'转为草稿不会改写原文件。'}>
+    <PanelActions detail={review.busy?'处理中，请稍候。':direct?'保留草稿不会改写原文件；进入直写模式后仍可查看。':'转为草稿不会改写原文件。'}>
       <button className="plain" disabled={review.busy} onClick={()=>ws.cancelModeReview()}>取消</button>
       <button className="primary" disabled={review.busy||discarded>0&&!confirmDiscard} onClick={finish}>确认切换</button>
     </PanelActions>
@@ -444,7 +444,7 @@ function ModeReview(){
 
 export default function Dialogs({ preferences,onNavigate }: { preferences: WorkspacePreferences;onNavigate:()=>void }) {
   const doc = ws.active
-  if(ws.modeReview)return <ModeReview key={ws.modeReview.target}/>
+  if(ws.modeReview&&ws.modal!=='settings')return <ModeReview key={ws.modeReview.target}/>
   const review=ws.closeReview
   if (review?.single) return <CloseDocument doc={review.docs[0]} />
   if(review){
@@ -457,7 +457,8 @@ export default function Dialogs({ preferences,onNavigate }: { preferences: Works
         <button className="primary" disabled={review.busy||changed.some(d=>!d.editable)} onClick={()=>void ws.resolveCloseReview('save')}>保存并关闭</button>
       </PanelActions></Panel>
   }
-  if (ws.modal === 'settings') return <SettingsPane preferences={preferences} onNavigate={onNavigate} />
+  if (ws.modal === 'settings') return <SettingsPane preferences={preferences} onNavigate={onNavigate}
+    modeReview={ws.modeReview&&(ws.modeReview.docs.length>0||!!ws.modeReview.error)?<ModeReview key={ws.modeReview.target}/>:undefined}/>
   if (!doc || !ws.modal) return null
   if (ws.modal === 'history' || ws.modal === 'drafts') return <History key={doc.id + ws.modal} doc={doc} drafts={ws.modal === 'drafts'} />
   if (ws.modal === 'conflict' && doc.conflict) return <Conflict key={doc.id} doc={doc} />
@@ -485,7 +486,7 @@ export function DocumentInfo({ doc, onDismiss }: { doc: BufferDoc; onDismiss: ()
       <dt>最后修改</dt><dd>{dateTime(timestamp(doc.file.mtimeNs))}</dd>
       <dt>编码 / 换行</dt><dd>{format ? (format.bom ? 'UTF-8 BOM' : 'UTF-8') + ' · ' + (format.eol === '\r\n' ? 'CRLF' : format.eol === '\r' ? 'CR' : 'LF') : '不可用'}</dd>
       <dt>编辑权限</dt><dd>{doc.editable ? '可编辑' : '只读'}</dd>
-      <dt>保存方式</dt><dd>{ws.persistenceMode==='direct'?'直接写入 · ':''}{ws.saveTrigger === 'auto' ? '自动保存到原文件' : '手动保存到原文件'}</dd>
+      <dt>保存方式</dt><dd>{ws.persistenceMode==='direct'?'直写模式':'草稿模式'} · {ws.saveTrigger === 'auto' ? '自动保存到原文件' : '手动保存到原文件'}</dd>
     </dl></div>
     <PanelActions><button className="primary" onClick={onDismiss}>完成</button></PanelActions>
   </Panel>

@@ -30,7 +30,7 @@ try{
  await p.locator('button.file-row[data-menu-doc="'+bid+'"]').first().click();await crumb.filter({hasText:'B.md'}).waitFor();await wait(()=>sv().isEditable(),'second editable');await edit('SECOND-RETAIN')
  const sourceFile='**/api/docs/'+bid+'/content'
  await p.route(sourceFile,async r=>{if(r.request().method()==='PUT')await r.fulfill({status:403,contentType:'application/json',body:JSON.stringify({code:'READ_ONLY',message:'合成测试：第二篇拒绝写入'})});else await r.continue()})
- await button('设置').click();const settings=p.getByRole('dialog',{name:'设置',exact:true});await settings.getByRole('tab',{name:'编辑与保存',exact:true}).click();await settings.getByRole('radio',{name:'直接写入原文件',exact:true}).click()
+ await button('设置').click();const settings=p.getByRole('dialog',{name:'设置',exact:true});await settings.getByRole('tab',{name:'编辑与保存',exact:true}).click();const settingsPanel=settings.getByRole('tabpanel',{name:'编辑与保存',exact:true});const panelId=await settingsPanel.getAttribute('id');await settings.getByRole('radio',{name:'直写模式',exact:true}).click()
  const review=p.getByRole('dialog',{name:'切换保存模式',exact:true});await review.waitFor()
  const ra=review.locator('.mode-review-item').filter({hasText:'notes/A.md'}),rb=review.locator('.mode-review-item').filter({hasText:'notes/B.md'})
  await wait(()=>ra.getByRole('radio',{name:'写入原文件',exact:true}).isEnabled(),'review ready')
@@ -47,7 +47,8 @@ try{
  await p.unroute(sourceFile)
  await rb.getByRole('radio',{name:'保留草稿',exact:true}).check()
  await button('确认切换',review).click();await review.waitFor({state:'hidden'})
- await wait(async()=>await p.locator('footer.status').textContent().then(x=>x.includes('直接写入')),'direct migration complete')
+ await wait(async()=>await p.locator('footer.status').textContent().then(x=>x.includes('直写模式')),'direct migration complete')
+ await settingsPanel.waitFor();assert.equal(await settingsPanel.getAttribute('id'),panelId);assert.ok(await settings.getByRole('radio',{name:'直写模式',exact:true}).isChecked());assert.ok(await settings.getByRole('radio',{name:'直写模式',exact:true}).evaluate(el=>el===document.activeElement));await p.keyboard.press('Escape')
  assert.equal(puts.filter(x=>x.includes('/'+aid+'/')).length,1);assert.equal(puts.filter(x=>x.includes('/'+bid+'/')).length,1)
  assert.equal(await fs.readFile(path.join(notes,'B.md'),'utf8'),originals['B.md'])
  const snap=await (await p.request.get(svc.origin+'/api/docs/'+bid)).json();assert.ok(snap.drafts.some(d=>d.kind!=='recovery'&&d.text.includes('SECOND-RETAIN')))

@@ -36,9 +36,8 @@ function subscribeNarrow(listener:()=>void){
 const themes = [['system','跟随系统'],['light','浅色'],['dark','深色']] as const
 const addressModes = [['document','文档链接'],['workspace','工作区首页']] as const
 const toolbars = [['compact','精简'],['full','完整'],['hidden','隐藏']] as const
-const persistenceModes = [['draft','草稿模式'],['direct','直接写入原文件']] as const
+const persistenceModes = [['draft','草稿模式'],['direct','直写模式']] as const
 const saveTriggers = [['inherit','继承本机配置'],['manual','手动'],['auto','自动']] as const
-let returnToSaveSetting=false
 
 function Choice<T extends string>({id,value,options,set,describedBy,groupRef,disabled}: {
   id:string; value:T; options:readonly (readonly [T,string])[]; set:(key:T,label:string)=>void
@@ -67,18 +66,18 @@ function policyFor(id:PolicyId,lan?:LanStatus): PolicyFact | undefined {
     case 'excludes': return {value:'文件名规则 '+number.format(policy.excludedFiles)+' 条，目录名 '+number.format(policy.excludedDirs)+' 个',detail:'不读取命中文件的正文。'}
     case 'size': return {value:<>{number.format(ui.maxFileMiB)}&nbsp;MiB</>,detail:'超限时只读打开文档节选。'}
     case 'original': return save.mode==='auto'
-      ? {value:'自动保存原文件',detail:<>停笔 {number.format(save.idleMs/1000)} 秒后写入。也可按 <kbd>Ctrl&nbsp;+&nbsp;S</kbd>。</>}
-      : {value:'手动保存原文件',detail:<>按 <kbd>Ctrl&nbsp;+&nbsp;S</kbd> 或点击文档的保存按钮。</>}
-    case 'draft': return {value:'停笔 '+number.format(save.draftDelayMs/1000)+' 秒后保存',detail:'仅草稿模式使用此间隔，草稿不会替换原文件。直接模式另有低频恢复保护。'}
+      ? {value:'本机默认自动保存原文件',detail:<>停笔 {number.format(save.idleMs/1000)} 秒后写入。也可按 <kbd>Ctrl&nbsp;+&nbsp;S</kbd>。</>}
+      : {value:'本机默认手动保存原文件',detail:<>按 <kbd>Ctrl&nbsp;+&nbsp;S</kbd> 或点击文档的保存按钮。</>}
+    case 'draft': return {value:'停笔 '+number.format(save.draftDelayMs/1000)+' 秒后保存',detail:'仅草稿模式使用此间隔，草稿不会替换原文件。直写模式另有低频恢复保护。'}
     case 'history': return {value:<>每篇 {number.format(policy.history.maxVersions)} 个版本，保留 {number.format(policy.history.maxDays)} 天</>,detail:<>总量达 {number.format(policy.history.maxTotalMiB)}&nbsp;MiB 时也会清理旧版本。每篇最新版本始终保留。</>}
     case 'access': return {value:lan?(lan.enabled?'本机可编辑，局域网只读':'仅限本机'):'状态未确认'}
     case 'config': return {value:<code translate="no">localmd.yaml</code>}
   }
 }
 
-export default function SettingsPane({preferences:p,onNavigate}:{preferences:WorkspacePreferences;onNavigate:()=>void}) {
+export default function SettingsPane({preferences:p,onNavigate,modeReview}:{preferences:WorkspacePreferences;onNavigate:()=>void;modeReview?:ReactNode}) {
   const uid=useId()
-  const [active,setActive]=useState<CategoryId>(()=>{const next=returnToSaveSetting?'editor':'appearance';returnToSaveSetting=false;return next})
+  const [active,setActive]=useState<CategoryId>('appearance')
   const content=useRef<HTMLDivElement>(null)
   useLayoutEffect(()=>{if(content.current)content.current.scrollTop=0},[active])
   const tabRefs=useRef<Partial<Record<CategoryId,HTMLButtonElement|null>>>({})
@@ -93,10 +92,29 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
   const returnButton=useRef<HTMLButtonElement>(null),opener=useRef(document.activeElement instanceof HTMLElement?document.activeElement:null)
   const busy=useRef(false),[writeBusy,setWriteBusy]=useState(false)
   const setStorageBusy=(value:boolean)=>{busy.current=value;setWriteBusy(value)}
-  const done=()=>{if(!busy.current)ws.dialog()}
-  const select=(id:CategoryId)=>{if(busy.current)return;if(id==='service')setServiceVisited(true);setActive(id)}
-  function startChild(action:SettingsAction){folderReceipt.current=undefined;returnAction.current=action;setChild(action)}
+  const modePending=!!ws.modeReview
+  const done=()=>{if(!busy.current&&!ws.modeReview)ws.dialog()}
+  const select=(id:CategoryId)=>{if(busy.current||ws.modeReview)return;if(id==='service')setServiceVisited(true);setActive(id)}
+  function startChild(action:SettingsAction){if(ws.modeReview)return;folderReceipt.current=undefined;returnAction.current=action;setChild(action)}
 
+  const modeControl=useRef<HTMLDivElement>(null),modeReturn=useRef<{scroll:number}|undefined>(undefined)
+  const [modeError,setModeError]=useState('')
+  // The settings controller remains mounted through its explicit review. A clean switch
+  // never replaces the native settings dialog; a review returns to the actual selected control.
+  useLayoutEffect(()=>{
+    if(modePending||modeReview||!modeReturn.current)return
+    const {scroll}=modeReturn.current;modeReturn.current=undefined
+    if(content.current)content.current.scrollTop=scroll
+    modeControl.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus({preventScroll:true})
+  })
+  async function requestPersistenceMode(value:'draft'|'direct'){
+    if(ws.modeReview||ws.navigationPending||value===ws.persistenceMode)return
+    modeReturn.current={scroll:content.current?.scrollTop??0};setModeError('')
+    const prior=ws.notice
+    if(!await ws.requestMode(value)&&!ws.modeReview){
+      setModeError(ws.notice!==prior&&ws.notice?.text?ws.notice.text:'保存模式尚未切换，请核对当前编辑状态后重试。')
+    }
+  }
   const linksRef=useRef<HTMLDivElement>(null)
   const [storageErrors,setStorageErrors]=useState<Partial<Record<PreferenceId,string>>>({})
   const [resetFocus,setResetFocus]=useState(0)
@@ -124,15 +142,20 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
     const id=uid+'-pref-'+item.id
     if(item.id==='persistenceMode') return <div className="settings-block" key={key} data-setting={key}>
       <div className="settings-row"><span className="settings-row-label" id={id}>{item.label}</span>
-        <Choice id={id} value={ws.persistenceMode} options={persistenceModes} disabled={ws.navigationPending}
-          describedBy={id+'-help'} set={value=>{returnToSaveSetting=true;void ws.requestMode(value).then(()=>{if(!ws.modeReview)returnToSaveSetting=false})}}/>
-      </div><p className="settings-support" id={id+'-help'}>仅切换本窗口，新工作区沿用此选择。草稿模式支持多标签；直写模式每次只编辑一篇文档，切换或关闭前先保存原文件，历史草稿不会自动写入。</p>
+        <Choice id={id} value={ws.persistenceMode} options={persistenceModes} disabled={ws.navigationPending||modePending} groupRef={modeControl}
+          describedBy={id+'-help'} set={value=>void requestPersistenceMode(value)}/>
+      </div><p className="settings-support" id={id+'-help'}>本窗口生效，新工作区沿用此选择。草稿模式支持多标签；直写模式只编辑当前一篇文档。历史草稿不会自动写入原文件。</p>
+      {modePending&&<p className="settings-mode-progress" role="status">正在核对编辑内容和保存状态…</p>}
+      {modeError&&<p className="panel-error-text" role="alert">{modeError}</p>}
     </div>
     if(item.id==='saveTrigger') return <div className="settings-block" key={key} data-setting={key}>
       <div className="settings-row"><span className="settings-row-label" id={id}>{item.label}</span>
         <Choice id={id} value={ws.saveTriggerOverride??'inherit'} options={saveTriggers}
-          describedBy={id+'-help'} disabled={ws.navigationPending} set={value=>change(key,ws.setSaveTrigger(value==='inherit'?null:value),'保存时机：'+(value==='inherit'?'继承本机配置':value==='auto'?'自动':'手动'))}/>
-      </div><p className="settings-support" id={id+'-help'}>{ws.saveTrigger==='auto'?<>当前停笔 {number.format(ws.session.save.idleMs/1000)} 秒后保存原文件。</>:'当前通过保存按钮或 Ctrl + S 写入原文件。'}{ws.persistenceMode==='direct'?' 离开文档前仍须保存；未保存的内容可能产生低频恢复副本，恢复副本不等于原文件已保存。':''}</p>
+          describedBy={id+'-help'} disabled={ws.navigationPending||modePending} set={value=>change(key,ws.setSaveTrigger(value==='inherit'?null:value),'保存时机：'+(value==='inherit'?'继承本机配置':value==='auto'?'自动':'手动'))}/>
+      </div><div className="settings-support settings-save-help" id={id+'-help'}>
+        <p>{ws.persistenceMode==='draft'?'草稿模式先保留独立草稿；草稿不会改写原文件。':'直写模式不生成普通草稿。'}{ws.saveTrigger==='auto'?<>停笔 {number.format(ws.session.save.idleMs/1000)} 秒后自动写入原文件，也可按 Ctrl + S 或点击保存按钮。</>:'按 Ctrl + S 或点击保存按钮写入原文件。'}{ws.persistenceMode==='direct'?' 切换或关闭文档前须确认原文件保存成功，失败时保留当前文档。':''}</p>
+        {ws.persistenceMode==='direct'&&<p>恢复副本用于异常恢复，不是普通草稿，也不表示原文件已保存。意外退出前未确认的最后改动仍可能丢失。</p>}
+      </div>
     </div>
     if(item.id==='width') return <div className="settings-row" key={item.id} data-setting={item.id}>
       <label className="settings-row-label" htmlFor={id}>{item.label}</label>
@@ -228,18 +251,19 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
 
   // Only one native dialog at a time. Keep this controller mounted across
   // document tools so cancel can return to the real initiating control.
+  if(modeReview)return modeReview
   if(child==='search')return <FullSearch view={{}} done={()=>setChild(undefined)} onNavigate={()=>{done();onNavigate()}}/>
   if(child)return <FileTools view={{action:child}} done={()=>setChild(undefined)}
     onComplete={receipt=>{if(child==='folder'){folderReceipt.current=receipt;setChild(undefined)}else{done();onNavigate()}}}/>
   return <Panel variant="settings" lightDismiss title="设置" onDismiss={done} returnFocus={opener}
     initialFocus={returnAction.current?returnButton:undefined} widthPreviewTransparency={active==='width'?p.widthPreviewTransparency:undefined}>
-  <div className="settings-surface">
+  <div className="settings-surface" inert={modePending||undefined} aria-busy={modePending}>
     <div role="tablist" aria-label="设置分类" aria-orientation={narrow?'horizontal':'vertical'} className="settings-categories">
       {settingsCategories.map(({id,label},index)=>{
         const Icon=categoryIcons[id]
         return <button key={id} type="button" role="tab" id={uid+'-tab-'+id} aria-controls={uid+'-panel-'+id}
           aria-selected={active===id} tabIndex={active===id?0:-1} ref={el=>{tabRefs.current[id]=el}}
-          disabled={writeBusy&&id!==active} onClick={()=>select(id)} onKeyDown={e=>onTabKey(e,index)}>
+          disabled={modePending||writeBusy&&id!==active} onClick={()=>select(id)} onKeyDown={e=>onTabKey(e,index)}>
           <Icon aria-hidden="true" size={16} strokeWidth={1.65}/><span>{label}</span>
         </button>
       })}
@@ -278,5 +302,5 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
         </>}
       </div>
     })}
-  </div></Panel>
+  </div>{modePending&&<span className="settings-mode-live" role="status">正在核对编辑内容和保存状态，请稍候。</span>}</Panel>
 }
