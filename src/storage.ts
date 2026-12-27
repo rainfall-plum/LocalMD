@@ -6,8 +6,8 @@ import type { Config } from './config.js';
 import type { DiagnosticLog } from './logging.js';
 import { Catalog, type Emit, type Entry, type Item } from './storage/catalog.js';
 import { checkPath, decode, durableCreate, encode, fail, fileError, hash, identity, inside, norm, replaceExisting, stableRead, validName } from './storage/files.js';
-import type { ActiveRenameProof } from './contracts.js';
-import { Journal, type Draft, type Pending, type Result, type Submission } from './storage/journal.js';
+import type { ActiveRenameProof, DraftWrite } from './contracts.js';
+import { Journal, type Pending, type Result, type Submission } from './storage/journal.js';
 import {validGeneratedMarkdown} from './storage/generated-index-markdown.js';
 
 type Options = Submission & { text: string };
@@ -147,7 +147,8 @@ export class Storage {
   }
   publishPreferences(revision:number) { this.emit('library.settings',{revision}); }
   draftSummary(){
-    return this.journal.draftSummary().map(row=>({doc:String(row.doc),count:Number(row.count),modified:Number(row.modified),lastPath:this.index.witnessOf(String(row.doc))?.filename??''}));
+    return this.journal.draftSummary().map(row=>({doc:String(row.doc),count:Number(row.count),draftCount:Number(row.draftCount),
+      recoveryCount:Number(row.recoveryCount),modified:Number(row.modified),lastPath:this.index.witnessOf(String(row.doc))?.filename??''}));
   }
   private requireUnlocatedDraft(id:string) {
     if(this.index.visibleEntries().some(file=>file.docId===id))
@@ -525,7 +526,7 @@ export class Storage {
     return this.journal.drafts(id);
   }
 
-  putDraft(id: string, branch: string, data: Pick<Draft, 'baseText' | 'baseRev' | 'editSeq' | 'text'>) {
+  putDraft(id: string, branch: string, data: DraftWrite) {
     this.protectGeneratedIndex(id);
     // A tab may need to flush after a move, deletion or drive disconnect.
     // This permission only persists a recovery branch in the private store.

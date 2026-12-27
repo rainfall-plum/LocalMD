@@ -1,4 +1,4 @@
-import type { DraftResult, LibraryPrefs } from '../contracts.js'
+import type { DraftKind, DraftWrite, DraftResult, LibraryPrefs } from '../contracts.js'
 import { renameTreeOrder, type RenamedTree } from './renamed-tree.js'
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -9,6 +9,7 @@ import { decode, durableCreate, fail, hash } from './files.js';
 
 export interface Draft {
   branch: string;
+  kind: DraftKind;
   text: string;
   baseText: string;
   baseRev: string;
@@ -121,7 +122,9 @@ export class Journal {
       CREATE TABLE IF NOT EXISTS library_settings(id INTEGER PRIMARY KEY, revision INTEGER, value TEXT);
       CREATE TABLE IF NOT EXISTS drafts (
         doc TEXT, branch TEXT, text TEXT, baseText TEXT, baseRev TEXT,
-        editSeq INTEGER, updatedAt INTEGER, PRIMARY KEY(doc,branch)
+        editSeq INTEGER, updatedAt INTEGER,
+        kind TEXT NOT NULL DEFAULT 'draft' CHECK(kind IN ('draft','recovery')),
+        PRIMARY KEY(doc,branch)
       );
       CREATE TABLE IF NOT EXISTS draft_revisions(doc TEXT PRIMARY KEY,revision INTEGER NOT NULL);
       ${['INSERT','UPDATE','DELETE'].map(op => `
@@ -142,6 +145,36 @@ export class Journal {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_writer ON operations(doc) WHERE pending IS NOT NULL;
     `);
+    // A branch has one immutable kind for its entire life, including after
+    // deletion/save. Keep just its metadata, not a second copy of the text.
+    // Do not add a column to saved_sequences: older binaries insert its four
+    // fields positionally, and a direct branch may first save without ever
+    // having created a recovery record.
+    this.transaction(() => {
+      const legacy = !db.prepare('PRAGMA table_info(drafts)').all().some(row=>row.name==='kind');
+      if(legacy)db.exec("ALTER TABLE drafts ADD COLUMN kind TEXT NOT NULL DEFAULT 'draft' CHECK(kind IN ('draft','recovery'))");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS draft_branch_kinds (
+          doc TEXT, branch TEXT, kind TEXT NOT NULL CHECK(kind IN ('draft','recovery')),
+          PRIMARY KEY(doc,branch)
+        );
+        INSERT OR IGNORE INTO draft_branch_kinds(doc,branch,kind) SELECT doc,branch,kind FROM drafts;
+      `);
+      // These old watermarks predate recovery kinds. Normal draft branches
+      // must remain normal even if their last record was already consumed.
+      if(legacy)db.exec("INSERT OR IGNORE INTO draft_branch_kinds(doc,branch,kind) SELECT doc,branch,'draft' FROM saved_sequences");
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS draft_kind_check_insert BEFORE INSERT ON drafts
+          WHEN EXISTS(SELECT 1 FROM draft_branch_kinds WHERE doc=NEW.doc AND branch=NEW.branch AND kind<>NEW.kind)
+          BEGIN SELECT RAISE(ABORT,'draft branch kind changed'); END;
+        CREATE TRIGGER IF NOT EXISTS draft_kind_check_update BEFORE UPDATE OF kind ON drafts
+          WHEN OLD.kind<>NEW.kind
+          BEGIN SELECT RAISE(ABORT,'draft branch kind changed'); END;
+        CREATE TRIGGER IF NOT EXISTS draft_kind_remember AFTER INSERT ON drafts BEGIN
+          INSERT OR IGNORE INTO draft_branch_kinds(doc,branch,kind) VALUES(NEW.doc,NEW.branch,NEW.kind);
+        END;
+      `);
+    });
     // Additive migration: legacy witnesses cannot establish a birth time.
     const witnessColumns=new Set(db.prepare('PRAGMA table_info(document_path_witnesses)').all().map(r=>String(r.name)));
     if(!witnessColumns.has('birthtimeNs'))db.exec('ALTER TABLE document_path_witnesses ADD COLUMN birthtimeNs TEXT');
@@ -218,10 +251,10 @@ export class Journal {
     });
   }
   orphanDraftList(doc:string) {
-    return this.db.prepare('SELECT branch,updatedAt FROM drafts WHERE doc=? ORDER BY updatedAt DESC').all(doc);
+    return this.db.prepare('SELECT branch,updatedAt,kind FROM drafts WHERE doc=? ORDER BY updatedAt DESC').all(doc);
   }
   orphanDraftText(doc:string,branch:string) {
-    return this.db.prepare('SELECT text FROM drafts WHERE doc=? AND branch=?').get(doc,branch) as {text:string}|undefined;
+    return this.db.prepare('SELECT text,kind FROM drafts WHERE doc=? AND branch=?').get(doc,branch) as {text:string;kind:DraftKind}|undefined;
   }
   moveIdentities(pairs: {from:string;to:string;doc:string;legacyToken?:string}[], renamed?: RenamedTree) {
     return this.transaction(()=>{
@@ -321,13 +354,24 @@ export class Journal {
   }
 
   draftSummary() {
-    return this.db.prepare('SELECT doc,count(*) AS count,max(updatedAt) AS modified FROM drafts GROUP BY doc ORDER BY modified DESC').all();
+    return this.db.prepare(`SELECT doc,count(*) AS count,max(updatedAt) AS modified,
+      sum(kind='draft') AS draftCount,sum(kind='recovery') AS recoveryCount
+      FROM drafts GROUP BY doc ORDER BY modified DESC`).all();
   }
   usage() {
     const count = (sql:string) => this.db.prepare(sql).get();
+    const totals = count(`SELECT count(*) AS count,coalesce(sum(bytes),0) AS bytes,
+      coalesce(sum(kind='recovery'),0) AS recoveryCount,
+      coalesce(sum(CASE WHEN kind='recovery' THEN bytes ELSE 0 END),0) AS recoveryBytes
+      FROM (SELECT kind,length(cast(text as blob))+length(cast(baseText as blob)) AS bytes FROM drafts)`)!;
+    const drafts={count:Number(totals.count),bytes:Number(totals.bytes)};
+    const recovery={count:Number(totals.recoveryCount),bytes:Number(totals.recoveryBytes)};
     return {
       versions: count('SELECT count(*) AS count,coalesce(sum(size),0) AS bytes FROM versions'),
-      drafts: count('SELECT count(*) AS count,coalesce(sum(length(cast(text as blob))+length(cast(baseText as blob))),0) AS bytes FROM drafts'),
+      // Retain the meaning of the old aggregate while exposing both kinds.
+      drafts,
+      normalDrafts:{count:drafts.count-recovery.count,bytes:drafts.bytes-recovery.bytes},
+      recovery,
       recycleCount: count('SELECT count(*) AS count FROM recycle')?.count ?? 0,
       pending: this.blocked.size,
       database: count('SELECT page_count*page_size AS bytes FROM pragma_page_count,pragma_page_size')?.bytes
@@ -356,13 +400,17 @@ export class Journal {
   }
 
   drafts(doc: string): Draft[] {
-    return this.db.prepare('SELECT branch,text,baseText,baseRev,editSeq,updatedAt FROM drafts WHERE doc=? ORDER BY updatedAt DESC')
+    return this.db.prepare('SELECT branch,text,baseText,baseRev,editSeq,updatedAt,kind FROM drafts WHERE doc=? ORDER BY updatedAt DESC')
       .all(doc) as unknown as Draft[];
   }
 
-  putDraft(doc: string, branch: string, draft: Pick<Draft, 'text' | 'baseText' | 'baseRev' | 'editSeq'>): DraftResult {
+  putDraft(doc: string, branch: string, draft: DraftWrite): DraftResult {
     if (!this.writable) fail(507, 'READ_ONLY', '状态库无法写入，草稿未持久化');
     return this.transaction<DraftResult>(() => {
+      const kind = draft.kind ?? 'draft';
+      const known = this.db.prepare('SELECT kind FROM draft_branch_kinds WHERE doc=? AND branch=?').get(doc,branch);
+      if (known && known.kind !== kind)
+        fail(409, 'DRAFT_KIND_CHANGED', '草稿或恢复分支的类型已确定，请使用新的分支。');
       const floor = this.db.prepare('SELECT editSeq FROM saved_sequences WHERE doc=? AND branch=?').get(doc, branch);
       const old = this.db.prepare('SELECT * FROM drafts WHERE doc=? AND branch=?').get(doc, branch);
       const editSeq = Math.max(Number(floor?.editSeq ?? -1), Number(old?.editSeq ?? -1));
@@ -373,8 +421,8 @@ export class Journal {
         const same = old.text === draft.text && old.baseRev === draft.baseRev && old.baseText === draft.baseText;
         return { saved: same, status: same ? 'unchanged' : 'conflict', editSeq, updatedAt: Number(old.updatedAt) };
       }
-      this.db.prepare('INSERT OR REPLACE INTO drafts(doc,branch,text,baseText,baseRev,editSeq,updatedAt) VALUES(?,?,?,?,?,?,?)')
-        .run(doc,branch,draft.text,draft.baseText,draft.baseRev,draft.editSeq,updatedAt);
+      this.db.prepare('INSERT OR REPLACE INTO drafts(doc,branch,text,baseText,baseRev,editSeq,updatedAt,kind) VALUES(?,?,?,?,?,?,?,?)')
+        .run(doc,branch,draft.text,draft.baseText,draft.baseRev,draft.editSeq,updatedAt,kind);
       return { saved: true, status: 'updated', editSeq: draft.editSeq, updatedAt };
     });
   }

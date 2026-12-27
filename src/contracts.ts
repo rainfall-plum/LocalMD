@@ -1,4 +1,6 @@
 // Browser and owner server share the same wire types. Only import types in the browser.
+export type DraftKind = 'draft' | 'recovery'
+export type DraftWrite = { text:string; baseText:string; baseRev:string; editSeq:number; kind?:DraftKind }
 export type DraftResult = {
   saved: boolean
   status: 'updated' | 'unchanged' | 'stale' | 'conflict'

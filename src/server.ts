@@ -16,7 +16,7 @@ import type {DiagnosticLog} from './logging.js'
 
 const key=z.string().min(1).max(256)
 const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:key,editSeq:z.number().int().nonnegative(),branch:key})
-const readBody=z.object({text:z.string(),baseText:z.string(),baseRev:key,editSeq:z.number().int().nonnegative()})
+const readBody=z.object({text:z.string(),baseText:z.string(),baseRev:key,editSeq:z.number().int().nonnegative(),kind:z.enum(['draft','recovery']).optional()})
 const common="default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
 const mainPolicy=common+"script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; worker-src 'self'"
 export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,browserGrants?:BrowserGrants){
