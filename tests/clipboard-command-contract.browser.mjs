@@ -75,7 +75,12 @@ try{
    test('hazard-rejection-and-native-delegation',()=>{
      const pane=make('<table data-block="0"><tbody><tr><td>ABC</td><td>Peer</td></tr></tbody></table>'),n=pane.querySelector('td').firstChild
      select(n,1);const before=pane.innerHTML
-     const d=q.planCodeClipboardHazard(pane,'ir','A|B');check(d.kind==='rejected'&&d.consume&&d.reason==='cell-pipe','hazard not rejected')
+     const d=q.planCodeClipboardHazard(pane,'ir','A|B');check(d.kind==='delegateNative','simple single-cell pipe is now safely escaped by the rich serializer')
+     const complex=q.planCodeClipboardHazard(pane,'ir','A|B\nZ');check(complex.kind==='rejected'&&complex.consume&&complex.reason==='cell-pipe','multiline hazard not rejected')
+     const slash=q.planCodeClipboardHazard(pane,'ir','A|B\\Z');check(slash.kind==='rejected'&&slash.consume&&slash.reason==='cell-pipe','complex escape hazard not rejected')
+     select(n,1,pane.querySelectorAll('td')[1].firstChild,1)
+     const cross=q.planCodeClipboardHazard(pane,'ir','A|B');check(cross.kind==='rejected'&&cross.consume&&cross.reason==='cell-pipe','cross-cell hazard not rejected')
+     select(n,1)
      check(pane.innerHTML===before&&q.planRichCodePaste(pane,'Text',codec).kind==='delegateNative','native fallback altered')
    })
    test('list-plan-preserves-sides-execute-once',()=>{

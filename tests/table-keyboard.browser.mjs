@@ -26,7 +26,7 @@ const afterTable='\n\nAFTER_MARKER\n\n'+neighboring+'\n\n## endmark\n\nEND_MARKE
 const body=(id,table=id==='ir-escapes'?escapeTable:canonical)=>beforeTable(id)+table+afterTable
 const bytes=text=>Buffer.from('\ufeff'+text.replaceAll('\n','\r\n'))
 const digest=buffer=>createHash('sha256').update(buffer).digest('hex')
-const cases=['wys-nav','ir-nav','wys-complex','ir-complex','wys-structure','ir-structure','wys-enter','ir-enter','ir-escapes','split-source','wys-pipe','ir-pipe','wys-dimensions'].map(id=>({id,file:path.join(notes,id+'.md')}))
+const cases=['wys-nav','ir-nav','wys-complex','ir-complex','wys-structure','ir-structure','wys-enter','ir-enter','ir-escapes','split-source','wys-pipe','ir-pipe','wys-dimensions','wys-pipepaste','ir-pipepaste','wys-pipereplace','ir-pipereplace'].map(id=>({id,file:path.join(notes,id+'.md')}))
 const nname='NonTarget.md',npath=path.join(notes,nname),neighbors=bytes('# untouched\n\nORIGINAL\n')
 const cfg=loadConfig(path.join(build,'localmd.example.yaml'))
 cfg.roots=[{id:'fixture',path:notes,access:'edit'}]; cfg.storage.stateDir=path.join(fixture,'state'); cfg.storage.imageDir=path.join(fixture,'images')
@@ -49,7 +49,7 @@ try{
  for(const c of cases){
   if(process.argv[2]&&!c.id.includes(process.argv[2]))continue
   const mode=c.id.split('-')[0], test=c.id.split('-')[1], viewport={width:1440,height:900}
-  ctx=await browser.newContext({viewport,colorScheme:mode==='ir'?'dark':'light'})
+  ctx=await browser.newContext({viewport,...(test.startsWith('pipe')&&test!=='pipe'?{permissions:['clipboard-read','clipboard-write']}:{}),colorScheme:mode==='ir'?'dark':'light'})
   await ctx.route(u=>/^https?:/.test(u.href)&&u.origin!==svc.origin,r=>{external.push(r.request().url());return r.abort()})
   const p=await ctx.newPage(),f=p.frameLocator('iframe.lmd-editor')
   p.setDefaultTimeout(6500);p.on('pageerror',e=>pageErrors.push(c.id+': '+e.message))
@@ -97,7 +97,24 @@ try{
     await target().waitFor();assert.deepEqual(await shape(),Array(c.id==='ir-escapes'?7:4).fill(3));assert.equal(await pane.locator('table').count(),2)
     step('table geometry 4 rows × 3 cells',await shape())
    }
-   if(test==='pipe'){
+   if(test==='pipepaste'||test==='pipereplace'){
+    const before=await snapshot(),paste=async input=>{await p.evaluate(text=>navigator.clipboard.writeText(text),input);await p.keyboard.press('Control+v')}
+    await select(1,2);await p.keyboard.press('End')
+    await paste('p|q\nNEXT');await stable()
+    assert.deepEqual(await snapshot(),before,'unsafe multiline clipboard must not change cells')
+    assert.ok(await f.locator('.vditor-tip').textContent(),'unsafe clipboard rejection remains explicit')
+    await select(1,2);await p.keyboard.press('End')
+    if(test==='pipereplace')await p.keyboard.press('Shift+Home')
+    await paste('p|q');await stable()
+    const after=await snapshot(),expected=test==='pipereplace'?'p\\|q':'41p\\|q'
+    assert.equal(await selected(),'1:2')
+    assert.equal(after[1][2],expected)
+    assert.deepEqual(after.map((r,i)=>i===1?[...r.slice(0,2),before[1][2]]:r),before)
+    await p.keyboard.press('Control+z');await stable();assert.deepEqual(await snapshot(),before,'clipboard undo')
+    await p.keyboard.press('Control+y');await stable();assert.deepEqual(await snapshot(),after,'clipboard redo')
+    step('same-cell single-line clipboard, guarded multiline, caret, undo/redo',after[1])
+    await endCase(text=>{assert.ok(text.includes(expected));assert.match(text,/code \\\| literal/)})
+   }else if(test==='pipe'){
     const before=await snapshot()
     await select(1,2);await p.keyboard.press('End');await p.keyboard.type('p');await stable()
     await p.keyboard.press('Shift+Backslash')

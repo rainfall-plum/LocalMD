@@ -33,6 +33,14 @@ export function lossyCodeClipboard(pane:HTMLElement, mode:'wysiwyg'|'ir', incomi
   if(incoming.includes('|')){
     const cell=evidence?evidence.start.cell:start?.closest('td,th'),endCell=evidence?evidence.end.cell:end?.closest('td,th')
     if(mode==='ir'&&[a,b].some(c=>c?.closest('[data-type=code]')&&c.closest('td,th')))return 'pipe'
+    // With structural pipe escaping in the rich serializers, a plain
+    // single-line replacement inside one plain cell is now lossless.
+    // All complex/cross-cell selections, code, authored escapes, and
+    // multi-line content retain the existing conservative protection.
+    if(cell&&cell===endCell&&!a&&!b&&Array.from(cell.childNodes).every(n=>n instanceof Text)&&
+       cell.contains(r.startContainer)&&cell.contains(r.endContainer)&&!cell.closest('[contenteditable=false]')&&
+       /^[\p{L}\p{N}\p{M} |.,:;!?-]*$/u.test(cell.textContent||'')&&
+       /^[\p{L}\p{N}\p{M} |.,:;!?-]+$/u.test(incoming))return
     // In WYS a single code span is escaped by the specific code-paste path.
     // Allow that path. Plain GFM cells can silently shift away a neighbour on
     // the first save in either rich mode. Respect an existing escaping slash.
