@@ -20,6 +20,6 @@ export function DocumentActions({file,currentLabel,run,onPanel}:{
     <DocumentShareItem key={file.docId} docId={file.docId}/>
     <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(file.rootId,file.path)))}><Clipboard/>复制文件路径</button>
     <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>void load(d=>void copyValue(d.text)))}><Copy/>复制 Markdown 内容</button>
-    <button tabIndex={-1} role="menuitem" disabled={!open||ws.closingBusy(open)} onClick={()=>run(()=>{if(open)currentLabel?ws.close(open):ws.requestClose([open])})}><X/>{currentLabel?'关闭当前文档':'关闭此标签'}</button>
+    {(ws.persistenceMode==='draft'||open===ws.active&&!!open)&&<button tabIndex={-1} role="menuitem" disabled={!open||ws.closingBusy(open)||ws.navigationPending} onClick={()=>run(()=>{if(open)(currentLabel||ws.persistenceMode==='direct')?ws.close(open):ws.requestClose([open])})}><X/>{currentLabel||ws.persistenceMode==='direct'?'关闭当前文档':'关闭此标签'}</button>}
   </div>
 }

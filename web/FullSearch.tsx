@@ -33,6 +33,20 @@ export function FullSearch({view,done,onNavigate}:Props) {
   const [error,setError]=useState('')
   const [recent,setRecent]=useState(()=>readPref<string[]>('searches',[],v=>Array.isArray(v)&&v.every(x=>typeof x==='string')))
   const [choice,setChoice]=useState<string>()
+  const [navigation,setNavigation]=useState<'ready'|'pending'|'failed'>('ready'),[navigationError,setNavigationError]=useState('')
+  const opening=useRef(false)
+  async function openHit(file:(typeof ws.catalog.docs)[number],hit:Hit){
+    if(opening.current)return
+    if(ws.persistenceMode==='draft'){done();onNavigate();void ws.jump(file,hit.line,hit.match,resultMode,hit.column);return}
+    opening.current=true;setNavigation('pending');setNavigationError('')
+    const priorNotice=ws.notice
+    try{
+      if(await ws.jump(file,hit.line,hit.match,resultMode,hit.column)){done();onNavigate();return}
+      setNavigationError(ws.notice!==priorNotice&&ws.notice?.text?ws.notice.text:'未能打开搜索结果，请核对当前文档的保存状态后重试。')
+      setNavigation('failed')
+    }catch(error){setNavigationError(message(error));setNavigation('failed')}
+    finally{opening.current=false}
+  }
   const input=useRef<HTMLInputElement>(null), list=useRef<HTMLDivElement>(null), request=useRef<AbortController|null>(null)
   const queryKey=JSON.stringify([q,prefix,options])
   const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined), suppressed=useRef<string|undefined>(undefined), composingNow=useRef(false)
@@ -100,7 +114,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
     return ()=>{clearTimeout(timer.current);timer.current=undefined}
   },[automatic,composing,q,queryKey,run])
   function changeCondition(){
-    cancel();suppressed.current=undefined;setError('')
+    cancel();suppressed.current=undefined;setError('');setNavigation('ready');setNavigationError('')
     setPhase(automatic&&!composingNow.current?'waiting':result?'done':'ready')
   }
   function changeQuery(value:string){
@@ -133,7 +147,7 @@ export function FullSearch({view,done,onNavigate}:Props) {
     if(row){row.focus({preventScroll:true});row.scrollIntoView({block:'nearest'})}
   }
   function arrows(e:KeyboardEvent,i?:number){
-    if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229||!lines||phase==='busy'||phase==='waiting'||e.altKey||e.ctrlKey||e.metaKey)return
+    if(opening.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229||!lines||phase==='busy'||phase==='waiting'||e.altKey||e.ctrlKey||e.metaKey)return
     const fromInput=i===undefined
     if(fromInput&&(result?.queryKey!==queryKey || e.shiftKey))return
     let next:number
@@ -153,55 +167,57 @@ export function FullSearch({view,done,onNavigate}:Props) {
       options.regex?'正则模式每行检索前 2,048 个字符。':'搜索已保存的正文、标题和代码。'
   const showRecent=phase==='ready'&&!q.trim()&&recent.length>0
   const failedPreferences=[preferenceFailures.automatic?'输入即搜':'',preferenceFailures.resultMode?'打开方式':''].filter(Boolean).join('、')
-  return <Panel title="全文搜索" onDismiss={done} lightDismiss variant="search" initialFocus={input}>
+  return <Panel title="全文搜索" onDismiss={()=>{if(!opening.current)done()}} lightDismiss={navigation!=='pending'} variant="search" initialFocus={input}>
     <div className="full-search">
-      <form className="full-search-form" onSubmit={e=>{e.preventDefault();void run()}}>
+      <form className="full-search-form" onSubmit={e=>{e.preventDefault();if(!opening.current)void run()}}>
         <div className="full-search-box">
           <Search size={17} aria-hidden="true"/>
-          <input ref={input} aria-label="搜索正文" placeholder="搜索文档内容…" maxLength={128} value={q}
+          <input ref={input} aria-label="搜索正文" placeholder="搜索文档内容…" maxLength={128} disabled={navigation==='pending'} value={q}
             onChange={e=>changeQuery(e.target.value)} onCompositionStart={beginComposition} onCompositionEnd={finishComposition}
             onKeyDown={e=>{if(e.key==='Enter'&&(composingNow.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229))e.preventDefault();else arrows(e)}}/>
-          {q&&<button type="button" aria-label="清空搜索内容" title="清空搜索内容" onClick={clear}><X size={15}/></button>}
+          {q&&<button type="button" aria-label="清空搜索内容" title="清空搜索内容" disabled={navigation==='pending'} onClick={clear}><X size={15}/></button>}
         </div>
         {phase==='busy'?<button className="full-search-submit plain" type="button" onClick={e=>{e.preventDefault();stop()}}>停止</button>:
-          <button className="full-search-submit plain" type="submit" disabled={!q.trim()}>搜索</button>}
+          <button className="full-search-submit plain" type="submit" disabled={!q.trim()||navigation==='pending'}>搜索</button>}
       </form>
       <div className="full-search-filters">
         <div className="search-scope-control">
           <label className="search-control-label" htmlFor={scopeId}>搜索范围</label>
-          <ChoiceSelect id={scopeId} label="搜索范围" value={prefix} options={dirs} onChange={changeScope} matchTriggerWidth/>
+          <ChoiceSelect id={scopeId} label="搜索范围" value={prefix} options={dirs} onChange={changeScope} disabled={navigation==='pending'} matchTriggerWidth/>
         </div>
         <div role="group" aria-label="匹配方式" className="match-filters">
           {filters.map(([key,label,icon])=><button key={key} type="button" title={label} aria-label={label} aria-pressed={options[key]}
-            data-filter={key} onClick={()=>{changeCondition();setOptions(s=>({...s,[key]:!s[key]}));if(!q.trim())setPhase('ready')}}>{icon}</button>)}
+            data-filter={key} disabled={navigation==='pending'} onClick={()=>{changeCondition();setOptions(s=>({...s,[key]:!s[key]}));if(!q.trim())setPhase('ready')}}>{icon}</button>)}
         </div>
       </div>
       <div className="full-search-preferences">
-        <button type="button" className="search-automatic" aria-pressed={automatic} onClick={toggleAutomatic} title={automatic?'输入后自动搜索；点击关闭':'按回车或搜索按钮提交；点击开启'}>
+        <button type="button" className="search-automatic" aria-pressed={automatic} disabled={navigation==='pending'} onClick={toggleAutomatic} title={automatic?'输入后自动搜索；点击关闭':'按回车或搜索按钮提交；点击开启'}>
           <span className="search-switch" aria-hidden="true"/><span>输入即搜</span>
         </button>
         <div className="search-mode-control">
           <span className="search-control-label" id={modeLabelId}>打开方式</span>
           <div className="search-result-mode" role="group" aria-labelledby={modeLabelId}>
-            {resultModes.map(([mode,label])=><button key={mode} type="button" aria-pressed={resultMode===mode} onClick={()=>changeResultMode(mode)}>{label}</button>)}
+            {resultModes.map(([mode,label])=><button key={mode} type="button" aria-pressed={resultMode===mode} disabled={navigation==='pending'} onClick={()=>changeResultMode(mode)}>{label}</button>)}
           </div>
         </div>
       </div>
       <div className="search-summary">
+        {navigation==='pending'&&<p role="status">正在确认当前文档保存并打开搜索结果…</p>}
+        {navigation==='failed'&&<p role="alert" className="panel-error-text">{navigationError} 搜索结果已保留。</p>}
         {failedPreferences&&<p className="panel-error-text search-preference-error" role="status">{failedPreferences}：本次生效 · 浏览器未保存</p>}
         <p className={phase==='error'?'panel-error-text':undefined} role={phase==='error'?'alert':'status'}>{summary}</p>
         {previous && <p id={originId} className="search-result-origin">上次搜索「{previous.term}」：{resultSummary}</p>}
       </div>
       {showRecent&&<div className="search-history"><div><span>最近搜索</span><button type="button" onClick={()=>{writePref('searches',[]);recentRef.current=[];setRecent([])}}>清空记录</button></div>
         <ul>{recent.map(term=><li key={term}><button type="button" title={term} onClick={()=>{changeQuery(term);input.current?.focus()}}>{term}</button></li>)}</ul></div>}
-      {!!lines&&<div ref={list} className="full-search-results" role="region" aria-label="正文搜索结果" aria-describedby={previous?originId:undefined} aria-busy={phase==='busy'||phase==='waiting'}>
+      {!!lines&&<div ref={list} className="full-search-results" role="region" aria-label="正文搜索结果" aria-describedby={previous?originId:undefined} aria-busy={phase==='busy'||phase==='waiting'||navigation==='pending'}>
         {groups.map(({file,hits})=><section className="search-document" key={file.docId} aria-label={fullPath(file)}>
           <header><strong title={nameOf(file)}>{nameOf(file)}</strong><small title={fullPath(file)}>{fullPath(file).split('/').slice(0,-1).join(' / ')}</small></header>
           {hits.map(({hit,index,key})=><button type="button" key={key} data-hit={index} tabIndex={key===tabStop?0:-1}
             ref={key===tabStop?trackTabStop:undefined}
             className="library-hit search-hit" aria-label={nameOf(file)+'，第 '+hit.line+' 行，'+hit.excerpt}
-            disabled={phase==='busy'||phase==='waiting'} onFocus={()=>setChoice(key)} onKeyDown={e=>arrows(e,index)}
-            onClick={()=>{done();onNavigate();void ws.jump(file,hit.line,hit.match,resultMode,hit.column)}}>
+            disabled={phase==='busy'||phase==='waiting'} aria-disabled={navigation==='pending'||undefined} onFocus={()=>setChoice(key)} onKeyDown={e=>arrows(e,index)}
+            onClick={()=>void openHit(file,hit)}>
             <span><Excerpt hit={hit}/></span><small title={'第 '+hit.line+' 行'}>L{hit.line}</small>
           </button>)}
         </section>)}

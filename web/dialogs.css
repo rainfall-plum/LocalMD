@@ -170,6 +170,19 @@ dialog.md-panel::backdrop { background:var(--overlay-bg); }
 .md-panel .panel-details dt { color:var(--text-secondary); }
 .md-panel .panel-details dd { color:var(--text-primary); overflow-wrap:anywhere; }
 .md-panel .close-details + .panel-callout { margin-top:9px; }
+.md-panel .mode-review {display:grid;gap:12px}
+.md-panel .mode-review-item {min-width:0;display:grid;gap:6px;margin:0;padding:10px 0 12px;border:0;border-bottom:1px solid var(--border-subtle)}
+.md-panel .mode-review-item legend {max-width:100%;overflow-wrap:anywhere;font-weight:600;color:var(--text-primary)}
+.md-panel .mode-review-item p,.md-panel .mode-review-confirm {font-size:12px;margin:0;line-height:1.55}
+.md-panel .mode-review-options {display:flex;align-items:stretch;flex-wrap:wrap;gap:6px}
+.md-panel .mode-review-option {display:flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid var(--border-subtle);border-radius:5px;color:var(--text-secondary);cursor:pointer;min-height:34px}
+.md-panel .mode-review-option:has(input:checked) {color:var(--text-primary);background:var(--bg-active);border-color:var(--border-divider)}
+.md-panel .mode-review-option:has(input:disabled) {opacity:.7;cursor:not-allowed}
+.md-panel .mode-review-option:has(input:focus-visible) {outline:2px solid var(--focus);outline-offset:1px}
+.md-panel .mode-review-option input,.md-panel .mode-review-confirm input {accent-color:var(--accent);margin:0;flex:none}
+.md-panel .mode-review-confirm {display:flex;align-items:flex-start;gap:7px;padding-block:4px;cursor:pointer}
+.md-panel .mode-review-done {color:var(--success)}
+@media (max-width:560px) {.md-panel .mode-review-option {min-height:44px}}
 .md-panel kbd { padding:1px 5px; border:1px solid var(--border-divider); border-radius:4px; background:var(--bg-sidebar); color:var(--text-primary); font:inherit; font-size:.92em; }
 @media(max-width:650px) {
   dialog.md-panel,dialog.md-panel.wide { --panel-pad:14px; width:calc(100vw - 20px); max-height:calc(100dvh - 20px); }

@@ -39,7 +39,7 @@ function Tabs() {
   const track = useRef<HTMLDivElement>(null)
   const geometry = useRef({ width: 0, activeVisible: false })
   const [edges, setEdges] = useState({ overflow: false, left: false, right: false })
-  const hasTabs = ws.tabs.length > (ws.directory?0:1)
+  const hasTabs = ws.persistenceMode==='draft' && ws.tabs.length > (ws.directory?0:1)
   const selected = ws.active
   const measure = useCallback(() => {
     const viewport = rail.current, row = track.current, host = bar.current
@@ -141,17 +141,22 @@ function Notices({ doc }: { doc: BufferDoc }) {
     {doc.leaseMessage && !doc.missing && <section role="status" className="banner warn"><LockKeyhole />{doc.leaseMessage}
       {doc.dirty && <Copy doc={doc} />}{doc.canRetryLease && <button onClick={() => doc.resumeLease()}>重新核对</button>}</section>}
     {doc.conflict && <section role="alert" className="banner warn"><AlertTriangle />检测到外部修改，已保留双方内容。<button onClick={() => ws.dialog('conflict')}>查看差异</button></section>}
-    {!!doc.drafts.length && !doc.conflict && <section className="banner"><History />发现 {doc.drafts.length} 份未提交的草稿。<button onClick={() => ws.dialog('drafts')}>查看草稿</button></section>}
-    {(doc.error || doc.draftError) && <section role="alert" className="banner warn"><AlertTriangle />{doc.error || doc.draftError}
-      <Copy doc={doc} /><button onClick={() => { doc.error = ''; void doc.flush(); void doc.check() }}>重试检查</button></section>}
+    {!!doc.drafts.length && !doc.conflict && <section className="banner"><History />{draftNotice(doc)}<button onClick={() => ws.dialog('drafts')}>{draftLabel(doc)}</button></section>}
+    {doc.saveOutcomeUnknown&&<section role="alert" className="banner warn"><AlertTriangle />原文件保存结果待核对，当前内容仍保留。<Copy doc={doc}/><button disabled={ws.navigationPending||doc.saving} onClick={()=>void doc.save()}>核对保存结果</button></section>}
+    {(doc.error || doc.draftError || doc.recoveryError) && <section role="alert" className="banner warn"><AlertTriangle />{doc.error || doc.draftError || doc.recoveryError}
+      <Copy doc={doc} /><button onClick={() => { if(!doc.saveOutcomeUnknown)doc.error = ''; void doc.flush(); void doc.check() }}>重试检查</button></section>}
   </>
 }
 
+function draftLabel(doc:BufferDoc){const recovery=doc.drafts.filter(d=>d.kind==='recovery').length;return recovery===0?'查看草稿':recovery===doc.drafts.length?'查看恢复副本':'查看草稿与恢复副本'}
+function draftNotice(doc:BufferDoc){const recovery=doc.drafts.filter(d=>d.kind==='recovery').length,draft=doc.drafts.length-recovery;return '发现 '+[draft?draft+' 份未提交的草稿':'',recovery?recovery+' 份恢复副本':''].filter(Boolean).join('和')+'。'}
 function status(doc: BufferDoc) {
   if (doc.saving) return '正在保存…'
+  if (doc.saveOutcomeUnknown) return '保存结果待核对'
   if (doc.uploading) return '正在上传图片…'
   if (doc.conflict) return '发生冲突'
-  if (doc.error || doc.draftError) return '等待处理'
+  if (ws.persistenceMode==='direct'&&doc.dirty) return '原文件未保存'
+  if (doc.error || doc.draftError || doc.recoveryError) return '等待处理'
   if (doc.acquiring) return '正在打开…'
   if (!doc.editable) return '只读'
   if (doc.dirty) return doc.draftSeq === doc.seq ? '草稿已保存 ' + clock(doc.draftAt) : '未保存'
@@ -190,7 +195,8 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
           onComposing={active => doc.setComposing(active)}
           onError={error => ws.notify(error, true)} />}
     </div>
-    <footer className="status"><span>{view.reading ? '阅读模式' : ws.session.save.mode==='auto'?'自动保存':'手动保存'}</span>
+    <footer className="status"><span>{view.reading ? '阅读模式' : ws.persistenceMode==='direct'?'直接写入 · '+(ws.saveTrigger==='auto'?'自动保存':'手动保存'):ws.saveTrigger==='auto'?'自动保存':'手动保存'}</span>
+      {ws.persistenceMode==='direct'&&doc.dirty&&doc.recoverySeq===doc.seq&&doc.recoveryAt>0&&<span className="truncate" role="status" title={'恢复副本已保存，原文件未保存 · '+clock(doc.recoveryAt)}>恢复副本已保存，原文件未保存</span>}
       <span className="push">{doc.text.length.toLocaleString('zh-CN')} 字符</span>
     </footer>
   </>
@@ -221,7 +227,7 @@ function Empty({search}:{search:()=>void}) {
       <p>按文件名或路径查找，或继续最近修改的文档。<span className="empty-keyboard-hint"> 也可按 <kbd>Ctrl + K</kbd>。</span></p>
       <div className="empty-actions">
         <button className="primary" onClick={() => search()}><Search size={16} aria-hidden="true" />搜索文件</button>
-        {ws.closedFiles.some(f=>ws.catalog.docs.some(d=>d.docId===f.docId))&&<button className="plain" onClick={()=>void ws.reopenLast()}>重新打开已关闭标签</button>}
+        {ws.closedFiles.some(f=>ws.catalog.docs.some(d=>d.docId===f.docId))&&<button className="plain" onClick={()=>void ws.reopenLast()}>{ws.persistenceMode==='direct'?'重新打开已关闭文档':'重新打开已关闭标签'}</button>}
         <button className="plain" onClick={() => void ws.open(ws.catalog.docs[0])}><FileText size={16} aria-hidden="true" />打开最近修改的文档</button>
       </div>
     </> : <>
@@ -336,7 +342,7 @@ function App(){
   },[directoryKey])
   useEffect(()=>{if(ws.directory){setReading(false);setFocusMode(false)}},[!!ws.directory])
   function toggleReading(){
-    if(doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}
+    if(ws.navigationPending||ws.modeReview||doc?.composing||doc?.uploading){ws.notify('请先完成当前编辑操作。');return}
     if(!reading){
       // Reading has a temporary sidebar state, independent of the editing preference.
       setReadingSidebarOpen(false)
@@ -348,7 +354,7 @@ function App(){
     q.addEventListener('change',update);return()=>q.removeEventListener('change',update)},[])
   useEffect(()=>{
     const shortcut=(e:KeyboardEvent)=>{
-      if(e.isComposing||ws.modal||document.querySelector('dialog[open]'))return
+      if(e.isComposing||ws.modal||ws.modeReview||document.querySelector('dialog[open]'))return
       const k=e.key.toLowerCase()
       if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&k==='w'&&ws.active){e.preventDefault();ws.close(ws.active);return}
       if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey)return
@@ -396,17 +402,17 @@ function App(){
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
         <Breadcrumb doc={doc} onNavigate={documentOpened}/>
         <div className="top-controls">
-          {focusMode&&<button className="plain" title="退出专注（Esc）" aria-keyshortcuts="Escape" onClick={()=>setFocusMode(false)}>退出专注</button>}
+          {focusMode&&<button className="plain" title="退出专注（Esc）" aria-keyshortcuts="Escape" disabled={ws.navigationPending||!!ws.modeReview} onClick={()=>setFocusMode(false)}>退出专注</button>}
           {doc&&<>
-            <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}
-              disabled={!doc.editable||doc.saving||!!doc.uploading||doc.composing||!doc.dirty} onClick={()=>void doc.save()}>
+            <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError||doc.recoveryError||doc.saveOutcomeUnknown?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}
+              disabled={!!ws.modeReview||ws.navigationPending||doc.saving||!!doc.uploading||doc.composing||(!doc.saveOutcomeUnknown&&(!doc.editable||!doc.dirty))} onClick={()=>void doc.save()}>
               {doc.saving?<LoaderCircle size={14} className="spin"/>:!doc.editable?<LockKeyhole size={13}/>:doc.dirty?<Save size={14}/>:<Check size={14}/>}<span>{status(doc)}</span>
             </button>
-            {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" title="退出阅读（Esc）" aria-keyshortcuts="Escape" onClick={leaveReading}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:!doc.currentDisk.truncated&&doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
-              {modes.map(([mode,title,Icon])=><button key={mode} title={title} aria-label={title} aria-pressed={doc.mode===mode} disabled={doc.composing||!!doc.uploading}
-                onClick={()=>{if(doc.mode===mode)return;void doc.flush();doc.mode=mode;ws.update()}}><Icon size={15}/><span>{title}</span></button>)}
+            {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" title="退出阅读（Esc）" aria-keyshortcuts="Escape" disabled={ws.navigationPending||!!ws.modeReview} onClick={leaveReading}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:!doc.currentDisk.truncated&&doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
+              {modes.map(([mode,title,Icon])=><button key={mode} title={title} aria-label={title} aria-pressed={doc.mode===mode} disabled={doc.composing||!!doc.uploading||ws.navigationPending||!!ws.modeReview}
+                onClick={()=>{if(doc.mode===mode)return;if(ws.persistenceMode==='draft')void doc.flush();doc.mode=mode;ws.update()}}><Icon size={15}/><span>{title}</span></button>)}
             </div>}
-            <button className="icon" aria-label="版本历史" title="版本历史" onClick={()=>ws.dialog('history')}><History/></button>
+            <button className="icon" aria-label="版本历史" title="版本历史" disabled={ws.navigationPending||!!ws.modeReview} onClick={()=>ws.dialog('history')}><History/></button>
           </>}
           <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>updateWidthPreference(!full)} toggleOutline={()=>setOutline(!outline)} toggleReading={toggleReading}/>
         </div>
@@ -415,7 +421,7 @@ function App(){
         {ws.sessionBoundary&&<button type="button" className="plain" disabled={ws.reconnectingSession} onClick={()=>void ws.reconnectAuthorizedPage()}>重新连接</button>}</div>}
       {!!ws.catalog.pathConflicts?.length&&<PathConflictNotice rows={ws.catalog.pathConflicts}/>}
       {!focusMode&&<Tabs/>}
-      {ws.directory?<FolderView key={directoryKey} folder={ws.currentFolder} full={full} percent={documentWidthPercent} onContentWidth={measureDirectoryWidth}/>:doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {ws.directory?<FolderView key={directoryKey} folder={ws.currentFolder} full={full} percent={documentWidthPercent} onContentWidth={measureDirectoryWidth}/>:doc?<DocumentView key={doc.id+':'+ws.editorMountGeneration} doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>

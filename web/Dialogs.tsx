@@ -165,7 +165,9 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
   const restoreButton = useRef<HTMLButtonElement>(null)
   const discardButton = useRef<HTMLButtonElement>(null)
   const restoreFocus = useRef<'delete' | 'restore' | undefined>(undefined)
-  const entries = drafts ? doc.drafts.map(d => ({ time: d.updatedAt, size: new Blob([d.text]).size, version: d.branch })) : versions
+  const copies=doc.drafts.some(d=>d.kind==='recovery'), ordinary=doc.drafts.some(d=>d.kind!=='recovery')
+  const draftTitle=copies?(ordinary?'恢复草稿与副本':'恢复副本'):'恢复草稿'
+  const entries: (Version & {kind?:'draft'|'recovery'})[]|undefined = drafts ? doc.drafts.map(d => ({ time: d.updatedAt, size: new Blob([d.text]).size, version: d.branch,kind:d.kind })) : versions
   const selected = entries?.find(entry => entry.version === selection) ?? entries?.[0]
   const draft = drafts ? doc.drafts.find(d => d.branch === selected?.version) : undefined
   const version = drafts ? undefined : selected?.version
@@ -202,7 +204,7 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
   }, [version, listRead.result, detailRead.result])
   // Bind any irreversible confirmation to its actual target, including a
   // draft's revision, rather than to a row that may move or be replaced.
-  const signature = draft ? JSON.stringify([draft.branch, draft.updatedAt, draft.editSeq]) : version
+  const signature = draft ? JSON.stringify([draft.branch, draft.updatedAt, draft.editSeq,draft.baseRev,draft.kind??'draft']) : version
   const pending = confirm?.signature === signature ? confirm?.action : undefined
 
   useLayoutEffect(() => {
@@ -212,7 +214,7 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
     if (target) (target === 'delete' ? discardButton : restoreButton).current?.focus({ preventScroll: true })
   }, [pending])
   const cancelPending = () => { restoreFocus.current = pending; setConfirm(undefined) }
-  const allow = doc.editable && !doc.dirty && !doc.saving && text !== undefined
+  const allow = doc.editable && !doc.dirty && !doc.saving && !doc.saveOutcomeUnknown && !ws.navigationPending && text !== undefined
   const leave = () => { if (busy) return; if (pending) cancelPending(); else dismiss() }
   async function discard() {
     if (busy || !draft || !doc.writable || !signature) return
@@ -231,9 +233,10 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
     void doc.save({ version, text })
   }
   const emptyHistory = !drafts && !error && entries?.length === 0
+  const copyName=draft?.kind==='recovery'?'恢复副本':'草稿'
   return <Panel wide={!emptyHistory} lightDismiss={!pending && !busy} onDismiss={leave}
-    title={<><FileClock size={19} /> {drafts ? '恢复草稿' : '版本历史'}</>} subtitle={doc.label} copySubtitle={nativePath(doc.file.rootId, doc.file.path)}
-    context={drafts ? '草稿可恢复到编辑区，不会直接写入原文件。' : entries?.length ? '选择一个历史版本，先比对，再决定是否恢复。' : undefined}>
+    title={<><FileClock size={19} /> {drafts ? draftTitle : '版本历史'}</>} subtitle={doc.label} copySubtitle={nativePath(doc.file.rootId, doc.file.path)}
+    context={drafts ? (copies?'恢复副本与草稿需明确选取后才能恢复到编辑区，不会直接写入原文件。':'草稿可恢复到编辑区，不会直接写入原文件。') : entries?.length ? '选择一个历史版本，先比对，再决定是否恢复。' : undefined}>
     <div className={'dialog-content history' + (emptyHistory ? ' empty-history' : '')}>
       {error && <p className="panel-callout panel-error" role="alert">{error}</p>}
       {readError && <div className="panel-callout panel-error">
@@ -244,30 +247,30 @@ function History({ doc, drafts }: { doc: BufferDoc; drafts: boolean }) {
       {entries?.length === 0 && <div className="empty-panel" role="status"><ArchiveRestore aria-hidden="true" />{drafts ? '没有其他草稿' : '暂无历史版本。每次保存修改前会备份原文件。'}</div>}
       {!!entries?.length && <div className="history-grid">
         <section className="history-versions">
-          <h3>{drafts ? '草稿' : '历史版本'} <span>{entries.length}</span></h3>
-          <div className="version-list" role="group" aria-label={drafts ? '草稿列表' : '版本列表'}>{entries.map(entry =>
+          <h3>{drafts ? (copies?(ordinary?'草稿与恢复副本':'恢复副本'):'草稿') : '历史版本'} <span>{entries.length}</span></h3>
+          <div className="version-list" role="group" aria-label={drafts ? (copies?(ordinary?'草稿与恢复副本列表':'恢复副本列表'):'草稿列表') : '版本列表'}>{entries.map(entry =>
             <button key={entry.version} ref={entry.version === selected?.version ? selectedRow : undefined} disabled={busy}
               aria-pressed={entry.version === selected?.version} onClick={() => {
                 if (entry.version === version && detailRead.result?.error) detailRead.retry()
                 else setSelection(entry.version)
                 setConfirm(undefined)
               }}>
-              <strong>{dateTime(entry.time)}</strong><span>{sizeOf(entry.size)}</span>
+              <strong>{dateTime(entry.time)}</strong><span>{drafts&&copies?(entry.kind==='recovery'?'恢复副本 · ':'草稿 · '):''}{sizeOf(entry.size)}</span>
             </button>)}</div>
         </section>
         {text !== undefined ? (drafts
-          ? <Diff from={doc.text} to={text} before="当前内容" after="草稿" />
+          ? <Diff from={doc.text} to={text} before="当前内容" after={copyName} />
           : <Diff history from={text} to={doc.text} before="历史版本" after="当前内容" />) : !readError && <div className="panel-loading"><Busy>正在读取差异…</Busy></div>}
       </div>}
     </div>
-    {pending ? <PanelActions detail={busy ? <Busy>正在丢弃草稿…</Busy> : <p className={pending === 'delete' ? 'panel-error-text' : ''} role="status">{pending === 'delete' ? '所选草稿将永久丢弃，原文件不会改变。' : '所选版本将写入原文件，当前版本会先备份。'}</p>}>
+    {pending ? <PanelActions detail={busy ? <Busy>正在丢弃记录…</Busy> : <p className={pending === 'delete' ? 'panel-error-text' : ''} role="status">{pending === 'delete' ? '所选'+copyName+'将永久丢弃，原文件不会改变。' : '所选版本将写入原文件，当前版本会先备份。'}</p>}>
       <button ref={cancelConfirm} className="plain" disabled={busy} onClick={cancelPending}>返回</button>
       {pending === 'delete'
         ? <button className="plain danger" disabled={busy || !doc.writable} onClick={() => void discard()}>确认永久丢弃</button>
         : <button className="primary" disabled={!allow} onClick={restore}>确认写入原文件</button>}
     </PanelActions> : <PanelActions
       detail={selected && doc.dirty ? '请先保存当前修改。' : !doc.editable && selected ? '当前文档只读，无法恢复。' : undefined}
-      secondary={draft && <button ref={discardButton} className="plain danger" disabled={!doc.writable} onClick={() => void discard()}>丢弃草稿</button>}>
+      secondary={draft && <button ref={discardButton} className="plain danger" disabled={!doc.writable} onClick={() => void discard()}>丢弃{copyName}</button>}>
       <button className="plain" onClick={dismiss}>{emptyHistory ? '关闭' : '取消'}</button>
       {selected && <button ref={restoreButton} className="primary" disabled={!allow} onClick={restore}>{drafts ? '恢复到编辑区' : '恢复此版本'}</button>}
     </PanelActions>}
@@ -393,8 +396,55 @@ function CloseDocument({ doc }: { doc: BufferDoc }) {
   </Panel>
 }
 
+function ModeReview(){
+  const review=ws.modeReview!
+  type Choice='retain'|'save'|'discard'
+  const [choices,setChoices]=useState<Record<string,Choice>>({})
+  const [confirmDiscard,setConfirmDiscard]=useState(false)
+  const uid=useId()
+  const direct=review.target==='direct'
+  const selection=(id:string):Choice=>review.results[id]?.status==='done'?review.results[id]!.choice:choices[id]??'retain'
+  const discarded=review.docs.filter(d=>selection(d.id)==='discard'&&review.results[d.id]?.status!=='done').length
+  const finish=()=>{
+    if(review.busy||discarded&&!confirmDiscard)return
+    void ws.confirmModeReview(Object.fromEntries(review.docs.map(d=>[d.id,selection(d.id)])))
+  }
+  const choiceOptions:readonly (readonly [Choice,string])[]=direct?[['retain','保留草稿'],['save','写入原文件'],['discard','放弃当前修改']]:[['retain','转为草稿'],['save','写入原文件']]
+  return <Panel title="切换保存模式" subtitle={direct?'草稿模式 → 直接写入原文件':'直接写入原文件 → 草稿模式'}
+    context={direct?'选择当前修改的处理方式。已有历史草稿和其他窗口不受影响。':'先处理当前修改，再切换。已有普通草稿和其他窗口不受影响。'} onDismiss={()=>{if(!review.busy)ws.cancelModeReview()}}>
+    <div className="dialog-content mode-review" aria-busy={review.busy}>
+      {review.busy&&<p role="status" className="panel-context"><Busy>正在核对编辑内容及保存状态…</Busy></p>}
+      {!review.docs.length&&!review.busy&&<p className="panel-context">没有需要处理的未保存修改。</p>}
+      {review.docs.map((doc,i)=>{
+        const result=review.results[doc.id], completed=result?.status==='done'
+        const label=uid+'-item-'+i,radio=uid+'-choice-'+i
+        return <fieldset key={doc.id} className="mode-review-item" disabled={review.busy||completed}>
+          <legend id={label}><CopyPath path={nativePath(doc.file.rootId,doc.file.path)} action="复制文件路径">{doc.label}</CopyPath></legend>
+          {doc.conflict&&<p className="panel-warning-text">原文件有外部修改；请保留当前内容或返回核对，不会自动覆盖磁盘版本。</p>}
+          {!doc.conflict&&!doc.editable&&!completed&&<p className="panel-context">当前不能写入原文件，可以保留修改。</p>}
+          {!!doc.drafts.length&&<p className="panel-context">另有 {doc.drafts.length} 份草稿或恢复副本保持原样。</p>}
+          <div className="mode-review-options" role="radiogroup" aria-labelledby={label}>
+            {choiceOptions.map(([value,text])=><label key={value} className="mode-review-option">
+              <input type="radio" name={radio} value={value} checked={selection(doc.id)===value}
+                disabled={value==='save'&&(!doc.editable||!!doc.conflict||doc.saveOutcomeUnknown)} onChange={()=>{setChoices(s=>({...s,[doc.id]:value}));setConfirmDiscard(false)}}/>
+              <span>{text}</span></label>)}
+          </div>
+          {result&&<p className={completed?'mode-review-done':'panel-error-text'} role={completed?'status':'alert'}>{result.message??(completed?'已完成 · '+choiceOptions.find(([v])=>v===result.choice)?.[1]:'未完成，请重试或保留草稿。')}</p>}
+        </fieldset>
+      })}
+      {discarded>0&&<label className="mode-review-confirm panel-error-text"><input type="checkbox" checked={confirmDiscard} disabled={review.busy} onChange={e=>setConfirmDiscard(e.target.checked)}/><span>确认放弃所选当前修改（{discarded} 篇）；未写入原文件的文字可能无法恢复。</span></label>}
+      {review.error&&<p className="panel-callout panel-error" role="alert">{review.error}</p>}
+    </div>
+    <PanelActions detail={review.busy?'处理中，请稍候。':direct?'保留草稿不会改写原文件；进入直接模式后仍可查看。':'转为草稿不会改写原文件。'}>
+      <button className="plain" disabled={review.busy} onClick={()=>ws.cancelModeReview()}>取消</button>
+      <button className="primary" disabled={review.busy||discarded>0&&!confirmDiscard} onClick={finish}>确认切换</button>
+    </PanelActions>
+  </Panel>
+}
+
 export default function Dialogs({ preferences,onNavigate }: { preferences: WorkspacePreferences;onNavigate:()=>void }) {
   const doc = ws.active
+  if(ws.modeReview)return <ModeReview key={ws.modeReview.target}/>
   const review=ws.closeReview
   if (review?.single) return <CloseDocument doc={review.docs[0]} />
   if(review){
@@ -414,7 +464,7 @@ export default function Dialogs({ preferences,onNavigate }: { preferences: Works
   if (ws.modal === 'images') return <ImageLibrary key={doc.id} doc={doc} />
   if (ws.modal === 'takeover') return <Panel title={<><FileText size={18} /> 接管编辑权</>} subtitle={doc.label} copySubtitle={nativePath(doc.file.rootId, doc.file.path)}
     context="其他标签页会转为只读。">
-    <div className="dialog-content"><p>接管后会重新核对磁盘内容。其他标签页中尚未保存的草稿可以单独恢复。</p></div>
+    <div className="dialog-content"><p>接管后会重新核对磁盘内容。其他标签页中尚未保存的草稿或恢复副本可以单独恢复。</p></div>
     <PanelActions><button className="plain" onClick={dismiss}>取消</button><button className="primary" onClick={() => { dismiss(); void doc.acquire(true) }}>确认接管</button></PanelActions>
   </Panel>
   return null
@@ -435,7 +485,7 @@ export function DocumentInfo({ doc, onDismiss }: { doc: BufferDoc; onDismiss: ()
       <dt>最后修改</dt><dd>{dateTime(timestamp(doc.file.mtimeNs))}</dd>
       <dt>编码 / 换行</dt><dd>{format ? (format.bom ? 'UTF-8 BOM' : 'UTF-8') + ' · ' + (format.eol === '\r\n' ? 'CRLF' : format.eol === '\r' ? 'CR' : 'LF') : '不可用'}</dd>
       <dt>编辑权限</dt><dd>{doc.editable ? '可编辑' : '只读'}</dd>
-      <dt>保存方式</dt><dd>{ws.session.save.mode === 'auto' ? '自动保存到原文件' : '手动保存到原文件'}</dd>
+      <dt>保存方式</dt><dd>{ws.persistenceMode==='direct'?'直接写入 · ':''}{ws.saveTrigger === 'auto' ? '自动保存到原文件' : '手动保存到原文件'}</dd>
     </dl></div>
     <PanelActions><button className="primary" onClick={onDismiss}>完成</button></PanelActions>
   </Panel>
@@ -453,7 +503,7 @@ export function Shortcuts({ onDismiss }: { onDismiss: () => void }) {
       <dt>空段落插入块</dt><dd><kbd>/</kbd></dd>
       <dt>目录树同级排序（聚焦条目）</dt><dd><kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></dd>
       <dt>关闭当前文档（主界面）</dt><dd><kbd>Alt</kbd> + <kbd>W</kbd></dd>
-      <dt>关闭一个标签</dt><dd>鼠标中键点击标签</dd>
+      {ws.persistenceMode==='draft'&&<><dt>关闭一个标签</dt><dd>鼠标中键点击标签</dd></>}
       <dt>跳转到文内标题（编辑时）</dt><dd><kbd>Ctrl</kbd> + 单击目录链接</dd>
       <dt>关闭菜单、浮层或对话框</dt><dd><kbd>Esc</kbd></dd>
       <dt>切换控件焦点</dt><dd><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd></dd>

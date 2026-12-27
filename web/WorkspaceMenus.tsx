@@ -125,16 +125,16 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
     }
     const context=(e:MouseEvent)=>{
       const el=e.target instanceof Element?e.target.closest<HTMLElement>('[data-menu-folder],[data-menu-doc]'):null
-      if(!el||document.querySelector('dialog[open]'))return
+      if(!el||ws.navigationPending||ws.modeReview||document.querySelector('dialog[open]'))return
       e.preventDefault();show(el,{x:e.clientX,y:e.clientY})
     }
     const keyboard=(e:KeyboardEvent)=>{
       if(!(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')))return
       const el=e.target instanceof Element?e.target.closest<HTMLElement>('[data-menu-folder],[data-menu-doc]'):null
-      if(!el||document.querySelector('dialog[open]'))return
+      if(!el||ws.navigationPending||ws.modeReview||document.querySelector('dialog[open]'))return
       e.preventDefault();show(el)
     }
-    const tabs=(e:Event)=>{const trigger=(e as CustomEvent<HTMLElement>).detail
+    const tabs=(e:Event)=>{if(ws.persistenceMode==='direct')return;const trigger=(e as CustomEvent<HTMLElement>).detail
       if(trigger.getAttribute('aria-expanded')==='true'){version.current++;setTarget(undefined);trigger.focus({preventScroll:true});return}
       if(ws.active)open({type:'tabs',file:ws.active.file,trigger})
     }
@@ -234,7 +234,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
           <button role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(file.rootId,file.path)))}><Clipboard/>复制文件路径</button></>:<DocumentActions file={file} currentLabel={false} run={run} onPanel={((stamp)=> (type,d)=>{if(version.current===stamp)setPanel({type,doc:d})})(version.current)}/>}
         <button role="menuitem" onClick={()=>run(()=>locate(file))}><LocateFixed/>在目录中定位</button>
       </>}
-      {doc&&(target.type==='tabs'||(target.type==='file'&&target.tab))&&<TabActions doc={doc} current={target.type==='tabs'} run={run}/>}
+      {ws.persistenceMode==='draft'&&doc&&(target.type==='tabs'||(target.type==='file'&&target.tab))&&<TabActions doc={doc} current={target.type==='tabs'} run={run}/>}
       {target.type==='file'&&file&&<FileCommands generatedIndex={file.generatedIndex} root={file.rootId} path={file.path} expectedDocId={file.docId} run={run}/>}
       {folder&&<FolderActions key={folder.key} folder={folder} identity={target.type==='folder'?target.identity:undefined} run={run} info={()=>setPanel({type:'folder',folder})}/>}
     </div>}

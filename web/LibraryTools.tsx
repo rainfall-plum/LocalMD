@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { FullSearch } from './FullSearch'
 import { FileTools } from './LibraryFileActions'
+import { workspace as ws } from './workspace'
 import { tools, type View } from './libraryToolsEvent'
 import './library.css'
 
@@ -12,7 +13,7 @@ export function LibraryTools({onNavigate}:{onNavigate:()=>void}) {
   useEffect(()=>{
     const listener=(e:Event)=>setView((e as CustomEvent<View>).detail)
     function key(e:KeyboardEvent){
-      if ((e.ctrlKey||e.metaKey) && e.shiftKey && e.key.toLowerCase()==='f' && !document.querySelector('dialog[open]')) {
+      if ((e.ctrlKey||e.metaKey) && e.shiftKey && e.key.toLowerCase()==='f' && !ws.navigationPending && !ws.modeReview && !document.querySelector('dialog[open]')) {
         e.preventDefault()
         tools({action:'search'})
       }

@@ -36,14 +36,17 @@ function subscribeNarrow(listener:()=>void){
 const themes = [['system','跟随系统'],['light','浅色'],['dark','深色']] as const
 const addressModes = [['document','文档链接'],['workspace','工作区首页']] as const
 const toolbars = [['compact','精简'],['full','完整'],['hidden','隐藏']] as const
+const persistenceModes = [['draft','草稿模式'],['direct','直接写入原文件']] as const
+const saveTriggers = [['inherit','继承本机配置'],['manual','手动'],['auto','自动']] as const
+let returnToSaveSetting=false
 
-function Choice<T extends string>({id,value,options,set,describedBy,groupRef}: {
+function Choice<T extends string>({id,value,options,set,describedBy,groupRef,disabled}: {
   id:string; value:T; options:readonly (readonly [T,string])[]; set:(key:T,label:string)=>void
-  describedBy?:string; groupRef?:Ref<HTMLDivElement>
+  describedBy?:string; groupRef?:Ref<HTMLDivElement>; disabled?:boolean
 }) {
   return <div className="settings-options" role="radiogroup" aria-labelledby={id} aria-describedby={describedBy} ref={groupRef}>
     {options.map(([key,label])=><label className="settings-option" key={key}>
-      <input id={id+'-'+key} type="radio" name={id} value={key} checked={key===value} onChange={()=>set(key,label)}/>
+      <input id={id+'-'+key} type="radio" name={id} value={key} checked={key===value} disabled={disabled} onChange={()=>set(key,label)}/>
       <span>{label}</span>
     </label>)}
   </div>
@@ -66,7 +69,7 @@ function policyFor(id:PolicyId,lan?:LanStatus): PolicyFact | undefined {
     case 'original': return save.mode==='auto'
       ? {value:'自动保存原文件',detail:<>停笔 {number.format(save.idleMs/1000)} 秒后写入。也可按 <kbd>Ctrl&nbsp;+&nbsp;S</kbd>。</>}
       : {value:'手动保存原文件',detail:<>按 <kbd>Ctrl&nbsp;+&nbsp;S</kbd> 或点击文档的保存按钮。</>}
-    case 'draft': return {value:'停笔 '+number.format(save.draftDelayMs/1000)+' 秒后保存',detail:'草稿不会替换原文件。'}
+    case 'draft': return {value:'停笔 '+number.format(save.draftDelayMs/1000)+' 秒后保存',detail:'仅草稿模式使用此间隔，草稿不会替换原文件。直接模式另有低频恢复保护。'}
     case 'history': return {value:<>每篇 {number.format(policy.history.maxVersions)} 个版本，保留 {number.format(policy.history.maxDays)} 天</>,detail:<>总量达 {number.format(policy.history.maxTotalMiB)}&nbsp;MiB 时也会清理旧版本。每篇最新版本始终保留。</>}
     case 'access': return {value:lan?(lan.enabled?'本机可编辑，局域网只读':'仅限本机'):'状态未确认'}
     case 'config': return {value:<code translate="no">localmd.yaml</code>}
@@ -75,7 +78,7 @@ function policyFor(id:PolicyId,lan?:LanStatus): PolicyFact | undefined {
 
 export default function SettingsPane({preferences:p,onNavigate}:{preferences:WorkspacePreferences;onNavigate:()=>void}) {
   const uid=useId()
-  const [active,setActive]=useState<CategoryId>('appearance')
+  const [active,setActive]=useState<CategoryId>(()=>{const next=returnToSaveSetting?'editor':'appearance';returnToSaveSetting=false;return next})
   const content=useRef<HTMLDivElement>(null)
   useLayoutEffect(()=>{if(content.current)content.current.scrollTop=0},[active])
   const tabRefs=useRef<Partial<Record<CategoryId,HTMLButtonElement|null>>>({})
@@ -119,6 +122,18 @@ export default function SettingsPane({preferences:p,onNavigate}:{preferences:Wor
   function preferenceRow(key:PreferenceId) {
     const item={id:key,label:preferenceLabels[key]}
     const id=uid+'-pref-'+item.id
+    if(item.id==='persistenceMode') return <div className="settings-block" key={key} data-setting={key}>
+      <div className="settings-row"><span className="settings-row-label" id={id}>{item.label}</span>
+        <Choice id={id} value={ws.persistenceMode} options={persistenceModes} disabled={ws.navigationPending}
+          describedBy={id+'-help'} set={value=>{returnToSaveSetting=true;void ws.requestMode(value).then(()=>{if(!ws.modeReview)returnToSaveSetting=false})}}/>
+      </div><p className="settings-support" id={id+'-help'}>仅切换本窗口，新工作区沿用此选择。草稿模式支持多标签；直写模式每次只编辑一篇文档，切换或关闭前先保存原文件，历史草稿不会自动写入。</p>
+    </div>
+    if(item.id==='saveTrigger') return <div className="settings-block" key={key} data-setting={key}>
+      <div className="settings-row"><span className="settings-row-label" id={id}>{item.label}</span>
+        <Choice id={id} value={ws.saveTriggerOverride??'inherit'} options={saveTriggers}
+          describedBy={id+'-help'} disabled={ws.navigationPending} set={value=>change(key,ws.setSaveTrigger(value==='inherit'?null:value),'保存时机：'+(value==='inherit'?'继承本机配置':value==='auto'?'自动':'手动'))}/>
+      </div><p className="settings-support" id={id+'-help'}>{ws.saveTrigger==='auto'?<>当前停笔 {number.format(ws.session.save.idleMs/1000)} 秒后保存原文件。</>:'当前通过保存按钮或 Ctrl + S 写入原文件。'}{ws.persistenceMode==='direct'?' 离开文档前仍须保存；未保存的内容可能产生低频恢复副本，恢复副本不等于原文件已保存。':''}</p>
+    </div>
     if(item.id==='width') return <div className="settings-row" key={item.id} data-setting={item.id}>
       <label className="settings-row-label" htmlFor={id}>{item.label}</label>
       <button type="button" id={id} className="settings-switch" role="switch" aria-checked={p.fullWidth}

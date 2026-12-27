@@ -44,11 +44,12 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   const host=useRef<HTMLDivElement>(null)
   const firstFocus=useRef<'first'|'last'>('first')
   const open=!!placement
+  const transitionBusy=ws.navigationPending||!!ws.modeReview
   const dismiss=()=>setPlacement(undefined)
   const restore=()=>{dismiss();trigger.current?.focus()}
   const run=(action:()=>void)=>{restore();action()}
   const reveal=(focus:'first'|'last'='first')=>{
-    if(!trigger.current)return
+    if(!trigger.current||transitionBusy)return
     firstFocus.current=focus
     setPlacement(place(trigger.current))
   }
@@ -87,13 +88,14 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     }
   },[open])
   useEffect(()=>{dismiss();setPanel(undefined)},[doc?.id])
+  useEffect(()=>{if(transitionBusy)dismiss()},[transitionBusy])
   useEffect(()=>{const close=()=>dismiss();window.addEventListener('localmd:context-open',close);return ()=>window.removeEventListener('localmd:context-open',close)},[])
   const style:CSSProperties|undefined=placement?{
     left:placement.left,width:placement.width,top:placement.edge,maxHeight:placement.maxHeight,transform:placement.above?'translateY(-100%)':undefined,
   }:undefined
   return <div className="more-wrap" ref={host}>
     <button ref={trigger} aria-label="更多" title="更多" data-dialog-return="more" aria-haspopup="menu" aria-expanded={open}
-      aria-controls={open?id:undefined} className="icon" onClick={()=>open?restore():reveal()} onKeyDown={e=>{
+      aria-controls={open?id:undefined} disabled={transitionBusy} className="icon" onClick={()=>open?restore():reveal()} onKeyDown={e=>{
         if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();reveal(e.key==='ArrowUp'?'last':'first')}
         if(e.key==='Escape'&&open){e.preventDefault();restore()}
       }}><Ellipsis /></button>

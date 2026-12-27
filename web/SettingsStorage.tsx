@@ -10,10 +10,10 @@ const backupNote = {
   unavailable:'暂时无法核对回收副本。请检查磁盘后刷新状态。',
   busy:'正在移动文档，稍后请刷新状态。'
 }
-type DraftRow={doc:string;count:number;modified:number;lastPath?:string}
+type DraftRow={doc:string;count:number;modified:number;lastPath?:string;draftCount?:number;recoveryCount?:number}
 type Usage = {
   documents:number; bytes:number; images:number|null; logs:number|null; database:number; canOpenLogs:boolean; recycleCount:number
-  versions:{count:number;bytes:number}; drafts:{count:number;bytes:number}
+  versions:{count:number;bytes:number}; drafts:{count:number;bytes:number}; normalDrafts?:{count:number;bytes:number}; recovery?:{count:number;bytes:number}
   draftDocs:DraftRow[]; unlocatedDraftDocs?:DraftRow[]; offline:string[]; pending:number
 }
 type Audit = {unreadable:string[];candidates:string[]|null}
@@ -33,7 +33,7 @@ function exportReport(value:Usage,audit?:Audit) {
 
 
 function UnlocatedDraftRow({row}:{row:DraftRow}) {
-  const [branches,setBranches]=useState<{branch:string;updatedAt:number}[]>()
+  const [branches,setBranches]=useState<{branch:string;updatedAt:number;kind?:'draft'|'recovery'}[]>()
   const [busy,setBusy]=useState(false),[feedback,setFeedback]=useState('')
   const [manual,setManual]=useState<string>()
   const current=useRef<AbortController|undefined>(undefined)
@@ -49,16 +49,16 @@ function UnlocatedDraftRow({row}:{row:DraftRow}) {
     finally{if(current.current===controller){current.current=undefined;if(!controller.signal.aborted)setBusy(false)}}
   }
   const url='/library/unlocated-drafts/'+encodeURIComponent(row.doc)
-  const load=()=>void request<{branch:string;updatedAt:number}[]>(url,setBranches)
-  const copy=(branch:string)=>void request<{text:string}>(url+'/'+encodeURIComponent(branch),async ({text})=>{
-    try{await navigator.clipboard.writeText(text);setManual(undefined);setFeedback('草稿已复制，原记录未修改。')}
+  const load=()=>void request<{branch:string;updatedAt:number;kind?:'draft'|'recovery'}[]>(url,setBranches)
+  const copy=(branch:string,kind?:'draft'|'recovery')=>void request<{text:string}>(url+'/'+encodeURIComponent(branch),async ({text})=>{
+    try{await navigator.clipboard.writeText(text);setManual(undefined);setFeedback((kind==='recovery'?'恢复副本':'草稿')+'已复制，原记录未修改。')}
     catch{setManual(text);setFeedback('无法自动复制，请选中下方原文并复制。')}
   })
   return <div className="lh-orphan">
-    <small>{row.lastPath||'原路径未知'} · {row.count} 份</small>
-    {!branches?<button className="lh-text" disabled={busy} onClick={load}>查看保留草稿</button>:
-      branches.map(d=><button className="lh-draft" key={d.branch} disabled={busy} onClick={()=>copy(d.branch)}>
-        复制草稿 <small>{new Date(d.updatedAt).toLocaleString()}</small>
+    <small>{row.lastPath||'原路径未知'} · {row.count} 份{row.recoveryCount?'（恢复副本 '+row.recoveryCount+' 份）':''}</small>
+    {!branches?<button className="lh-text" disabled={busy} onClick={load}>{row.recoveryCount?'查看保留记录':'查看保留草稿'}</button>:
+      branches.map(d=><button className="lh-draft" key={d.branch} disabled={busy} onClick={()=>copy(d.branch,d.kind)}>
+        复制{d.kind==='recovery'?'恢复副本':'草稿'} <small>{new Date(d.updatedAt).toLocaleString()}</small>
       </button>)}
     {feedback&&<p role="status">{feedback}</p>}
     {manual!==undefined&&<textarea aria-label="保留草稿原文" readOnly value={manual} rows={5} onFocus={e=>e.currentTarget.select()}/>}
@@ -192,6 +192,12 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
   const byId=new Map(ws.catalog.docs.map(file=>[file.docId,file]))
   const located=rows.flatMap(d=>{const file=byId.get(d.doc);return file?[{d,file}]:[]})
   const unlocated=rows.filter(d=>!byId.has(d.doc))
+  const ordinaryDocs=located.filter(({d})=>(d.draftCount??(d.count-(d.recoveryCount??0)))>0)
+  const recoveryDocs=located.filter(({d})=>(d.recoveryCount??0)>0)
+  const chooseDraft=(file:(typeof ws.catalog.docs)[number])=>{
+    if(ws.persistenceMode==='draft')done()
+    void ws.open(file,false,()=>ws.dialog('drafts'))
+  }
   return <div className="settings-storage" data-view={place}>
     {place==='maintenance'
       ? <button className="settings-route-link" ref={entryButton} onClick={()=>go('trash')}>回收站<ChevronRight size={16}/></button>
@@ -210,7 +216,7 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
           </details>}
           <Group label="存储用量"><FactList items={[
             ['Markdown 文档',usage.documents+' 份 · '+sizeOf(usage.bytes)],['版本快照',usage.versions.count+' 个 · '+sizeOf(usage.versions.bytes)],
-            ['草稿与基线',usage.drafts.count+' 个 · '+sizeOf(usage.drafts.bytes)],['图片库',usage.images===null?'暂不可用':sizeOf(usage.images)],['数据库',sizeOf(usage.database)],['运行日志',usage.logs===null?'暂不可用':sizeOf(usage.logs)]
+            ['草稿与基线',(usage.normalDrafts??usage.drafts).count+' 个 · '+sizeOf((usage.normalDrafts??usage.drafts).bytes)],...(usage.recovery?[[ '恢复副本',usage.recovery.count+' 个 · '+sizeOf(usage.recovery.bytes)] as [string,ReactNode]]:[]),['图片库',usage.images===null?'暂不可用':sizeOf(usage.images)],['数据库',sizeOf(usage.database)],['运行日志',usage.logs===null?'暂不可用':sizeOf(usage.logs)]
           ]}/></Group>
           {(usage.logs===null||usage.images===null)&&<p role="status" className="lh-feedback">
             {usage.logs===null?'无法统计日志目录。':''}{usage.images===null?'无法统计图片目录。':''}其他信息仍可查看。
@@ -240,15 +246,21 @@ export default function SettingsStorage({done,categoryButton,setWriteBusy,logs,s
           {notice&&<p role="status" className="lh-feedback">{notice}</p>}
         </>:<p role="status" className="lh-status">正在读取…</p>}
       {actionError&&<p role="alert" className="panel-error-text">{actionError}</p>}
-      {place==='maintenance'&&usage&&!loadError&&located.length>0&&<details className="lh-detail lh-draft-detail">
-        <summary>含草稿的文档 · {located.length}</summary>
+      {place==='maintenance'&&usage&&!loadError&&ordinaryDocs.length>0&&<details className="lh-detail lh-draft-detail">
+        <summary>含草稿的文档 · {ordinaryDocs.length}</summary>
         <div className="lh-draft-list">
-          {located.map(({d,file})=><button key={d.doc} className="lh-draft" onClick={()=>{done();void ws.open(file,false,()=>ws.dialog('drafts'))}}><span>{fullPath(file)}</span><small>{new Date(d.modified).toLocaleString()}</small></button>)}
+          {ordinaryDocs.map(({d,file})=><button key={d.doc} className="lh-draft" disabled={ws.navigationPending} onClick={()=>chooseDraft(file)}><span>{fullPath(file)}</span><small>{new Date(d.modified).toLocaleString()}</small></button>)}
+        </div>
+      </details>}
+      {place==='maintenance'&&usage&&!loadError&&recoveryDocs.length>0&&<details className="lh-detail lh-draft-detail">
+        <summary>含恢复副本的文档 · {recoveryDocs.length}</summary><p>恢复副本是异常退出保护，并不代表原文件已保存。</p>
+        <div className="lh-draft-list">
+          {recoveryDocs.map(({d,file})=><button key={d.doc} className="lh-draft" disabled={ws.navigationPending} onClick={()=>chooseDraft(file)}><span>{fullPath(file)}</span><small>{new Date(d.modified).toLocaleString()}</small></button>)}
         </div>
       </details>}
       {place==='maintenance'&&usage&&!loadError&&unlocated.length>0&&<details className="lh-detail lh-draft-detail">
         <summary>原文档尚未定位 · {unlocated.length}</summary>
-        <p>草稿仍保存在本机。核对文件后可复制原文；不会自动附加到其他文件，也不会删除旧记录。</p>
+        <p>草稿及恢复副本仍保存在本机。核对文件后可复制原文；不会自动附加到其他文件，也不会删除旧记录。</p>
         <div className="lh-draft-list">
           {unlocated.map(row=><UnlocatedDraftRow key={row.doc} row={row}/>)}
         </div>
