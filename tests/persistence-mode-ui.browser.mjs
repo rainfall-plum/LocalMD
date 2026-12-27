@@ -43,7 +43,7 @@ try{
  async function append(text){await sv().click();await sv().press('Control+End');await p.keyboard.insertText(text);await wait(async()=>await sv().inputValue().then(v=>v.includes(text)),'text input');await wait(async()=>await p.locator('.save-state').getAttribute('aria-label').then(v=>/未保存|草稿已保存/.test(v||'')),'dirty state')}
  await append('A-DRAFT-ONLY');await row(bid).click();await opened('Beta.md');await append('B-DRAFT-ONLY')
  assert.ok(await p.locator('#localmd-open-tabs').isVisible(),'two active draft tabs')
- await settings('编辑与保存');await radio('直接写入原文件').check()
+ await settings('编辑与保存');await radio('直接写入原文件').click()
  const review=p.getByRole('dialog',{name:'切换保存模式',exact:true});await review.waitFor();await wait(async()=>await review.getByRole('radio',{name:'保留草稿',exact:true,checked:true}).count()===2,'both default retain choices')
  const item=review.locator('.mode-review-item').first();await radio('放弃当前修改',item).check()
  assert.equal(await b('确认切换',review).isEnabled(),false)
@@ -51,7 +51,7 @@ try{
  await b('取消',review).click();await review.waitFor({state:'hidden'});await d().getByRole('tab',{name:'编辑与保存',exact:true}).click();assert.ok(await radio('草稿模式').isChecked())
  await p.keyboard.press('Escape');await d().waitFor({state:'hidden'});assert.ok(await p.locator('#localmd-open-tabs').isVisible());assert.ok((await sv().inputValue()).includes('B-DRAFT-ONLY'))
  pass('migration rows default retain, explicit discard confirmation and cancel preserve current text and mode')
- await settings('编辑与保存');await radio('直接写入原文件').check();await review.waitFor();await b('确认切换',review).click();await review.waitFor({state:'hidden'});await d().waitFor({state:'hidden'})
+ await settings('编辑与保存');await radio('直接写入原文件').click();await review.waitFor();await b('确认切换',review).click();await review.waitFor({state:'hidden'});await d().waitFor({state:'hidden'})
  await opened('Beta.md');assert.equal(await sv().inputValue(),B);assert.equal(await p.locator('#localmd-open-tabs').count(),0)
  assert.deepEqual(await fs.readFile(path.join(notes,'Alpha.md'),'utf8'),A);assert.deepEqual(await fs.readFile(path.join(notes,'Beta.md'),'utf8'),B)
  for(const [id,label] of [[aid,'A-DRAFT-ONLY'],[bid,'B-DRAFT-ONLY']]){

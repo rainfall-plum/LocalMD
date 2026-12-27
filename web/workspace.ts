@@ -12,7 +12,7 @@ import { asBool, readPref, tryWritePref } from './navPrefs'
 export { BufferDoc } from './BufferDoc'
 
 type PendingClosingLease={ticket:ClosingLeaseTicket;until:number;pending?:Promise<ClosingLeaseResult>}
-type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number; revision?:string }
+type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number; revision?:string; requestId?:string }
 export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'images' | 'settings'
 export type FileReceipt = {label:string;file?:Entry}
 export type Notice = { text: string; error: boolean; file?: Entry; receipt?: FileReceipt; catalogRetry?: 'available'|'pending' }
@@ -390,6 +390,12 @@ class Workspace {
             return
           }
           const doc = this.tabs.find(d => d.id === data.docId)
+          if(data.type==='save.resolved'){
+            // This notification never authorizes a new write. BufferDoc only
+            // resolves the exact outstanding ticket under its existing ID.
+            if(typeof data.requestId==='string')doc?.onSaveResolved(data.requestId)
+            return
+          }
           if (data.type === 'lease.revoked') {
             doc?.onLeaseRevoked(data.epoch)
           } else {
@@ -791,6 +797,9 @@ class Workspace {
   }
   private supersedeDirect(target:DirectTarget):Promise<boolean>{
     if(this.modeReview||this.closeReview||this.directFileMutation||this.sessionBoundary||this.leasesSuspended){this.notify('请先完成保存模式、关闭或会话核对操作。');return Promise.resolve(false)}
+    // The browser has already changed the history entry during a popstate.
+    // Do not let a separate UI click overwrite it before rollback/commit.
+    if(this.directoryNavigating&&!target.stillWanted){this.notify('请先完成浏览器历史导航。');return Promise.resolve(false)}
     if(target.stillWanted&&!target.stillWanted())return Promise.resolve(false)
     // Only the latest target may display a document. Never cancel an
     // already submitted original write, whose result is not yet known.
@@ -986,6 +995,13 @@ class Workspace {
     if(!this.modeReview||this.modeReview.busy)return
     this.modeReview=undefined;this.thawMode()
   }
+  private finishModeReview(){
+    this.modeReview=undefined
+    this.modal=undefined
+    const saved=writeWorkspacePreference('persistenceMode',this.persistenceMode)
+    this.rememberSession();this.syncDocumentAddress();this.syncActiveTitle();this.thawMode()
+    if(!saved)this.notify('保存模式已在当前工作区生效，浏览器未保存该偏好。',true)
+  }
   async confirmModeReview(choices:Record<string,ModeChoice>):Promise<boolean>{
     const review=this.modeReview
     if(!review||review.busy)return false
@@ -1005,6 +1021,36 @@ class Workspace {
         if(choice!=='retain'&&choice!=='save'&&!(choice==='discard'&&review.target==='direct'))
           throw Error('请确认每份未保存文档的处理方式。')
       }
+      if(review.target==='draft'){
+        // Direct has at most one buffer. A retained normal branch and the
+        // workspace policy are committed in the same continuation: no
+        // additional fallible operation may follow a successful policy fork.
+        if(this.tabs.length>1||this.tabs[0]!==this.active||!current())throw Error('工作区状态已变化，请取消后重新核对。')
+        const doc=this.active,choice=doc&&choices[doc.id]
+        if(doc){
+          try{
+            if(choice==='save'&&(!await doc.saveLatest()||doc.dirty||doc.conflict||doc.saveOutcomeUnknown))
+              throw Error(doc.error||'未能确认原文件已经保存。')
+            if(!current())throw Error('文档状态已变化，请稍后重试。')
+            if(!await doc.setPersistenceMode('draft',{retainDirty:choice==='retain'}))
+              throw Error(doc.error||'未能开始新的草稿保存分支。')
+          }catch(error){
+            if(choice)review.results[doc.id]={choice,status:'failed',message:message(error)}
+            throw error
+          }
+        }
+        this.persistenceMode='draft'
+        this.finishModeReview()
+        return true
+      }
+      // Preflight the active original before deleting an explicitly
+      // discarded branch. Re-read it by identity at the actual commit.
+      if(this.active){
+        const file=this.catalog.docs.find(d=>d.docId===this.active?.id&&!d.generatedIndex)
+        if(!file)throw Error('当前文档已不可用，已保留原工作区。')
+        await readSnapshot(docPath(file.docId))
+        if(!current())throw Error('文档状态已变化，请取消后重新核对。')
+      }
       // Save or retain before any explicitly destructive branch operation.
       // A later failure does not roll back an already acknowledged original.
       const ordered=[...review.docs].sort((a,b)=>Number(choices[a.id]==='discard')-Number(choices[b.id]==='discard'))
@@ -1016,15 +1062,8 @@ class Workspace {
         let ok=false
         try{
           if(choice==='save')ok=await doc.saveLatest()&&!doc.dirty&&!doc.conflict&&!doc.saveOutcomeUnknown
-          else if(choice==='retain'){
-            if(review.target==='direct')ok=await doc.flush()&&doc.checkpointCovered
-            else {
-              // Direct → draft forks a normal branch only after its exact
-              // checkpoint. This is the sole explicit exception to saving
-              // dirty text to its original before leaving direct mode.
-              ok=await doc.setPersistenceMode('draft',{retainDirty:true})
-            }
-          }else if(choice==='discard')ok=await doc.discardCurrentBranchForMigration()
+          else if(choice==='retain')ok=await doc.flush()&&doc.checkpointCovered
+          else if(choice==='discard')ok=await doc.discardCurrentBranchForMigration()
           if(!ok)throw Error(doc.error||doc.draftError||'未能确认所选处理结果。')
           review.results[doc.id]={choice,status:'done'}
           this.modeProofs.set(doc,{seq:doc.seq,text:doc.text,domain:doc.historySnapshot().domain})
@@ -1063,15 +1102,8 @@ class Workspace {
         this.editorMountGeneration++
         this.persistenceMode='direct'
         if(next?.currentDisk.access==='edit')void this.acquireOpened(next)
-      }else{
-        for(const doc of this.tabs)if(!await doc.setPersistenceMode('draft'))throw Error(doc.label+'：未能开始新的草稿保存分支。')
-        this.persistenceMode='draft'
       }
-      this.modeReview=undefined
-      this.modal=undefined
-      const saved=writeWorkspacePreference('persistenceMode',this.persistenceMode)
-      this.rememberSession();this.syncDocumentAddress();this.syncActiveTitle();this.thawMode()
-      if(!saved)this.notify('保存模式已在当前工作区生效，浏览器未保存该偏好。',true)
+      this.finishModeReview()
       return true
     }catch(error){review.error=message(error);return false}
     finally{review.busy=false;this.update()}
@@ -1322,10 +1354,16 @@ class Workspace {
     // lease. Let the server enforce ownership just like a closed document.
     this.recyclingIds.add(file.docId)
     try {
-      if (tab && !tab.lazy) await this.withDirectFileHold(tab,()=>tab.saveAndRecycle(move))
-      else await move()
-      this.closedFiles = this.closedFiles.filter(f => f.docId !== file.docId)
-      if (tab && this.tabs.includes(tab)) await this.finishClose([tab], false)
+      if(tab&&!tab.lazy)await this.withDirectFileHold(tab,async()=>{
+        await tab.saveAndRecycle(move)
+        this.closedFiles=this.closedFiles.filter(f=>f.docId!==file.docId)
+        if(this.tabs.includes(tab))await this.finishClose([tab],false)
+      })
+      else{
+        await move()
+        this.closedFiles=this.closedFiles.filter(f=>f.docId!==file.docId)
+        if(tab&&this.tabs.includes(tab))await this.finishClose([tab],false)
+      }
     } finally { this.recyclingIds.delete(file.docId) }
   }
   close(doc: BufferDoc) {

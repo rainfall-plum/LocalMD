@@ -196,7 +196,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
           onError={error => ws.notify(error, true)} />}
     </div>
     <footer className="status"><span>{view.reading ? '阅读模式' : ws.persistenceMode==='direct'?'直接写入 · '+(ws.saveTrigger==='auto'?'自动保存':'手动保存'):ws.saveTrigger==='auto'?'自动保存':'手动保存'}</span>
-      {ws.persistenceMode==='direct'&&doc.dirty&&doc.recoverySeq===doc.seq&&doc.recoveryAt>0&&<span className="truncate" role="status" title={'恢复副本已保存，原文件未保存 · '+clock(doc.recoveryAt)}>恢复副本已保存，原文件未保存</span>}
+      {ws.persistenceMode==='direct'&&doc.dirty&&doc.checkpointCovered&&doc.recoverySeq===doc.seq&&doc.recoveryAt>0&&<span className="truncate" role="status" title={'恢复副本已保存，原文件未保存 · '+clock(doc.recoveryAt)}>恢复副本已保存，原文件未保存</span>}
       <span className="push">{doc.text.length.toLocaleString('zh-CN')} 字符</span>
     </footer>
   </>
