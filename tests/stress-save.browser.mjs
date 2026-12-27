@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createServer } from '../dist/server/server.js'
 import { loadConfig } from '../dist/server/config.js'
+import { proveHistoryDiff } from './browser-fixture-history-diff.mjs'
 
 const root=process.cwd(),tmp=await mkdtemp(path.join(os.tmpdir(),'LocalMD-save-scale-'))
 const areas=[path.join(tmp,'edit'),path.join(tmp,'reference')]
@@ -227,16 +228,18 @@ try{
   assert.equal(update.status(),200);updates.set(big,sha(bigAfter))
   await req('POST',bigDoc+'/lease',{action:'release',tabId:'history-fixture',token:hdrs.token})
   await open(after,longName);await loaded(after,bigAfter)
-  await btn(after,'版本历史').click();const diff=after.getByRole('region').filter({has:after.locator('pre[aria-label="差异内容"]')}).last()
-  await diff.locator('pre .removed').waitFor()
-  const delta=await diff.locator('pre').evaluate(pre=>[...pre.querySelectorAll('.removed,.added')].map(span=>({changed:span.textContent.trim(),len:span.textContent.length})))
-  console.log('Large version diff changed run lengths:',delta.map(p=>p.len))
-  assert.deepEqual(delta.map(p=>p.changed.length<100?p.changed:'whole document falsely marked'),['AFTER-REVISION','BEFORE-REVISION'],'only the changed lines should be marked in a large document')
-  const wideNext=commonStart.split('\n')[0]+'\n\n'+('A genuinely different section with no line matches.\n').repeat(12400)+commonEnd.split('\n')[0]+'\n\n'
+  await btn(after,'版本历史').click();const diff=after.getByRole('region',{name:'历史版本与当前内容的差异',exact:true})
+  const fine=await proveHistoryDiff(diff,{historical:bigBefore,current:bigAfter,prefix:commonStart,suffix:'\n'+commonEnd,removed:'BEFORE-REVISION\n',added:'AFTER-REVISION\n',approximate:false})
+  console.log('Large version diff changed run lengths:',[fine.removedUnits,fine.addedUnits])
+  const first=commonStart.split('\n')[0]+'\n\n',last=commonEnd.split('\n')[0]+'\n\n'
+  const wideNext=first+('A genuinely different section with no line matches.\n').repeat(12400)+last
   await writeFile(big,wideNext);updates.set(big,sha(wideNext))
   await after.getByText('差异范围较大，已按区段标示；区段内可能包含未改动的行。',{exact:true}).waitFor()
-  const approximate=await diff.locator('pre').evaluate(el=>[...el.querySelectorAll('span')].map(s=>({cls:s.className,chars:s.textContent.length})))
-  assert.ok(approximate[0].cls===''&&approximate.at(-1).cls===''&&approximate.some(x=>x.cls==='added'&&x.chars>500000),'coarse diff must label changed middle only')
+  // History renders changed lines separately; assert the exact entire
+  // changed middle by role (not a single >500k-character DOM span).
+  const approximate=await proveHistoryDiff(diff,{historical:bigBefore,current:wideNext,prefix:first,suffix:last,
+    removed:bigBefore.slice(first.length,bigBefore.length-last.length),added:wideNext.slice(first.length,wideNext.length-last.length),approximate:true})
+  assert.ok(approximate.addedUnits>500000,'coarse diff must mark the genuinely large changed middle, never the common context')
   result('large version diff: one-line changes exact; approximate changed region marked explicitly; common sections remain neutral')
   for(const [f,h] of manifest)assert.equal(sha(await readFile(f)),updates.get(f)??h,'unexpected final bytes '+path.basename(f))
   assert.deepEqual(errors,[]);assert.deepEqual(offline,[])

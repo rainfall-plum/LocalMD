@@ -16,16 +16,24 @@ try{
   await mkdir(nested,{recursive:true})
   for (const [base,n] of [[root,'Alpha'],[nested,'Bravo'],[nested,'Charlie']])await writeFile(path.join(base,n+'.md'),'# '+n+'\n')
   await utimes(path.join(root,'Alpha.md'),new Date(),new Date(Date.now()+1500))
-  const port=await new Promise((resolve,reject)=>{const s=net.createServer();s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p))})})
+  const randomPort=()=>new Promise((resolve,reject)=>{const s=net.createServer();s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p))})})
+  const port=await randomPort()
+  let lanPort
+  do{lanPort=await randomPort()}while(lanPort===port)
   const cfg=loadConfig('localmd.example.yaml');cfg.server.port=port
   cfg.roots=[{id:'notes',path:root,access:'edit'}]
   Object.assign(cfg.storage,{stateDir:path.join(temp,'state'),imageDir:path.join(temp,'images')})
-  cfg.lan={host:'192.0.2.1',port:17682,sharesFile:path.join(temp,'shares.yaml')}
+  // Only exercise owner policy edits. TEST-NET and disabled sharing must
+  // stay inert; never bind to a real configured LAN port or address.
+  cfg.lan={host:'192.0.2.1',port:lanPort,sharesFile:path.join(temp,'shares.yaml')}
+  console.log(JSON.stringify({stage:'isolated ports',port,lanPort}))
   await writeFile(cfg.lan.sharesFile,'version: 1\nenabled: false\nfiles: []\nfolders: []\nexcludeFiles: []\n')
   if(process.env.LOCALMD_STAGED_ROOT)process.chdir(path.resolve(process.env.LOCALMD_STAGED_ROOT))
   service=await createServer(cfg);await service.app.listen({port,host:'127.0.0.1'});service.startLan()
   browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'chrome'})
   const ctx=await browser.newContext({viewport:{width:1440,height:900}})
+  const outside=[]
+  await ctx.route(url=>/^https?:/.test(url.href)&&url.origin!==service.origin,route=>{outside.push(new URL(route.request().url()).origin);return route.abort()})
   const page=await ctx.newPage();page.setDefaultTimeout(8500)
   const errors=[];ctx.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));page.on('pageerror',e=>errors.push(e.message))
   const shot=async(n,p=page)=>{if(shotDir){await mkdir(shotDir,{recursive:true});await p.screenshot({path:path.join(shotDir,n+'.png'),animations:'disabled'})}}
@@ -34,6 +42,16 @@ try{
   const item=name=>menu.getByRole('menuitem',{name,exact:true})
   const manage=async(name)=>{await page.getByRole('button',{name:'标签管理',exact:true}).click();await item(name).click()}
   await page.goto(service.ticket());await crumb.filter({hasText:'Alpha.md'}).waitFor()
+  const assertLanInert=async()=>{
+    const response=await page.request.get(service.origin+'/api/lan/status')
+    try{
+      assert.equal(response.status(),200)
+      const state=await response.json()
+      assert.equal(state.enabled,false);assert.equal(state.requestedEnabled,undefined);assert.equal(state.address,service.origin)
+      assert.match(await readFile(cfg.lan.sharesFile,'utf8'),/^enabled: false$/m)
+    }finally{await response.dispose()}
+  }
+  await assertLanInert()
   const rootRow=tree.locator('[data-menu-folder="notes"]')
   assert.equal(await rootRow.getAttribute('aria-expanded'),'false')
   await open('Bravo');await open('Charlie')
@@ -90,14 +108,28 @@ try{
   assert.ok(await menu.isVisible(),'keyboard-opened menu does not lose focus to the mouse')
   await page.keyboard.press('End')
   assert.ok(await menu.locator('button:not(:disabled)').last().evaluate(e=>e===document.activeElement))
-  await page.keyboard.press('Home');await page.keyboard.press('Enter')
+  // Home is the first actual action (open the directory), not the info action.
+  // Reach the intended dialog by native menu keyboard navigation without
+  // executing directory navigation, generation, sharing or clipboard actions.
+  await page.keyboard.press('Home')
+  const focusedMenuItem=name=>item(name).evaluate(e=>e===document.activeElement)
+  assert.ok(await focusedMenuItem('打开目录页'),'Home lands on the first directory action')
+  assert.ok(await item('生成目录索引').isEnabled())
+  await page.keyboard.press('ArrowDown')
+  assert.ok(await focusedMenuItem('生成目录索引'),'ArrowDown reaches the index action without activating it')
+  await page.keyboard.press('ArrowDown')
+  assert.ok(await focusedMenuItem('目录信息'),'ArrowDown reaches the intended directory information action')
+  await page.keyboard.press('Enter')
   const details=page.getByRole('dialog',{name:'目录信息'});await details.waitFor()
   assert.match(await details.textContent(),/2 份 Markdown · 1 个含文档的子目录/);await page.keyboard.press('Escape')
+  assert.equal(page.url(),before,'directory information does not navigate the active document')
+  assert.equal(await page.title(),'Charlie')
   await folder.click({button:'right'});await shot('01-folder-actions')
   const shareAction=menu.getByRole('menuitemcheckbox')
   await shareAction.click();await menu.getByText(/已有及以后新增的可见 Markdown/).waitFor()
   await item('确认共享此目录').click();await menu.getByRole('menuitemcheckbox',{name:'取消目录共享'}).waitFor()
   await hoverGrace();assert.equal(await shareAction.getAttribute('aria-checked'),'true','moving/shrinking the menu under an idle pointer is not mouse exit')
+  await assertLanInert()
   await shareAction.click();await item('确认取消本目录共享').click();await menu.getByRole('menuitemcheckbox',{name:'允许局域网查看目录内容'}).waitFor()
   assert.equal(await shareAction.getAttribute('aria-checked'),'false')
   await item('折叠全部子目录').click();assert.equal(await folder.getAttribute('aria-expanded'),'false')
@@ -163,5 +195,5 @@ try{
   const fallback=b.locator('.lmd-fallback')
   await fallback.getByRole('button',{name:'复制正文'}).waitFor()
   await fallback.getByRole('button',{name:'接管编辑'}).click();await transfer.waitFor();await b.keyboard.press('Escape')
-  assert.deepEqual(errors,[]);console.log('Workspace Chromium passed: collapsed tree, watcher, inactive file/tab/folder menus, explicit locate, disk vs draft, safe close cancellation/save failure/removal, reopen, and real owner read-only toolbar.')
+  await assertLanInert();assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);console.log('Workspace Chromium passed: collapsed tree, watcher, inactive file/tab/folder menus, explicit locate, disk vs draft, safe close cancellation/save failure/removal, reopen, and real owner read-only toolbar.')
 }finally{process.chdir(project);await browser?.close();await service?.close();await rm(temp,{recursive:true,force:true,maxRetries:3})}

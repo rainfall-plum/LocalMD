@@ -435,7 +435,18 @@ test('folder rename waits only for a proven generated-index sync, never an ordin
      return result
    })
    const renameFolder=()=>call('POST','/library/files',{root:'root',action:'rename',source:'Group',target:'Moved'})
-   let pending:Promise<Receipt>|undefined
+   // Observe the actual first internal rejection after the ordinary lease
+   // is released. A sleeping test client cannot prove that rename entered
+   // the generated-sync wait, and spending 80ms of its 1s safety budget
+   // introduces an artificial deadline race.
+   const storage=Storage.prototype as unknown as {libraryTask:(action:any)=>Promise<any>},libraryTask=storage.libraryTask
+   let pending:Promise<Receipt>|undefined,waiting!:()=>void,waitingAt=0,requestedAt=0
+   const waitingForIndex=new Promise<void>(r=>{waiting=r})
+   const queueHook=vi.spyOn(storage,'libraryTask').mockImplementation(function(this:Storage,action){
+     const task=libraryTask.call(this,action)
+     void task.catch(e=>{if(requestedAt&&e.code==='INDEX_SYNC_BUSY'&&!waitingAt){waitingAt=performance.now();waiting()}})
+     return task
+   })
    try{
      await writeFile(path.join(root,'Group','New.md'),'manual ordinary child')
      await ready
@@ -443,17 +454,24 @@ test('folder rename waits only for a proven generated-index sync, never an ordin
      // internal derived-index reservation is concurrently blocked.
      const denied=await Promise.race([renameFolder(),new Promise<never>((_,reject)=>setTimeout(()=>reject(Error('real lease was waited on')),700))])
      expect(denied.statusCode,denied.body).toBe(409)
+     expect(denied.json().code,denied.body).toBe('BUSY')
      expect((await call('POST','/docs/'+ordinary+'/lease',{action:'release',tabId:'real-editor',token:lease.json().token})).statusCode).toBe(200)
      let returned=false
+     requestedAt=performance.now()
      pending=renameFolder();void pending.then(()=>{returned=true})
-     await new Promise(r=>setTimeout(r,80));expect(returned).toBe(false)
+     await Promise.race([waitingForIndex,pending.then(r=>{throw Error('rename completed before proven index wait '+r.body)})])
+     expect(returned).toBe(false)
+     const releasedAt=performance.now()
      release()
-     const moved=await pending;expect(moved.statusCode,moved.body).toBe(200)
+     const moved=await pending
+     const timing={waitMs:waitingAt-requestedAt,releaseAfterWaitMs:releasedAt-waitingAt,afterReleaseMs:performance.now()-releasedAt}
+     console.log('proven index sync wait',JSON.stringify({...timing,status:moved.statusCode}))
+     expect(moved.statusCode,moved.body+' '+JSON.stringify(timing)).toBe(200)
      await waitFor(async()=>(await readFile(path.join(root,'Moved','Moved.md'),'utf8')).includes('[New.md]'))
      expect(await readFile(path.join(root,'Moved','A.md'))).toEqual(ordinaryBytes)
      await waitFor(async()=>{const doc=(await catalog(call)).docs.find((d:any)=>d.docId===id);return doc?.path==='Moved/Moved.md'})
      const current=await call('GET','/docs/'+id);expect(current.statusCode,current.body).toBe(200)
-   }finally{release();await pending?.catch(()=>{});hook.mockRestore()}
+   }finally{release();await pending?.catch(()=>{});hook.mockRestore();queueHook.mockRestore()}
  })
 },30000)
 

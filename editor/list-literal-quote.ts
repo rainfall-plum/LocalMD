@@ -1,3 +1,5 @@
+import {richListPrimaryLabel} from './edit-context-rich'
+
 // A literal > at the start of a list item's primary text would become a
 // blockquote on Vditor's next spin. Continuation paragraphs, inline fields,
 // soft-break lines and existing quote bodies belong to their own edit rules.
@@ -6,9 +8,8 @@ function labelAt(pane:HTMLElement, node:Node, offset:number) {
   if(node instanceof Text){
     if(offset>4 || !/^[ \t\u00a0\u200b]*$/.test(node.data.slice(0,offset)))return
   }else if(!(node instanceof Element))return
-  const label=node instanceof Text?node.parentElement:node,li=label?.closest('li')
-  if(!label||!li||!pane.contains(li)||
-    (label!==li && !(label.tagName==='P' && label.parentElement===li && !label.previousElementSibling)))return
+  const label=richListPrimaryLabel(pane,node)
+  if(!label)return
   if(start instanceof Element){
     if(offset===0)return label
     const after=start.childNodes[offset];if(!after)return

@@ -7,6 +7,7 @@ import path from 'node:path'
 import net from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright'
+import {fixtureSaveReceipt} from './browser-fixture-save-receipt.mjs'
 
 const project=process.cwd(), build=path.resolve(process.env.LOCALMD_STAGED_ROOT || project)
 const { createServer }=await import(pathToFileURL(path.join(build,'dist/server/server.js')))
@@ -22,18 +23,31 @@ const rows=['# 桌面编辑验收','## 原有标题','页首[交接说明](https
 const source=rows.join('\n\n')+'\n'
 const labels={wysiwyg:'所见即所得',ir:'即时渲染',sv:'分屏预览'}
 const launcher=process.env.LOCALMD_BROWSER_EXECUTABLE
+const chromeArgs=['--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check']
+const saveProof={cases:[]}
+const expected=source.replace('待转标题 W','## 待转标题 W').replace('待转标题 I','## 待转标题 I').replace('待转标题 S','## 待转标题 S')
+const publish=()=>evidence?fs.writeFile(path.join(evidence,'save-receipts.json'),JSON.stringify(saveProof,null,2)):Promise.resolve()
+const isolateNetwork=(context,origin,proof)=>context.route('**/*',route=>{
+  const u=new URL(route.request().url())
+  if((u.protocol==='http:'||u.protocol==='https:')&&u.origin!==origin){
+    proof.external.push({origin:u.origin,path:u.pathname})
+    return route.abort('blockedbyclient')
+  }
+  return route.continue()
+})
 const box=el=>{const {x,y,width,height}=el.getBoundingClientRect();return {x,y,width,height}}
 if(evidence)await fs.mkdir(evidence,{recursive:true})
 for(const [width,height,zoom] of cases){
   const dir=await fs.mkdtemp(path.join(tmpdir(),'lmd-desktop-popovers-'))
-  let app,context,other
+  let app,context,other,receipt
+  const proof={width,height,zoom,pass:false,cleanup:{},external:[]};saveProof.cases.push(proof)
   try{
     const notes=path.join(dir,'notes'), file=path.join(notes,'desktop.md')
     await fs.mkdir(notes);await fs.writeFile(file,source)
     const cfg=loadConfig(path.join(project,'localmd.example.yaml'))
     cfg.roots=[{id:'desktop-fixture',path:notes,access:'edit'}]
     Object.assign(cfg.storage,{stateDir:path.join(dir,'state'),imageDir:path.join(dir,'image')})
-    cfg.plantuml.enabled=false;cfg.save.mode='manual'
+    cfg.plantuml.enabled=false;cfg.save.mode='manual';cfg.lan.sharesFile=path.join(dir,'lan-shares.yaml')
     const socket=net.createServer()
     await new Promise((ok,fail)=>socket.once('error',fail).listen(0,'127.0.0.1',ok))
     cfg.server.port=socket.address().port;await new Promise(ok=>socket.close(ok))
@@ -41,8 +55,9 @@ for(const [width,height,zoom] of cases){
     await app.app.listen({host:'127.0.0.1',port:cfg.server.port})
     context=await chromium.launchPersistentContext(path.join(dir,'chrome'),{
       ...(launcher?{executablePath:launcher}:{channel:process.env.BROWSER_CHANNEL||'chrome'}),
-      headless:true,viewport:{width,height},locale:'en-US',colorScheme:width===1440?'dark':'light',
+      args:chromeArgs,serviceWorkers:'block',headless:true,viewport:{width,height},locale:'en-US',colorScheme:width===1440?'dark':'light',
     })
+    await isolateNetwork(context,app.origin,proof)
     if(zoom!==100){
       const prefs=await context.newPage();await prefs.goto('chrome://settings/appearance')
       const pageZoom=prefs.locator('select').filter({has:prefs.locator('option').filter({hasText:'125%'})}).first()
@@ -58,6 +73,8 @@ for(const [width,height,zoom] of cases){
     const show=name=>f.getByRole('group',{name,exact:true}).waitFor()
     const shot=name=>evidence?page.screenshot({path:path.join(evidence,width+'-zoom'+zoom+'-'+name+'.png')}):Promise.resolve()
     await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+    receipt=await fixtureSaveReceipt(page,app.origin,{rootId:'desktop-fixture',docPath:'desktop.md',file,proof,timeout:5200,sampleMs:evidence?60:0})
+    await receipt.stable('initial',source)
 
     // The wide link form belongs next to, but not over, the writing column.
     const link=editor('wysiwyg').getByText('交接说明',{exact:true});await link.click()
@@ -182,6 +199,7 @@ for(const [width,height,zoom] of cases){
       await page.keyboard.press('Escape')
       await menu.waitFor({state:'hidden'});assert.equal(await trigger.evaluate(focusIs),true,mode+' Esc return: '+JSON.stringify(await trigger.evaluate(e=>({active:document.activeElement?.outerHTML.slice(0,175),me:e.outerHTML.slice(0,175)}))))
       assert.equal(await fs.readFile(file,'utf8'),source,'opening and cancelling never writes this file')
+      await receipt.stable(mode+' cancelled menu leaves source and no PUT',source)
 
       const marker='待转标题 '+['W','I','S'][index]
       await prepare(mode,marker)
@@ -200,15 +218,21 @@ for(const [width,height,zoom] of cases){
       }else await editor(mode).locator('h2').filter({hasText:marker}).waitFor()
       assert.equal(await editor(mode).evaluate(focusIs),true)
     }
-    await page.keyboard.press('Control+s')
-    let saved=''
-    for(let i=0;i<65;i++){
-      saved=await fs.readFile(file,'utf8')
-      if(['W','I','S'].every(m=>saved.includes('## 待转标题 '+m)))break
-      await page.waitForTimeout(80)
-    }
+    // A Windows atomic replacement may briefly displace the pathname.
+    // Require the exact request, complete 200 receipt and first exact file
+    // bytes within the original response wait, not a lucky in-flight read.
+    const savedRev=await receipt.save('three headings Ctrl+S',source,expected,()=>page.keyboard.press('Control+s'))
+    const saved=await fs.readFile(file,'utf8')
     for(const marker of ['原有标题','待转标题 W','待转标题 I','待转标题 S'])assert.ok(saved.includes('## '+marker),saved)
     assert.match(saved,/^# 桌面编辑验收\n/)
+    await page.reload()
+    await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+    if(!await editor('sv').isVisible()){
+      await page.getByRole('button',{name:labels.sv,exact:true}).click()
+      await f.locator('html[data-mode=sv]').waitFor()
+    }
+    assert.equal(await editor('sv').inputValue(),expected,'actual saved source after editor reopen')
+    await receipt.stable('exact saved source reopened',expected,savedRev)
 
     if(width===1440){
       await page.getByRole('button',{name:labels.wysiwyg,exact:true}).click()
@@ -218,8 +242,12 @@ for(const [width,height,zoom] of cases){
       await menu.getByRole('menuitem',{name:'三级标题',exact:true}).click()
       await editor('wysiwyg').getByRole('heading',{name:'填充行 5',level:3}).waitFor()
       await shot('pointer-compatible')
-      other=await chromium.launch({...(launcher?{executablePath:launcher}:{channel:process.env.BROWSER_CHANNEL||'chrome'})})
-      const ro=await other.newPage({viewport:{width,height}})
+      // A separate browser is intentional here: preserve the original
+      // simultaneous other-owner read-only keyboard test.
+      other=await chromium.launch({...(launcher?{executablePath:launcher}:{channel:process.env.BROWSER_CHANNEL||'chrome'}),args:chromeArgs,headless:true})
+      const roContext=await other.newContext({viewport:{width,height},serviceWorkers:'block'})
+      await isolateNetwork(roContext,app.origin,proof)
+      const ro=await roContext.newPage()
       await ro.goto(app.ticket())
       const locked=ro.frameLocator('iframe.lmd-editor')
       await locked.locator('#editor.locked').waitFor()
@@ -227,9 +255,17 @@ for(const [width,height,zoom] of cases){
       assert.equal(await locked.getByRole('menu',{name:'标题级别',exact:true}).isVisible(),false)
     }
     assert.deepEqual(errors,[])
+    assert.deepEqual(proof.external,[])
+    proof.pass=true
     console.log('PASS editor-desktop-popovers '+width+'x'+height+' @'+zoom+'% '+JSON.stringify(geometry))
+  }catch(error){
+    proof.error=String(error.message);throw error
   }finally{
-    await other?.close();await context?.close();await app?.close();process.chdir(project)
-    await fs.rm(dir,{recursive:true,force:true,maxRetries:3})
+    receipt?.dispose()
+    await other?.close();proof.cleanup.other=true
+    await context?.close();proof.cleanup.context=true
+    await app?.close();process.chdir(project);proof.cleanup.service=true
+    await fs.rm(dir,{recursive:true,force:true,maxRetries:3});proof.cleanup.fixture=true
+    await publish()
   }
 }

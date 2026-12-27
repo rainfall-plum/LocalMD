@@ -1,4 +1,6 @@
 import {normalizeTaskHome} from './list-keyboard'
+import {prepareRichFidelity,planPlainHardBreak,pendingIRInline,stripPendingInline,pendingFormatAttr} from './rich-inline-fidelity'
+import {planSourceCrossInline,planRichCross} from './cross-block-format'
 import { renderedImageReadPath,hasPastedImageScale,withPastedImageScale } from '../src/image-refs'
 import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
 import {standaloneImageAttr} from './standalone-images'
@@ -7,13 +9,17 @@ import {stripFoldView} from './fold-view'
 import {insertImageBlocks,insertImageSource} from './image-paste'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
-import {pasteMarkdownList} from './list-paste'
-import { wholePasteParagraph } from './block-paste'
+import { planMarkdownListPaste } from './list-paste'
+import { planMarkdownParagraphPaste } from './block-paste'
+import {executeClipboardMutation} from './clipboard-command'
+import {decisionConsumes,type CommandDecision} from './edit-command'
 import { crossTocBoundary } from './toc-boundary'
-import { mergeBeforeSoftLines, simpleClipboardLines, partialPlainPaste } from './paragraph-break'
-import { lossyCodeClipboard, pasteRichCode, pasteImmediateCode } from './code-paste'
+import { planMergeBeforeSoftLines,executeParagraphJoin } from './paragraph-break'
+import { planCodeClipboardHazard, planRichCodePaste, planImmediateCodePaste } from './code-paste'
+import {resolveRichContext} from './edit-context-rich'
 import {protectListQuote,markCopiedListQuote,retainCopiedListQuote} from './list-literal-quote'
 import {serializeIrTasks} from './ir-task-spacing'
+import {emptyTaskSourceAttr,projectEmptyTasks,serializeEmptyTasks,spinEmptyTasks,singleExplicitEmptyTask,trimEmptyTaskClipboard,captureEmptyTaskClear,nativeTaskIsCleared,type EmptyTaskClearWitness} from './empty-task-preservation'
 import {serializeIrTableCode} from './ir-table-code'
 import {rememberTables,restoreTableStyles,snapshotTableHistory,restoreTableHistory,type TableStyles} from './table-source'
 import Vditor from 'vditor'
@@ -26,11 +32,19 @@ import { foldSpacing, foldTool, installFolds, restoreFoldSpacing } from './folds
 import { createPresentation } from './presentation'
 import {hasPossibleHeadingId,previewHeadingIds} from './document-anchors'
 import {changeHeadingLevels,sameHeadingDocument,type HeadingAction,type HeadingBaselineCache} from './heading-levels'
+import {AstViewCache,createCommandAstRenderer,type AstSourceSnapshot} from './ast-view'
 import {adjustHeadingDom} from './heading-dom'
-import {formattedHeadingExit,watchHeadingSplit} from './heading-split'
+import {formattedHeadingExit,runFormattedHeadingExit,watchHeadingSplit} from './heading-split'
 import type { Mode } from './Editor'
+import {HistoryShadow} from './history-shadow'
+import {captureSelectionWitness,proveSelectionProjection,restoreSelectionWitness,captureListSelectionWitness,restoreListSelectionWitness} from './history-selection'
+import type {HistoryPlan,HistorySelection} from './edit-history'
+import type {NativeHistoryDirection,NativeHistoryReceipt,NativeHistoryState} from './native-history'
 
-type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string }
+type HistoryAuthority=Readonly<{domain:string;seq:number;editable:boolean;requestFloor:number}>
+type HistoryReplayReceipt=HistoryAuthority & {type:'historyReceipt';requestId:number;accepted:boolean;text:string;reason?:string}
+type TocCommand=Readonly<{domain:string;seq:number;before:string;next:string}>
+type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string;history?:HistoryAuthority;toc?:TocCommand }
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string> & {SetHeadingID(enabled:boolean):void}
 const bridge = window as Window & typeof globalThis & {
@@ -41,6 +55,8 @@ const bridge = window as Window & typeof globalThis & {
   localContextPanel?: typeof annotateContextPanel
   localPreserveSelectedImagePanel?: typeof preserveSelectedImagePanel
   localLute?: (lute: LuteMethods) => LuteMethods
+  localTrimTaskClipboard?: typeof trimEmptyTaskClipboard
+  localTaskProjectionUnsafe?: ()=>boolean
   localDiagram?: (root: HTMLElement) => void
   localHighlight?: (root: HTMLElement | Document) => void
   localMath?: (root: HTMLElement | Document) => void
@@ -88,6 +104,19 @@ function watchContextPointer(id:number){
 }
 let editor: Vditor | undefined
 let source = ''
+let sourceRevision=0
+const historyShadow=new HistoryShadow(restoreNativeListCaret)
+let listTabIntent:{owner:object;token:object;epoch:number;mode:Mode;outdent:boolean}|undefined
+let historyAuthority:HistoryAuthority|undefined
+let historyRequestId=0
+let allowMarkdownConversion=false
+let historyReplay:{plan:HistoryPlan;requestId:number;epoch:number;mode:Mode;domain:string;prior:string;timer:number;syncing?:boolean}|undefined
+const commandAstCache=new AstViewCache()
+// The iframe is scoped to one document. Never eagerly parse an ordinary input.
+function adoptSource(next:string){
+  if(next===source)return
+  source=next;sourceRevision++;commandAstCache.invalidate()
+}
 let reading = false
 // Keep the live editor, its source, selection and undo stack. Use the same
 // sanitized offline preview as split view, rather than remounting Vditor.
@@ -105,7 +134,11 @@ function syncReader(){
   else if(mode!=='sv')preview.element.style.display='none'
 }
 let mode: Mode = 'wysiwyg'
-const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data),text=>editor?.vditor.lute.RenderJSON(text))
+const outlineDocument=Object.freeze({})
+const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data),text=>editor?.vditor.lute.RenderJSON(text),()=>({
+  document:outlineDocument,epoch,revision:sourceRevision,dialect:'vditor4-lute1.7.6/'+mode+'/'+allowMarkdownConversion,
+  authority:historyAuthority?.domain,eligible:!!editor&&mode!=='sv'&&!reading&&!loading&&!composing&&!blocked&&!readOnly&&historyAuthority?.editable===true
+}))
 const folds=installFolds(root,()=>mode,{
   hint:message=>editor?.tip(message,3200),
   enabled:()=>!!editor&&mode!=='sv'&&!readOnly&&!reading&&!blocked&&!loading&&!composing,
@@ -127,6 +160,9 @@ root.addEventListener('keyup',e=>{
   if(pane&&e.target instanceof Node&&pane.contains(e.target))normalizeTaskHome(pane,e.shiftKey)
 },true)
 let blocked = false
+// Reset at each mount; a failed real task witness must never authorize a
+// normalized value to enter the host draft/original persistence pipeline.
+let emptyTaskProofFailed=false,emptyTaskSerializationUnsafe=false
 let openingConversion: { original: string; normalized: string } | undefined
 let headingBaseline: {rev:string;text:string} | undefined
 const headingBaselineCache:HeadingBaselineCache={}
@@ -138,6 +174,8 @@ let headingActionsShown=true,headingActionsBusy=false
 const headingAliases=new Map<string,string>()
 let readOnly = true
 let composing = false
+// Unlike the deferred flush lock, this tracks the live browser candidate.
+let compositionTarget:EventTarget|null = null
 let compositionEpoch = 0
 let loading = false
 let epoch = 0
@@ -257,7 +295,7 @@ function convertWys(markup:string,serialize:(s:string)=>string,normalizeBlank=fa
     if(!witness)do{witness='LMDIMAGEHEADING'+crypto.randomUUID().replaceAll('-','')}while(markup.includes(witness))
     h.append(witness)
   })
-  const value=serialize(prepared)
+  const value=serialize(prepareRichFidelity(prepared,true))
   return witness?value.replaceAll(witness,''):value
 }
 DOMPurify.addHook('afterSanitizeAttributes', node => {
@@ -282,7 +320,7 @@ function clean(markup: string) {
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
     ALLOWED_ATTR: ['class','src','alt','href','title','align','type','checked','start','colspan','rowspan','disabled','open'],
     ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false, ADD_URI_SAFE_ATTR: ['src'],
-    FORBID_ATTR: [standaloneImageAttr,'data-lmd-image-error','data-lmd-paste-scale','style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-fold-view-id','data-lmd-has-folds','data-lmd-heading-id','data-lmd-toc-marker'],
+    FORBID_ATTR: [emptyTaskSourceAttr,standaloneImageAttr,'data-lmd-image-error','data-lmd-paste-scale','style','form','srcset','target','id','name','contenteditable','autofocus','data-localmd-code-view','data-localmd-language','data-localmd-math-source','data-lmd-fold','data-lmd-fold-token','data-lmd-fold-body','data-lmd-fold-view-id','data-lmd-has-folds','data-lmd-heading-id','data-lmd-toc-marker'],
   })
   if (!safe.includes('data-type="html-')) return safe
   const t = document.createElement('template')
@@ -306,6 +344,8 @@ function clean(markup: string) {
   }
   return t.innerHTML
 }
+bridge.localTrimTaskClipboard=(value,markup)=>emptyTaskSerializationUnsafe?value.trim():trimEmptyTaskClipboard(value,markup)
+bridge.localTaskProjectionUnsafe=()=>emptyTaskProofFailed
 bridge.localLute = lute => {
   // Retain authored heading IDs across open/save in the WYSIWYG DOM. DOM
   // id/name still go through the existing sanitizer unchanged.
@@ -314,23 +354,39 @@ bridge.localLute = lute => {
     const original = lute[name].bind(lute)
     lute[name] = (s: string, ...args: unknown[]) => post(original(pre(s), ...args))
   }
-  const identity = (s: string) => s
-  for (const fn of ['Md2VditorDOM','Md2VditorIRDOM']) normalize(fn, identity, clean)
+  for (const [fn,kind] of [['Md2VditorDOM','wysiwyg'],['Md2VditorIRDOM','ir']] as const){
+    const raw=lute[fn].bind(lute)
+    lute[fn]=(s:string,...args:unknown[])=>{
+      const projected=projectEmptyTasks(s,m=>raw(m,...args),clean,kind)
+      if(projected.unsafe)emptyTaskProofFailed=true
+      return projected.value
+    }
+  }
   const mdToHtml=lute.Md2HTML.bind(lute)
   lute.Md2HTML=(s:string,...args:unknown[])=>{
-    const safe=clean(mdToHtml(s,...args))
+    const safe=projectEmptyTasks(s,m=>mdToHtml(m,...args),clean,'html').value
     return hasPossibleHeadingId(s)?previewHeadingIds(safe,lute.RenderJSON(s)):safe
   }
   for (const fn of ['HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
   // IR re-parses the current table on ordinary input, using the same GFM
   // rule as VditorIRDOM2Md. Apply the structural escape to that copy too.
+  const keepSpin=(s:string,spin:(value:string)=>string)=>{
+    const result=spinEmptyTasks(s,spin,m=>clean(restore(m)))
+    if(result.unsafe)emptyTaskProofFailed=true
+    return result.value
+  }
+  const keepSerialized=(s:string,serialize:(value:string)=>string)=>{
+    const result=serializeEmptyTasks(s,serialize)
+    emptyTaskSerializationUnsafe=result.unsafe
+    return result.value
+  }
   const irSpin=lute.SpinVditorIRDOM.bind(lute)
-  lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>clean(serializeIrTableCode(restore(s),m=>irSpin(m,...args)))
+  lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(serializeIrTableCode(prepareRichFidelity(restore(m),false),h=>irSpin(h,...args))))
   const wysSpin=lute.SpinVditorDOM.bind(lute),wysToMd=lute.VditorDOM2Md.bind(lute)
-  lute.SpinVditorDOM=(s:string,...args:unknown[])=>clean(convertWys(s,m=>wysSpin(m,...args)))
-  lute.VditorDOM2Md=(s:string,...args:unknown[])=>convertWys(s,m=>wysToMd(m,...args),true)
+  lute.SpinVditorDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(convertWys(m,h=>wysSpin(h,...args))))
+  lute.VditorDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>convertWys(m,h=>wysToMd(h,...args),true))
   const irToMd=lute.VditorIRDOM2Md.bind(lute)
-  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>serializeIrTasks(restore(s),m=>serializeIrTableCode(m,h=>irToMd(h,...args)))
+  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>serializeIrTasks(prepareRichFidelity(stripPendingInline(restore(m)),false),h=>serializeIrTableCode(h,j=>irToMd(j,...args))))
   return lute
 }
 
@@ -485,17 +541,170 @@ function text(serialized?: string){
   if(!editor)return source
   return mode==='sv'?editor.vditor.sv!.element.value:preserveFold(serialized ?? editor.getValue())
 }
+function historySource(){return {source,sourceRevision,mode,epoch}}
+function historySelection(){
+  const pane=editor?.vditor[mode]?.element
+  // A host mode-switch click blurs the frame without invalidating its actual
+  // selection. A focused native field, by contrast, owns a different caret.
+  const active=document.activeElement
+  return pane&&(active===pane||!document.hasFocus()&&(active===pane||active===document.body))?
+    captureSelectionWitness(mode,pane,source,false):{kind:'unknown' as const,mode}
+}
+function historyEditable(){
+  return !!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing&&!historyReplay
+}
+function refreshHistory(){
+  if(!editor)return
+  const v=editor.vditor,undo=v.undo as typeof v.undo & {localHistoryRefresh?:(owner:typeof v)=>void}
+  undo?.localHistoryRefresh?.(editor.vditor)
+}
+function historyFlush(){
+  const before=historyShadow.state()
+  historyShadow.flush(historySource(),historySelection)
+  if(historyShadow.state()!==before)refreshHistory()
+}
+function captureHistory(target:EventTarget|null){
+  if(!historyAuthority||!historyEditable()||target!==editor?.vditor[mode]?.element)return
+  // A second native action may cancel the previous delayed callback. Reuse
+  // the existing flush only at that boundary, never on normal typing.
+  if(historyShadow.awaitingApply()||historyShadow.hasPendingListTab())flush()
+  historyShadow.captureBefore(historySource(),historySelection)
+}
+function restoreNativeListCaret(selection:HistorySelection,observed:ReturnType<typeof historySource>){
+  if(!historyEditable()||mode==='sv'||observed.epoch!==epoch||observed.mode!==mode||observed.source!==source||observed.sourceRevision!==sourceRevision||selection.kind!=='source')return
+  const pane=editor?.vditor[mode]?.element,s=document.getSelection()
+  // Old native rich list undo can put the caret at the editor root end
+  // rather than its label. Leave every normally restored native caret
+  // alone; only the matched, already committed Tab entry may repair this
+  // exact bad projection using its original proved source selection.
+  if(!pane||!document.hasFocus()||document.activeElement!==pane||!s||!s.isCollapsed||s.anchorNode!==pane||s.focusNode!==pane||
+     s.anchorOffset!==pane.childNodes.length||s.focusOffset!==pane.childNodes.length)return
+  try{restoreListSelectionWitness(mode,pane,source,selection)}catch{/* never change source or history on a failed caret proof */}
+}
+function listTabBefore(owner:object,outdent:boolean):object|undefined{
+  if(!historyAuthority||!historyEditable()||editor?.vditor!==owner||mode==='sv')return
+  const pane=editor.vditor[mode]!.element,v=editor.vditor
+  const first=captureListSelectionWitness(mode,pane,source)
+  if(first.kind!=='source')return
+  if(historyShadow.awaitingApply()||historyShadow.hasPendingListTab())flush()
+  const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean;addToUndoStack:(owner:typeof v,origin?:'pending'|'explicit')=>void}
+  if(undo.takePending?.(mode)){
+    // The previous group is real native typing. Use its existing canonical
+    // flush and actual accepted push before acquiring the separate Tab proof.
+    flush();undo.addToUndoStack(v,'pending')
+  }
+  if(editor?.vditor!==owner||!historyEditable())return
+  const before=captureListSelectionWitness(mode,pane,source)
+  if(before.kind!=='source'||before.anchor!==first.anchor||before.focus!==first.focus)return
+  const token=Object.freeze({})
+  if(!historyShadow.captureListTab(historySource(),before,token))return
+  listTabIntent={owner,token,epoch,mode,outdent};return token
+}
+function listTabAfter(owner:object,token:object,outdent:boolean,changed:boolean){
+  const intent=listTabIntent
+  if(!intent||intent.token!==token)return
+  listTabIntent=undefined
+  if(!changed||intent.owner!==owner||intent.epoch!==epoch||intent.mode!==mode||intent.outdent!==outdent||editor?.vditor!==owner||!historyEditable()){
+    historyShadow.cancelListTab(token);return
+  }
+  const v=editor.vditor,undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean;addToUndoStack:(owner:typeof v,origin?:'explicit')=>void}
+  // The actual list owner just ran the original execAfterRender. Consume
+  // only that pending native push, and await its already scheduled Markdown
+  // callback. No extra parse or timer. The next intervening user action
+  // settles this command once if it would otherwise cancel that callback.
+  if(undo.takePending?.(mode))undo.addToUndoStack(v,'explicit')
+  if(!historyShadow.hasPendingListTab(token))historyShadow.cancelListTab(token)
+}
+;(window as Window & {localListHistoryTab?:{before:(owner:object,outdent:boolean)=>object|undefined;after:(owner:object,token:object,outdent:boolean,changed:boolean)=>void}}).localListHistoryTab={before:listTabBefore,after:listTabAfter}
+function historyAuthorityFrom(value:unknown):HistoryAuthority|undefined{
+  const h=value as HistoryAuthority|undefined
+  if(!h||typeof h.domain!=='string'||!h.domain||h.domain.length>128||
+     !Number.isSafeInteger(h.seq)||h.seq<0||typeof h.editable!=='boolean'||
+     !Number.isSafeInteger(h.requestFloor)||h.requestFloor<0)return
+  return {domain:h.domain,seq:h.seq,editable:h.editable,requestFloor:h.requestFloor}
+}
+function clearHistoryRequest(){
+  const old=historyReplay
+  if(!old)return
+  clearTimeout(old.timer);historyReplay=undefined;loading=false
+  return old
+}
+function historyBoundary(owner:object,direction:NativeHistoryDirection,state:NativeHistoryState){
+  if(editor?.vditor!==owner||state.mode!==mode||!historyEditable()||!historyAuthority)return
+  if(!historyAuthority.editable){
+    const s=historyShadow.state()
+    if(direction==='undo'?s?.canUndo:s?.canRedo)editor?.tip('\u6587\u6863\u5f53\u524d\u72b6\u6001\u4e0d\u5141\u8bb8\u8de8\u6a21\u5f0f\u5386\u53f2\uff0c\u8bf7\u7a0d\u540e\u518d\u8bd5\u3002',3200)
+    return
+  }
+  if(historyShadow.awaitingApply()||historyShadow.hasPendingPush())flush()
+  const prepared=historyShadow.prepare(direction,historySource())
+  if(!prepared?.ok){
+    if(direction==='undo'&&prepared?.reason==='noUndo'&&historyShadow.missedCrossUndo(historySource()))
+      editor?.tip('\u90e8\u5206\u7f16\u8f91\u65e0\u6cd5\u786e\u8ba4\u8de8\u6a21\u5f0f\u9009\u533a\uff0c\u672c\u6b21\u64a4\u9500\u672a\u6267\u884c\uff0c\u539f\u6587\u672a\u4fee\u6539\u3002',4200)
+    return
+  }
+  const plan=prepared.plan
+  if(plan.domain!==historyAuthority.domain||plan.source===source){historyShadow.abortReplay(plan);return}
+  // The destination must have a proved projection for *this* mode and
+  // selection before the host is asked to change the canonical source.
+  const priorTask=emptyTaskProofFailed,priorSerialize=emptyTaskSerializationUnsafe
+  let proved=false
+  try{
+    proved=proveSelectionProjection(mode,plan.source,plan.selection,()=>mode==='ir'?editor!.vditor.lute.Md2VditorIRDOM(plan.source):editor!.vditor.lute.Md2VditorDOM(plan.source))
+  }catch{}finally{emptyTaskProofFailed=priorTask;emptyTaskSerializationUnsafe=priorSerialize}
+  if(!proved){
+    historyShadow.abortReplay(plan);editor?.tip('\u65e0\u6cd5\u786e\u8ba4\u6b64\u6a21\u5f0f\u7684\u5386\u53f2\u9009\u533a\uff0c\u539f\u6587\u672a\u4fee\u6539\u3002',3600);return
+  }
+  const requestId=Math.max(historyRequestId,historyAuthority.requestFloor)+1
+  if(!Number.isSafeInteger(requestId)){historyShadow.abortReplay(plan);return}
+  historyRequestId=requestId
+  const timer=window.setTimeout(()=>{
+    if(historyReplay?.requestId!==requestId)return
+    // An unanswered request may have been applied. Never guess or submit
+    // the opposite operation; request the current authority instead.
+    historyReplay.syncing=true;channel.postMessage({type:'historySync',domain:historyReplay.domain,requestId})
+    editor?.tip('\u6b63\u5728\u786e\u8ba4\u5386\u53f2\u64cd\u4f5c\uff0c\u8bf7\u7a0d\u5019\u3002',4200)
+  },4000)
+  historyReplay={plan,requestId,epoch,mode,domain:historyAuthority.domain,prior:source,timer}
+  loading=true;permissions()
+  channel.postMessage({type:'historyChange',domain:historyReplay.domain,requestId,before:source,next:plan.source})
+}
+window.localNativeHistory={
+  allow(owner,_direction,state){
+    if(editor?.vditor!==owner||state.mode!==mode)return true
+    if(!historyEditable())return false
+    if(historyShadow.awaitingApply()||historyShadow.hasPendingListTab())flush()
+    return historyEditable()
+  },
+  availability(owner,state){
+    if(editor?.vditor!==owner||state.mode!==mode||!historyEditable()||!historyAuthority?.editable)return
+    const s=historyShadow.state()
+    if(s?.source===source&&s.sourceRevision===sourceRevision&&!historyShadow.awaitingApply()&&!historyShadow.hasPendingPush())
+      return {undo:s.canUndo,redo:s.canRedo}
+  },
+  boundary:historyBoundary,
+  receipt(owner,receipt:NativeHistoryReceipt){
+    if(editor?.vditor!==owner||loading||!historyAuthority)return
+    const before=historyShadow.state()
+    historyShadow.receipt(receipt,historySource(),historySelection)
+    // The native owner itself refreshes the icons on snapshot/apply; do
+    // not reenter its resetIcon from inside a receipt.
+    if(before!==historyShadow.state()&&receipt.kind==='apply'&&receipt.phase==='after')queueMicrotask(refreshHistory)
+  },
+}
 function flush(serialized?: string) {
   if (loading || readOnly || blocked || composing || !editor) return
   const serializedValue = text(serialized)
+  if(mode!=='sv'&&(emptyTaskProofFailed||emptyTaskSerializationUnsafe)){protectEmptyTasks();permissions();return}
   // Merely opening, leaving or saving a normalized preview is not an edit.
   // Undo back to that preview returns the exact original source too.
   const value = headingAliases.get(serializedValue) ?? (openingConversion?.normalized === serializedValue ? openingConversion.original : serializedValue)
   if (mode!=='sv' && ambiguousTableEdit && value!==source) { compareConversion(source,value);permissions();return }
   if (value !== source) {
-    source = value
-    channel.postMessage({type:'change', value})
+    adoptSource(value)
+    channel.postMessage({type:'change', value,domain:historyAuthority?.domain})
   }
+  historyFlush()
   // A command that follows this flush can safely reuse the exact snapshot.
   // Guarded/ambiguous states intentionally return undefined above.
   return serializedValue
@@ -517,12 +726,16 @@ function runHeadingAction(action:HeadingAction){
   // Do not serialize the same rich DOM again within this synchronous command.
   const oldNormalized=flush()
   if(blocked||!editor||oldNormalized===undefined)return
-  const current=editor,v=current.vditor, prior=source, render=(md:string)=>v.lute.RenderJSON(md)
+  const current=editor,v=current.vditor, prior=source, commandEpoch=epoch, commandMode=mode
+  const sourceSnapshot:AstSourceSnapshot=Object.freeze({docId:'editor-iframe',sourceRevision,source:prior,dialect:'vditor4-lute1.7.6/'+commandMode+'/'+commandEpoch,dirty:false})
+  const render=createCommandAstRenderer(commandAstCache,sourceSnapshot,md=>v.lute.RenderJSON(md))
+  const stillCurrent=()=>editor===current&&epoch===commandEpoch&&mode===commandMode&&sourceRevision===sourceSnapshot.sourceRevision&&source===prior&&!blocked&&!readOnly&&!reading&&!loading&&!composing
   const snapshot=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
   const commitUndo=()=>{snapshot?.takePending?.(mode);snapshot?.addToUndoStack(v)}
   let rollback:(()=>void)|undefined
   try{
-    const result=changeHeadingLevels(prior,headingBaseline?.text,action,render,headingBaselineCache)
+    const result=changeHeadingLevels(prior,headingBaseline?.text,action,render,headingBaselineCache,sourceSnapshot)
+    if(result.sourceSnapshot!==sourceSnapshot||!stillCurrent())throw Error('文档已发生变化，标题调整未执行，请重试。')
     const note=result.unmatched?'；'+result.unmatched+' 个无法确认原级别的标题保留现状':''
     if(!result.changed){current.tip('没有需要调整的标题'+note,2500);return}
     if(mode==='sv'){
@@ -547,15 +760,16 @@ function runHeadingAction(action:HeadingAction){
       ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
       dom.focus();commitUndo()
       headingAliases.clear();aliases.forEach((original,key)=>headingAliases.set(key,original))
-      source=result.text;rollback=undefined
-      channel.postMessage({type:'change',value:source})
+      adoptSource(result.text);rollback=undefined
+      channel.postMessage({type:'change',value:source,domain:historyAuthority?.domain})
+      historyFlush()
     }
     current.tip('已调整 '+result.changed+' 个标题'+note,2500)
   }catch(e){rollback?.();current.tip(e instanceof Error?e.message:String(e),4200)}
 }
 function permissions() {
   if (!editor) return
-  if (readOnly || blocked) {
+  if (readOnly || blocked || historyReplay) {
     editor.disabled()
     if (mode === 'sv') {
       editor.vditor.sv!.element.disabled = false
@@ -565,9 +779,15 @@ function permissions() {
     editor.enable()
     editor.vditor.sv!.element.readOnly = false
   }
-  root.classList.toggle('locked', readOnly || blocked)
+  root.classList.toggle('locked', readOnly || blocked || !!historyReplay)
   guard.hidden = !blocked || readOnly
   nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||loading||composing)
+}
+function protectEmptyTasks(){
+  blocked=true;guard.replaceChildren()
+  const note=document.createElement('span')
+  note.textContent='无法安全保留空任务列表，已保护原文。请切换分屏预览直接编辑原文。'
+  guard.append(note)
 }
 function compareConversion(before: string, after: string) {
   blocked = before !== after
@@ -601,7 +821,10 @@ let uploadIntent=0
 let applyingUpload=false
 const invalidateUploadIntent=()=>{if(!applyingUpload)uploadIntent++}
 window.addEventListener('pointerdown',e=>{
-  if(e.isTrusted&&e.target instanceof Node&&root.contains(e.target))invalidateUploadIntent()
+  if(e.isTrusted&&e.target instanceof Node&&root.contains(e.target)){
+    if(historyEditable()&&historyShadow.hasPendingListTab())flush()
+    invalidateUploadIntent()
+  }
 },true)
 window.addEventListener('input',e=>{
   const pane=editor?.vditor[mode]?.element
@@ -672,28 +895,71 @@ function upload(files: File[], pasted=false) {
 }
 
 
-function mount(state: State) {
+function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=false) {
+  const nextAuthority=historyAuthorityFrom(state.history),domainChanged=nextAuthority?.domain!==historyAuthority?.domain
+  if(historyReplay&&domainChanged&&state.value!==undefined){
+    // Revocation/external generation is authoritative even during replay.
+    const old=clearHistoryRequest();if(old)historyShadow.abortReplay(old.plan)
+    latestState=undefined
+  }
   if (composing || loading) {
     // State messages omit value when only mode or permissions changed. Keep
     // the most recent explicit document value until the queued state applies.
     latestState = { ...state, value: state.value ?? latestState?.value }
     return
   }
-  if (editor && state.mode === mode && (state.value === undefined || state.value === source)) {
+  if (!forceAuthority&&!domainChanged&&!replay&&editor && state.mode === mode && (state.value === undefined || state.value === source)) {
+    const permissionChanged=historyAuthority?.editable!==nextAuthority?.editable||readOnly!==state.readOnly
+    historyAuthority=nextAuthority
+    if(nextAuthority)historyRequestId=Math.max(historyRequestId,nextAuthority.requestFloor)
+    allowMarkdownConversion=state.allowMarkdownConversion===true
     if (readOnly !== state.readOnly) { readOnly = state.readOnly; permissions() }
+    if(permissionChanged)refreshHistory()
     return
   }
-  if (state.value === undefined) flush()
+  const continuation=!forceAuthority&&!domainChanged&&(state.value===undefined||state.value===source)
+  if (continuation) {
+    flush()
+    if(editor&&!blocked&&!readOnly&&!reading&&!composing){
+      const v=editor.vditor
+      const undo=v.undo as typeof v.undo & {takePending?:(mode:string)=>boolean;addToUndoStack:(owner:typeof v,origin?:'pending')=>void}
+      if(undo?.takePending?.(mode))undo.addToUndoStack(v,'pending')
+    }
+  }
+  // Accept a host-command history receipt only for this exact source,
+  // same authority and sequence; arbitrary external content is still a
+  // barrier. Checkpoint settled editor input before the host computed TOC.
+  const toc=state.toc
+  let tocBefore:{source:string;sourceRevision:number;mode:Mode;epoch:number}|undefined
+  let tocSelection:HistorySelection|undefined
+  if(toc&&!forceAuthority&&!domainChanged&&!replay&&state.mode==='sv'&&editor&&historyEditable()&&
+      state.value===toc.next&&toc.before===source&&toc.domain===historyAuthority?.domain&&
+      toc.seq===nextAuthority?.seq&&nextAuthority?.editable===true&&toc.next!==toc.before){
+    const v=editor.vditor,undo=v.undo as typeof v.undo & {takePending?:(m:string)=>boolean;addToUndoStack:(owner:typeof v,origin?:'pending')=>void}
+    if(undo.takePending?.(mode))undo.addToUndoStack(v,'pending')
+    historyShadow.flush(historySource(),historySelection)
+    tocBefore=historySource();tocSelection=historySelection()
+  }
+  const wasSource=source
   const existing = editor?.vditor[mode]!.element
   const ratio = existing ? existing.scrollTop / Math.max(existing.scrollHeight - existing.clientHeight, 1) : 0
   loading = true
   const localEpoch = ++epoch
   if(state.value!==undefined && state.value!==source)folds.reset()
-  source = state.value ?? source
+  commandAstCache.invalidate()
+  adoptSource(continuation?source:state.value ?? source)
+  historyAuthority=nextAuthority
+  historyRequestId=domainChanged?nextAuthority?.requestFloor??0:Math.max(historyRequestId,nextAuthority?.requestFloor??0)
+  allowMarkdownConversion=state.allowMarkdownConversion===true
+  if(replay&&!domainChanged&&historyShadow.commitReplay(replay.plan,historySource())){}
+  else if(tocBefore&&tocSelection&&historyShadow.recordHostToc(tocBefore,{...historySource(),mode:'sv'},tocSelection)){}
+  else if(forceAuthority||domainChanged||wasSource!==source||!historyShadow.state())historyShadow.seed(historyAuthority?.domain,historySource())
+  else historyShadow.segment(historySource())
   if(!headingBaseline)headingBaseline={rev:'',text:source}
   headingAliases.clear()
   headingBaselineCache.baseline=undefined
   openingConversion = undefined
+  emptyTaskProofFailed=false;emptyTaskSerializationUnsafe=false
   mode = state.mode
   document.documentElement.dataset.mode=mode
   readOnly = state.readOnly
@@ -741,7 +1007,8 @@ function mount(state: State) {
         const serialized=mode==='sv'?source:restoreFormatting(initial)
         foldLayout=foldSpacing(source,serialized)
         const normalized=mode==='sv'?source:preserveFold(initial)
-        if(state.allowMarkdownConversion===true && !ambiguousTableEdit && normalized!==source){
+        if(mode!=='sv'&&(emptyTaskProofFailed||emptyTaskSerializationUnsafe))protectEmptyTasks()
+        else if(state.allowMarkdownConversion===true && !ambiguousTableEdit && normalized!==source){
           openingConversion={original:source,normalized}
           blocked=false
           guard.replaceChildren()
@@ -754,6 +1021,13 @@ function mount(state: State) {
         presentation.ready()
         nativePopovers.decorate()
         nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||composing)
+        if(replay&&replay.mode===mode&&!latestState&&historyEditable()){
+          if(!restoreSelectionWitness(mode,current,source,replay.plan.selection)){
+            historyShadow.barrier(historySource(),'unprovedMountedSelection')
+            editor.tip('\u5df2\u5e94\u7528\u5386\u53f2\uff0c\u65e0\u6cd5\u786e\u8ba4\u5149\u6807\u4f4d\u7f6e\u3002',3600)
+          }
+        }
+        refreshHistory()
         channel.postMessage({type:'ready'})
         if (latestState) { const next = latestState; latestState = undefined; mount(next) }
         deliverEditorJump()
@@ -766,6 +1040,31 @@ function mount(state: State) {
   })
 }
 
+function handleHistoryReceipt(data:HistoryReplayReceipt){
+  const active=historyReplay,authority=historyAuthorityFrom(data)
+  if(!active||!authority||data.requestId!==active.requestId||typeof data.accepted!=='boolean'||typeof data.text!=='string'||active.syncing&&data.reason!=='sync')return
+  // An impossible/older receipt is not a new authority. Wait for the
+  // explicit sync response instead of guessing whether the host applied it.
+  if((authority.domain===active.domain&&authority.requestFloor<active.requestId)||
+     (authority.domain===historyAuthority?.domain&&authority.seq<historyAuthority.seq)||
+     data.accepted&&(authority.domain!==active.domain||data.text!==active.plan.source)){
+    if(!active.syncing){active.syncing=true;clearTimeout(active.timer);channel.postMessage({type:'historySync',domain:active.domain,requestId:active.requestId})}
+    return
+  }
+  const old=clearHistoryRequest()!
+  const queued=latestState;latestState=undefined
+  const valid=old.epoch===epoch&&old.mode===mode&&old.prior===source&&historyAuthority?.domain===old.domain
+  const nextMode=queued?.mode??mode,nextReadOnly=queued?.readOnly??readOnly
+  const accepted=valid&&data.accepted&&authority.domain===old.domain&&data.text===old.plan.source
+  // Apply only the current authoritative receipt, never re-send it as an
+  // ordinary source change. A stale/unknown acceptance resets the ledger.
+  const target:State={mode:nextMode,readOnly:nextReadOnly,allowMarkdownConversion:queued?.allowMarkdownConversion??allowMarkdownConversion,value:data.text,history:authority}
+  if(accepted){mount(target,{plan:old.plan,mode:old.mode});return}
+  historyShadow.abortReplay(old.plan)
+  const reset=!valid||authority.domain!==old.domain||data.text!==source||data.reason==='sync'
+  permissions();mount(target,undefined,reset);refreshHistory()
+  if(!reset&&data.reason==='not-editable')editor?.tip('\u6587\u6863\u5f53\u524d\u72b6\u6001\u4e0d\u5141\u8bb8\u8de8\u6a21\u5f0f\u5386\u53f2\uff0c\u8bf7\u7a0d\u540e\u518d\u8bd5\u3002',3200)
+}
 const navigate=writing(root,data=>channel?.postMessage(data),
   ()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing,
   content=>{editor?.insertMD(content);flush()},()=>source,
@@ -806,6 +1105,7 @@ window.addEventListener('message', e => {
       headingActionsShown=data.show!==false;headingActionsBusy=!!data.busy
       nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||loading||composing)
     }
+    else if(data.type==='historyReceipt')handleHistoryReceipt(data)
     else if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }
     } else if (data.type==='checkpoint'&&typeof data.id==='string') {
@@ -821,7 +1121,7 @@ window.addEventListener('message', e => {
       reading=!!data.reading
       presentation.apply(data)
       refreshCodeColors()
-      if(changed)syncReader()
+      if(changed){syncReader();refreshHistory()}
     } else if (data.type === 'reply') {
       const item = pending.get(data.id)
       pending.delete(data.id)
@@ -837,6 +1137,8 @@ window.addEventListener('unhandledrejection', event => {
   if (loading) channel.postMessage({type:'failed'})
 })
 window.addEventListener('keydown', e => {
+  if(e.isTrusted&&historyEditable()&&historyShadow.hasPendingListTab())flush()
+  if(e.isTrusted&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&['Enter','Backspace','Delete','Tab'].includes(e.key))captureHistory(e.target)
   if (isSaveShortcut(e)) {
     e.preventDefault()
     e.stopImmediatePropagation()
@@ -846,13 +1148,15 @@ window.addEventListener('keydown', e => {
     }
   }
 }, true)
-window.addEventListener('compositionstart', () => {
+window.addEventListener('compositionstart', e => {
+  compositionTarget=e.target
   compositionEpoch++
   if (composing) return
   composing = true
   channel.postMessage({type:'composing',active:true})
 }, true)
 window.addEventListener('compositionend', () => {
+  compositionTarget=null
   if (!composing) return
   const ended = compositionEpoch
   setTimeout(() => {
@@ -884,10 +1188,12 @@ window.addEventListener('keydown',e=>{
       if(exit){
         e.preventDefault();e.stopImmediatePropagation()
         const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
-        if(undo.takePending?.(mode))undo.addToUndoStack(v)
-        exit()
-        ;(editor as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
-        undo.addToUndoStack(v);flush();return
+        runFormattedHeadingExit(exit,()=>{
+          if(undo.takePending?.(mode))undo.addToUndoStack(v)
+        },()=>{
+          ;(editor as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+          undo.addToUndoStack(v);flush()
+        });return
       }
     }
   }
@@ -895,7 +1201,34 @@ window.addEventListener('keydown',e=>{
 },true)
 window.addEventListener('keyup',()=>{pendingHeadingSplit=undefined},true)
 let nativeQuoteTarget:EventTarget|null=null
+let nativeTaskClear:{witness:EmptyTaskClearWitness;owner:Vditor;epoch:number}|undefined
 window.addEventListener('beforeinput',e=>{
+  if(e.isTrusted&&!e.isComposing&&(e.inputType.startsWith('insert')||e.inputType.startsWith('delete')))captureHistory(e.target)
+  nativeTaskClear=undefined
+  // Chromium can dispatch trusted insertParagraph/insertLineBreak with
+  // isComposing=false after a composing Enter key, before compositionend.
+  // Keep the IME key and candidate text native, but refuse that premature
+  // structural edit in its exact active rich pane (never a toolbar field).
+  if(compositionTarget&&e.target===compositionTarget&&mode!=='sv'&&e.cancelable&&
+      (e.inputType==='insertParagraph'||e.inputType==='insertLineBreak')){
+    const pane=editor?.vditor[mode]?.element
+    if(pane?.isContentEditable&&e.target===pane){
+      nativeQuoteTarget=null;pendingHeadingSplit=undefined
+      e.preventDefault();e.stopImmediatePropagation();return
+    }
+  }
+  if(!composing&&!blocked&&!readOnly&&!reading&&!loading&&editor&&mode!=='sv'){
+    const pane=editor.vditor[mode]?.element
+    const witness=pane&&captureEmptyTaskClear(pane,e)
+    if(witness){
+      nativeTaskClear={witness,owner:editor,epoch}
+      // Preserve a pending *previous* typing group for a complete native
+      // selection without disturbing the browser's static deletion range.
+      // Vditor's rich history captures non-collapsed caret marks on clones.
+      const undo=editor.vditor.undo as typeof editor.vditor.undo & {takePending?:(name:string)=>boolean}
+      if(!getSelection()?.isCollapsed&&undo.takePending?.(mode))undo.addToUndoStack(editor.vditor)
+    }
+  }
   // execCommand('insertText') in the clipboard adapter also emits 'input';
   // only arm for a native typing intention, never for paste/drop.
   nativeQuoteTarget=e.inputType==='insertText'&&e.data==='>'&&!e.isComposing?e.target:null
@@ -903,6 +1236,18 @@ window.addEventListener('beforeinput',e=>{
   else pendingHeadingSplit??=captureHeadingSplit(e.target)
 },true)
 window.addEventListener('input', e => {
+  const cleared=nativeTaskClear;nativeTaskClear=undefined
+  if(cleared&&e instanceof InputEvent&&e.isTrusted&&!e.isComposing&&e.target===cleared.witness.pane&&e.inputType===cleared.witness.inputType&&nativeTaskIsCleared(cleared.witness)){
+    queueMicrotask(()=>{
+      if(editor!==cleared.owner||epoch!==cleared.epoch||blocked||readOnly||reading||loading||composing||mode==='sv'||
+         editor.vditor[mode]?.element!==cleared.witness.pane||!nativeTaskIsCleared(cleared.witness))return
+      // The ordinary spin replaces that LI and owns its own history; only a
+      // retained native checkbox reached the whitespace fast path. Consume
+      // a scheduled native snapshot if any, and record the change once.
+      const undo=editor.vditor.undo as typeof editor.vditor.undo & {takePending?:(name:string)=>boolean}
+      undo.takePending?.(mode);undo.addToUndoStack(editor.vditor)
+    })
+  }
   const quoteTarget=nativeQuoteTarget;nativeQuoteTarget=null
   if(quoteTarget && quoteTarget===e.target && e instanceof InputEvent && e.inputType==='insertText' && e.data==='>' && !e.isComposing &&
     !composing && !readOnly && !blocked && !reading && !loading && mode!=='sv'){
@@ -979,9 +1324,65 @@ for(const type of ['keydown','keyup'] as const)window.addEventListener(type,e=>{
   const v=editor.vditor
   const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
   const mark=()=>{undo?.takePending?.(mode);undo?.addToUndoStack(v)}
-  if(mergeBeforeSoftLines(pane,e.key==='Backspace',mark,html=>mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html))){
-    e.preventDefault();e.stopImmediatePropagation();mark();flush()
+  const decision=planMergeBeforeSoftLines(pane,e.key==='Backspace',html=>mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html))
+  if(decision.kind==='mutation'){
+    e.preventDefault();e.stopImmediatePropagation()
+    if(executeParagraphJoin(decision.plan,mark)){mark();flush()}
   }
+},true)
+function handleCrossFormatting(e:Event,command:string){
+  if(!editor||blocked||readOnly||reading||loading||composing||!e.cancelable)return false
+  const current=editor,v=current.vditor
+  const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+  const mark=()=>{undo.takePending?.(mode);undo.addToUndoStack(v)}
+  const render=(md:string)=>v.lute.RenderJSON(md)
+  if(mode==='sv'){
+    const area=v.sv!.element
+    const plan=planSourceCrossInline(area,command,render)
+    if(plan===undefined)return false
+    e.preventDefault();e.stopImmediatePropagation()
+    if(!plan){current.tip('无法安全格式化跨结构选区，已保留原文。请分段操作。',3500);return true}
+    captureHistory(area);mark();current.setValue(plan.next,false)
+    area.focus({preventScroll:true});area.setSelectionRange(plan.start,plan.end,plan.direction)
+    mark();flush();return true
+  }
+  const pane=v[mode]!.element
+  if(mode==='ir'&&['italic','bold','strike'].includes(command)&&document.getSelection()?.isCollapsed&&pendingIRInline(pane,command,s=>v.lute.Md2VditorIRDOM(s))){
+    e.preventDefault();e.stopImmediatePropagation()
+    const button=root.querySelector('button[data-type="'+command+'"]')
+    button?.classList.toggle('vditor-menu--current',!!(document.getSelection()?.anchorNode?.parentElement?.closest('['+pendingFormatAttr+']')))
+    flush();return true
+  }
+  const plan=planRichCross(pane,mode,command,s=>mode==='ir'?v.lute.Md2VditorIRDOM(s):v.lute.Md2VditorDOM(s),
+    html=>mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html),render)
+  if(plan===undefined)return false
+  e.preventDefault();e.stopImmediatePropagation()
+  if(!plan){current.tip('无法安全格式化跨结构选区，已保留原文。请分段操作。',3500);return true}
+  captureHistory(pane)
+  if(plan(mark)){(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange();mark();flush()}
+  return true
+}
+window.addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229||e.altKey||e.shiftKey||(!e.ctrlKey&&!e.metaKey)||!editor)return
+  const command=({b:'bold',i:'italic'} as Record<string,string>)[e.key.toLowerCase()]
+  if(command&&e.target===editor.vditor[mode]?.element)handleCrossFormatting(e,command)
+},true)
+window.addEventListener('click',e=>{
+  const button=e.target instanceof Element?e.target.closest('#editor .vditor-toolbar button[data-type]'):null
+  const command=button?.getAttribute('data-type')
+  if(command&&['bold','italic','strike','quote'].includes(command))handleCrossFormatting(e,command)
+},true)
+window.addEventListener('keydown',e=>{
+  if(e.key!=='Enter'||!e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.keyCode===229||
+      composing||readOnly||reading||blocked||loading||!editor||!e.cancelable)return
+  const pane=paneForDrop()
+  if(!pane||!(e.target instanceof Node)||!pane.contains(e.target))return
+  const plan=planPlainHardBreak(pane)
+  if(!plan)return
+  const v=editor.vditor,undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+  const mark=()=>{undo.takePending?.(mode);undo.addToUndoStack(v)}
+  e.preventDefault();e.stopImmediatePropagation()
+  if(plan(mark)){mark();flush()}
 },true)
 window.addEventListener('beforeinput',e=>{
   if(!e.isComposing&&(e.inputType==='deleteContentBackward'||e.inputType==='deleteContentForward')&&tocBoundary(e,e.inputType==='deleteContentBackward'))return
@@ -1044,6 +1445,19 @@ for (const name of ['paste', 'drop'] as const) {
     e.preventDefault()
     e.stopImmediatePropagation()
     if (!editor || readOnly || blocked || reading || loading) return
+    // A real Ctrl+V can arrive before compositionend. The ordinary text/SV
+    // fallback would move or duplicate the live candidate. Native popover
+    // fields already own their paste above; scope this guard to the actual
+    // current pane and its composition target, not the deferred flush lock.
+    if(!drop&&compositionTarget instanceof Node&&e.target instanceof Node){
+      const pane=editor.vditor[mode]?.element
+      const candidate=compositionTarget instanceof Element?compositionTarget:compositionTarget.parentElement
+      if(pane&&(mode==='sv'?compositionTarget===pane&&e.target===pane:
+        pane.contains(compositionTarget)&&pane.contains(e.target)&&!candidate?.closest('input,textarea'))){
+        editor.tip('请先完成输入法选词，再粘贴代码。',3200)
+        return
+      }
+    }
     if(!drop && (rejectMixedFenceEdit(e)||folds.protectSelection(e)))return
     if(drop){
       if(composing)return
@@ -1069,19 +1483,29 @@ for (const name of ['paste', 'drop'] as const) {
       const content = data.getData('text/plain')
       if (!content) return
       invalidateUploadIntent()
+      if(!drop&&e.isTrusted)captureHistory(e.target)
+      // Clipboard intent only: capture once, after existing event/selection
+      // protections and drop caret placement. Never reuse after a DOM edit.
+      const richContext=mode==='wysiwyg'||mode==='ir'?resolveRichContext({mode,pane:editor.vditor[mode]!.element,
+        target:e.target,guards:{readOnly,blocked,reading,loading,composing}}):undefined
       if(mode==='wysiwyg'||mode==='ir'){
-        const hazard=lossyCodeClipboard(editor.vditor[mode]!.element,mode,content)
-        if(hazard){
+        const decision=planCodeClipboardHazard(editor.vditor[mode]!.element,mode,content,richContext)
+        if(decision.kind==='rejected'&&decisionConsumes(decision)){
+          const hazard=decision.reason
           editor.tip(hazard==='cell-pipe'?'未更改原文：未转义的竖线会被当成表格分隔符，可能改变相邻单元格。请在分屏源码中用反斜线转义竖线。':hazard==='pipe'?'未更改原文：即时渲染会把这段代码里的竖线当成表格分隔符。请改用所见即所得粘贴，或在分屏源码中转义竖线。':'未更改原文：此模式会改变代码中的 HTML 实体字面值。请切到分屏预览再粘贴。',5000)
           return
         }
       }
 
       if (mode==='wysiwyg'||mode==='ir') {
-        const result=mode==='ir'?pasteImmediateCode(editor.vditor.ir!.element,content,composing):pasteRichCode(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing)
-        if(result!=='other'){
-          if(result==='inserted')flush()
-          else editor.tip(result==='composing'?'请先完成输入法选词，再粘贴代码。':result==='literal'?'未更改原文：此模式无法原样保留这些字符或空格。请切到分屏预览后粘贴。':result==='cross-lines'?'未更改原文：多行粘贴的选区跨越了代码边界。请切到分屏预览后粘贴。':'未更改原文：这段代码含有此模式无法安全保留的 Markdown 标记。请切到分屏预览后粘贴。',5000)
+        const decision=mode==='ir'?planImmediateCodePaste(editor.vditor.ir!.element,content,composing,richContext):planRichCodePaste(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing,richContext)
+        if(decisionConsumes(decision)){
+          if(decision.kind==='mutation'){
+            if(executeClipboardMutation(decision.plan).kind==='completed')flush()
+          }else if(decision.kind==='rejected'){
+            const result=decision.reason
+            editor.tip(result==='composing'?'请先完成输入法选词，再粘贴代码。':result==='literal'?'未更改原文：此模式无法原样保留这些字符或空格。请切到分屏预览后粘贴。':result==='cross-lines'?'未更改原文：多行粘贴的选区跨越了代码边界。请切到分屏预览后粘贴。':'未更改原文：这段代码含有此模式无法安全保留的 Markdown 标记。请切到分屏预览后粘贴。',5000)
+          }
           return
         }
       }
@@ -1091,31 +1515,47 @@ for (const name of ['paste', 'drop'] as const) {
       // browser's rich input machinery. Keep clipboard HTML inert (spreadsheet
       // is already converted to escaped Markdown) and all code guards above.
       if(!composing && (mode==='wysiwyg'||mode==='ir') &&
-         (table||/[\r\n]/.test(content))) {
+         (table||/[\r\n]/.test(content)||singleExplicitEmptyTask(content))) {
         const pane=editor.vditor[mode]!.element
         if(!table){
           const lute=editor.vditor.lute
-          const list=pasteMarkdownList(pane,content,md=>mode==='ir'?lute.Md2VditorIRDOM(md):lute.Md2VditorDOM(md))
-          if(list){
-            if(list==='protected')editor.tip('未改动原文：此处含有特殊格式，请粘贴到普通段落，或使用分屏源码。',3600)
-            else{(editor as Vditor & {localCommitBlockPaste(nodes:HTMLElement[]):void}).localCommitBlockPaste(list);flush()}
+          const decision=planMarkdownListPaste(pane,content,md=>mode==='ir'?lute.Md2VditorIRDOM(md):lute.Md2VditorDOM(md))
+          if(emptyTaskProofFailed){emptyTaskProofFailed=false;editor.tip('未改动原文，无法安全识别剪贴板的空任务，请切换分屏预览粘贴。',4000);return}
+          if(decisionConsumes(decision)){
+            if(decision.kind==='rejected')editor.tip('未改动原文：此处含有特殊格式，请粘贴到普通段落，或使用分屏源码。',3600)
+            else if(decision.kind==='mutation'){
+              const execution=executeClipboardMutation(decision.plan)
+              if(execution.kind==='completed'){
+                ;(editor as Vditor & {localCommitBlockPaste(nodes:HTMLElement[]):void}).localCommitBlockPaste(execution.value);flush()
+              }
+            }
             return
           }
         }
-        const paragraph=wholePasteParagraph(pane)
         const adapter=editor as Vditor & {localInsertMarkdownBlock(md:string,paragraph:HTMLElement,suffix?:string):boolean}
-        const partial=!paragraph&&!table?partialPlainPaste(pane,content):undefined
-        if((paragraph && (table||!data.types.includes('text/html')||simpleClipboardLines(content)) && !/[\u0000\u200b]/.test(table||content) &&
-            adapter.localInsertMarkdownBlock((table||content).replace(/\r\n?/g,'\n'),paragraph)) ||
-           (partial&&adapter.localInsertMarkdownBlock(partial.md,partial.paragraph,partial.suffix))) {
-          flush()
-          return
+        const decision=planMarkdownParagraphPaste(pane,content,table,data.types.includes('text/html'),
+          (md,paragraph,suffix)=>adapter.localInsertMarkdownBlock(md,paragraph,suffix))
+        if(decision.kind==='mutation'){
+          const execution=executeClipboardMutation(decision.plan)
+          if(execution.kind==='stale')return
+          if(execution.value){flush();return}
+          if(emptyTaskProofFailed){emptyTaskProofFailed=false;editor.tip('未改动原文，无法安全识别剪贴板的空任务，请切换分屏预览粘贴。',4000);return}
+          // The existing detached Markdown witness declined this candidate,
+          // without changing the DOM. Preserve the ordinary fallback below.
         }
       }
-      if(table)editor.insertMD(table)
-      else if (mode === 'sv') editor.insertMD(content)
-      else document.execCommand('insertText', false, drop?content:retainCopiedListQuote(content,data,editor.vditor[mode]!.element,mode==='ir'))
-      flush()
+      const fallback:CommandDecision<{md:string;useMarkdown:boolean}> = table?
+        {kind:'mutation',owner:'table',command:'table.pasteSpreadsheet',consume:true,plan:{md:table,useMarkdown:true}}:
+        mode==='sv'?{kind:'mutation',owner:'source',command:'source.paste',consume:true,plan:{md:content,useMarkdown:true}}:
+        {kind:'mutation',owner:'native',command:'native.pasteText',consume:true,plan:{md:drop?content:retainCopiedListQuote(content,data,editor.vditor[mode]!.element,mode==='ir'),useMarkdown:false}}
+      if(fallback.kind==='mutation'){
+        // The textarea already canonicalizes CRLF/CR to LF. Supply that same
+        // insertion before its native setRangeText computes the UTF-16 caret.
+        // Keep clipboard intent/table and the rich/native owners unchanged.
+        if(fallback.plan.useMarkdown)editor.insertMD(mode==='sv'&&fallback.plan.md.includes('\r')?fallback.plan.md.replace(/\r\n?/g,'\n'):fallback.plan.md)
+        else document.execCommand('insertText',false,fallback.plan.md)
+        flush()
+      }
     }
   }, true)
 }

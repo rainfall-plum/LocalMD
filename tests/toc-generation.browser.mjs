@@ -23,6 +23,10 @@ const expected=[
 ]
 const spacer=Array.from({length:20},(_,i)=>'Spacing '+i+' for observable scroll.').join('\n\n')
 const md=['# Doc',...source.map(s=>spacer+'\n\n'+s),spacer,'End'].join('\n\n')+'\n'
+// The expected owned block comes from the independent link oracle above,
+// not from the product generator. All bytes outside this insertion stay exact.
+const toc=['<!-- localmd:toc:start -->','',...expected.map(([title,href],i)=>(i?'  ':'')+'- ['+title.replace(/[_*]/g,'\\$&')+']('+href+')'),'','<!-- localmd:toc:end -->'].join('\n')
+const expectedSource='# Doc\n\n'+toc+'\n\n'+md.slice('# Doc\n'.length)
 const temp=await mkdtemp(path.join(tmpdir(),'localmd-toc-click-')),notes=path.join(temp,'notes')
 const started=performance.now()
 let browser,ctx,service
@@ -43,10 +47,20 @@ try{
   const frame=page.frameLocator('iframe').first(),input=frame.locator('textarea.vditor-sv')
   const button=name=>page.getByRole('button',{name,exact:true})
   await button('分屏预览').click();await input.waitFor()
+  const editorFrame=page.frames().find(f=>f.url().endsWith('/editor.html'))
+  assert.ok(editorFrame,'active source editor frame')
+  const projected=expected=>editorFrame.waitForFunction(text=>Array.from(document.querySelectorAll('textarea.vditor-sv')).some(el=>el.getClientRects().length&&el.value===text),expected,{timeout:10000})
+  await projected(md)
   await button('设置').click();const settings=page.getByRole('dialog',{name:'设置',exact:true})
   await settings.getByRole('tab',{name:'工作区',exact:true}).click();await settings.getByRole('button',{name:'生成或更新目录',exact:true}).click()
   await settings.waitFor({state:'hidden'})
+  // Closing settings does not acknowledge the asynchronous editor checkpoint.
+  // Await the real successful host command and its exact new source projection
+  // before the original marker, link and three-mode navigation assertions.
+  await page.getByText('目录已更新，请在分屏中核对后保存。',{exact:true}).waitFor()
+  await projected(expectedSource)
   await input.evaluate(el=>{if(!el.value.includes('<!-- localmd:toc:start -->'))throw Error('Missing generated TOC')})
+  assert.equal(await input.inputValue(),expectedSource)
   const preview=frame.locator('.vditor-preview>.vditor-reset')
   await preview.locator('ul').first().locator('a').last().waitFor()
   assert.deepEqual(await preview.locator('ul').first().locator('a').evaluateAll(as=>as.map(el=>[el.textContent,el.getAttribute('href')])),expected)

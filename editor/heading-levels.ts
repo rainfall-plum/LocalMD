@@ -1,15 +1,17 @@
 // Source-only, explicit operations. Lute is the Markdown authority; lexical
 // candidates merely provide offsets (RenderJSON does not expose source spans).
+import {createSourceSnapshot,proveSourceRange,validateSourceEdits,applySourceEdits,type SourceSnapshot,type SourceEdit} from './source-proof'
 export type HeadingAction = 'promote' | 'demote' | 'reset'
 type Ast = {Type:string; HeadingLevel?:number; HeadingSetext?:boolean; Data?:string; Children?:Ast[]}
 type Line = {start:number; end:number; next:number; text:string}
 type Candidate = {kind:'atx'|'setext'; level:number; markerStart:number; markerEnd:number; insert:number; line:number; titleLine:number; titleStart:number}
-type Heading = Candidate & {signature:string; id:string; left:string; right:string}
+type Heading = Candidate & {signature:string; id:string; anchor?:{start:number;end:number}; left:string; right:string}
 type Edit = {start:number; end:number; value:string; affinity?:'before'}
+type HeadingEdit=Edit&{expectedBefore:string;witness:string}
 type Parser = (source:string)=>string
 // One accepted baseline per mounted editor. Only the title index and neutral
 // source strings are retained; the full parsed AST is never cached.
-export type HeadingBaselineCache={baseline?:{source:string;items:Heading[];neutral:string}}
+export type HeadingBaselineCache={baseline?:{source:string;dialect?:string;items:Heading[];neutral:string}}
 const uncertain='无法准确定位全部 Markdown 标题，原文未修改；请切换分屏核对。'
 const unsafe='标题的 Markdown 写法不能无损调整，原文未修改；请切换分屏核对。'
 function parse(source:string, render:Parser):Ast {
@@ -78,7 +80,8 @@ function candidates(rows:Line[]) {
   if(out.length>20000)throw Error('标题候选过多，本次未修改原文；请分段处理。')
   return out
 }
-function replace(source:string, edits:Edit[]){
+// Only for disposable probes/neutral identity text, never an editor write.
+function replaceProbe(source:string, edits:Edit[]){
   edits.sort((a,b)=>a.start-b.start||a.end-b.end)
   const parts:string[]=[];let end=0
   for(const e of edits){
@@ -99,13 +102,27 @@ function markerIds(n:Ast, prefix:string):number[]{
   }
   return found
 }
-function locate(source:string, ast:Ast, render:Parser){
+// The real Lute heading body establishes the primary authored ID. A single
+// exact spelling on its verified title row additionally witnesses the source
+// range; two raw occurrences (e.g. a literal code sample plus an anchor) are
+// not guessed. Keep the AST ID even without a range so duplicate IDs cannot
+// become falsely unique when one witness is ambiguous.
+function headingAnchor(snapshot:SourceSnapshot,choice:Candidate,rows:Line[],id:string){
+  if(!id)return
+  const row=rows[choice.titleLine]!,raw='{'+id+'}',from=(choice.kind==='atx'?choice.markerEnd:choice.titleStart)-row.start
+  const offset=row.text.indexOf(raw,from)
+  if(offset<from||row.text.indexOf(raw,offset+1)!==-1)return
+  const range={start:row.start+offset,end:row.start+offset+raw.length}
+  const proof=proveSourceRange(snapshot,range,{confidence:'exact',protection:'clear',witness:'verified-heading-authored-id'},raw)
+  if(proof.ok)return range
+}
+function locate(source:string, ast:Ast, render:Parser,snapshot:SourceSnapshot){
   const original=headings(ast)
   if(!original.length)return {items:[] as Heading[], rows:[] as Line[]}
   const rows=lines(source), choices=candidates(rows)
   let marker='LOCALMDHEADINGPROBE'+crypto.randomUUID().replaceAll('-','')
   while(source.includes(marker))marker='LOCALMDHEADINGPROBE'+crypto.randomUUID().replaceAll('-','')
-  const marked=replace(source,choices.map((c,i)=>({start:c.insert,end:c.insert,value:(c.kind==='atx'?' ':'')+marker+i+'STOP '})))
+  const marked=replaceProbe(source,choices.map((c,i)=>({start:c.insert,end:c.insert,value:(c.kind==='atx'?' ':'')+marker+i+'STOP '})))
   const verified=headings(parse(marked,render)),used=new Set<number>()
   if(verified.length!==original.length)throw Error(uncertain)
   const items:Heading[]=verified.map((n,i)=>{
@@ -113,21 +130,29 @@ function locate(source:string, ast:Ast, render:Parser){
     const possible=markerIds(n,marker).filter(k=>choices[k]?.kind===kind&&choices[k]?.level===old.HeadingLevel)
     if(n.HeadingLevel!==old.HeadingLevel||!!n.HeadingSetext!==!!old.HeadingSetext||possible.length!==1||used.has(possible[0]!))throw Error(uncertain)
     const index=possible[0]!;used.add(index)
-    return {...choices[index]!,signature:JSON.stringify(body(old)),id:body(old).find(c=>c.Type==='NodeHeadingID')?.Data??'',left:'',right:''}
+    const choice=choices[index]!,nodes=body(old),id=nodes.find(c=>c.Type==='NodeHeadingID')?.Data??''
+    return {...choice,signature:JSON.stringify(nodes),id,anchor:headingAnchor(snapshot,choice,rows,id),left:'',right:''}
   })
   if(items.some((h,i)=>i>0&&h.markerStart<=items[i-1]!.markerStart))throw Error(uncertain)
   // Context makes duplicate-title matching safe when a unique adjacent block
   // travels with a heading. Precompute nearest content in two linear passes.
   const occupied=new Set<number>();for(const h of items){occupied.add(h.titleLine);occupied.add(h.line)}
-  const context=(row:Line)=>row.text.trim().slice(0,256)
+  // Bound contextual evidence without confusing equal prefixes for equal
+  // full lines. An over-limit nearest neighbor is UNKNOWN, not permission to
+  // use a more distant row. Short neighbors keep their exact source spelling.
+  const context=(row:Line)=>!row.text.trim()?undefined:row.text.length<=256?row.text:''
   let last='';const before:string[]=[];const after:string[]=[]
-  for(let i=0;i<rows.length;i++){before[i]=last;if(!occupied.has(i)&&context(rows[i]!))last=context(rows[i]!)}
-  last='';for(let i=rows.length-1;i>=0;i--){after[i]=last;if(!occupied.has(i)&&context(rows[i]!))last=context(rows[i]!)}
+  for(let i=0;i<rows.length;i++){
+    before[i]=last;if(!occupied.has(i)){const v=context(rows[i]!);if(v!==undefined)last=v}
+  }
+  last='';for(let i=rows.length-1;i>=0;i--){
+    after[i]=last;if(!occupied.has(i)){const v=context(rows[i]!);if(v!==undefined)last=v}
+  }
   for(const h of items){h.left=before[h.titleLine]??'';h.right=after[h.line]??''}
   return {items,rows}
 }
 function neutral(source:string, items:Heading[], rows:Line[]) {
-  return replace(source,items.map(h=>{
+  return replaceProbe(source,items.map(h=>{
     if(h.kind==='setext')return {start:rows[h.line]!.start,end:rows[h.line]!.next,value:''}
     // Drop only the opening delimiter and its separator, leaving body and all
     // surrounding source intact. A level-only history has the same neutral text.
@@ -148,11 +173,11 @@ function matchBaseline(current:Heading[], prior:Heading[], sameSourceContext:boo
   }
   // A unique authored anchor survives text changes and moves. Duplicate IDs
   // are not identifiers. Unique exact title ASTs ignore the level itself.
-  function unique(key:(h:Heading)=>string, all=false){
+  function unique(key:(h:Heading)=>string, all=false,prove?:(a:Heading,b:Heading)=>boolean){
     const a=bucket(all?current:current.filter(h=>!levels.has(h)),key),b=bucket(all?prior:prior.filter(h=>!used.has(h)),key)
-    for(const [k,now] of a){const old=b.get(k);if(now.length===1&&old?.length===1&&!levels.has(now[0]!)&&!used.has(old[0]!))take(now[0]!,old[0]!)}
+    for(const [k,now] of a){const old=b.get(k);if(now.length===1&&old?.length===1&&!levels.has(now[0]!)&&!used.has(old[0]!)&&(!prove||prove(now[0]!,old[0]!)))take(now[0]!,old[0]!)}
   }
-  unique(h=>h.id,true)
+  unique(h=>h.id,true,(a,b)=>!!a.anchor&&!!b.anchor)
   unique(h=>h.signature,true)
   // Only bidirectionally unique matches, not the first duplicate in a bucket.
   // Never accidentally reuse a former title just because an earlier duplicate
@@ -166,52 +191,93 @@ function matchBaseline(current:Heading[], prior:Heading[], sameSourceContext:boo
   unique(h=>h.left&&h.right?JSON.stringify([h.left,h.right]):'')
   return levels
 }
-function levelEdits(source:string, rows:Line[], h:Heading, level:number):Edit[] {
+function levelEdits(source:string, rows:Line[], h:Heading, level:number):HeadingEdit[] {
   if(h.level===level)return []
-  if(h.kind==='atx')return [{start:h.markerStart,end:h.markerEnd,value:'#'.repeat(level)}]
-  if(level<=2)return [{start:h.markerStart,end:h.markerEnd,value:(level===1?'=':'-').repeat(h.markerEnd-h.markerStart)}]
+  const row=rows[h.line]!, title=rows[h.titleLine]!, width=h.markerEnd-h.markerStart
+  const marker=h.kind==='atx'?'#'.repeat(h.level):(h.level===1?'=':'-').repeat(width)
+  if(h.markerStart<row.start||h.markerEnd>row.end||width<=0||source.slice(h.markerStart,h.markerEnd)!==marker||
+    (h.kind==='atx'?h.titleLine!==h.line||h.titleStart!==h.markerEnd:
+      h.titleLine!==h.line-1||h.titleStart<title.start||h.titleStart>=title.end))throw Error(uncertain)
+  const edit=(start:number,end:number,value:string,expectedBefore:string,witness:string,affinity?:'before'):HeadingEdit=>{
+    // This command changes the heading delimiter, not the authored anchor.
+    if(h.anchor&&start<h.anchor.end&&h.anchor.start<end)throw Error(uncertain)
+    return {start,end,value,expectedBefore,witness,affinity}
+  }
+  if(h.kind==='atx')return [edit(h.markerStart,h.markerEnd,'#'.repeat(level),marker,'verified-atx-heading-marker')]
+  if(level<=2)return [edit(h.markerStart,h.markerEnd,(level===1?'=':'-').repeat(width),marker,'verified-setext-underline-marker')]
   // A single-line Setext heading has an exact ATX representation. The full
   // AST check below rejects multiline or otherwise non-equivalent conversions.
-  const title=rows[h.titleLine]!, underline=rows[h.line]!
-  // If a Setext title ends in a literal detached #, an explicit closing #
-  // keeps the preceding hash literal. The AST still verifies its content.
+  const underline=row
   const raw=source.slice(h.titleStart,title.end), closing=/(^|[ \t]+)(#+)([ \t]*)$/.exec(raw)
   const endOfFile=underline.next===source.length&&underline.end===source.length
-  const result:Edit[]=[{start:h.titleStart,end:h.titleStart,value:'#'.repeat(level)+' '},{start:endOfFile?title.end:underline.start,end:underline.next,value:''}]
-  if(closing)result.push({start:title.end,end:title.end,value:' #',affinity:'before'})
+  const deletionStart=endOfFile?title.end:underline.start
+  // The verified underline row (plus its preceding EOL only at EOF) is the
+  // only removal. Preserve container prefix, title/ID bytes and all other
+  // EOLs. Actual non-equivalent container conversions fail the AST check.
+  const result:HeadingEdit[]=[edit(h.titleStart,h.titleStart,'#'.repeat(level)+' ','','verified-setext-title-prefix'),
+    edit(deletionStart,underline.next,'',source.slice(deletionStart,underline.next),'verified-setext-underline-row')]
+  if(closing)result.push(edit(title.end,title.end,' #','','verified-setext-literal-terminal-hash','before'))
   return result
 }
-export function changeHeadingLevels(source:string,baseline:string|undefined,action:HeadingAction,render:Parser,cache?:HeadingBaselineCache) {
+function applyHeadingEdits(snapshot:SourceSnapshot,edits:HeadingEdit[]){
+  // mapPosition consumes the exact same original-coordinate ordering. The
+  // public proof checks all edits against one clean snapshot before composing
+  // the text; no partial replacement on a stale, overlapping or invalid edit.
+  edits.sort((a,b)=>a.start-b.start||a.end-b.end)
+  const confirmed:SourceEdit[]=[]
+  for(const e of edits){
+    const proof=proveSourceRange(snapshot,{start:e.start,end:e.end},{confidence:'exact',protection:'clear',witness:e.witness},e.expectedBefore)
+    if(!proof.ok)throw Error(uncertain)
+    confirmed.push({proof:proof.proof,insert:e.value})
+  }
+  const applied=applySourceEdits(snapshot,confirmed)
+  if(!applied.ok)throw Error(uncertain)
+  return applied.text
+}
+export function changeHeadingLevels(source:string,baseline:string|undefined,action:HeadingAction,render:Parser,cache?:HeadingBaselineCache,snapshot:SourceSnapshot=createSourceSnapshot(source)) {
   if(source.length>8*1024*1024 || (baseline?.length??0)>8*1024*1024)throw Error('文档超出标题调整的处理上限，原文未修改。')
+  if(snapshot.source!==source)throw Error(uncertain)
+  // Pin the operation's starting revision before any parser callback. This is
+  // an exact zero-width revision witness only; it is never a source edit.
+  const witnessed=proveSourceRange(snapshot,{start:0,end:0},
+    {confidence:'exact',protection:'clear',witness:'heading-operation-source-revision'},'')
+  if(!witnessed.ok)throw Error(uncertain)
+  const verifySource=()=>{
+    if(snapshot.source!==source||!validateSourceEdits(snapshot,[{proof:witnessed.proof,insert:''}]).ok)throw Error(uncertain)
+  }
   // With no source difference, reset cannot change a heading. No parser or
   // draft work is needed; levels are consumed only for changed operations.
-  if(action==='reset'&&baseline===source)return {text:source,changed:0,unmatched:0,levels:[] as number[],beforeLevels:[] as number[],directAtx:false,mapPosition:(offset:number)=>offset}
-  const original=parse(source,render), {items,rows}=locate(source,original,render)
+  if(action==='reset'&&baseline===source)return {text:source,sourceSnapshot:snapshot,changed:0,unmatched:0,levels:[] as number[],beforeLevels:[] as number[],directAtx:false,mapPosition:(offset:number)=>offset}
+  const original=parse(source,render), {items,rows}=locate(source,original,render,snapshot)
+  verifySource()
   const beforeLevels=items.map(h=>h.level)
-  if(!items.length)return {text:source,changed:0,unmatched:0,levels:[] as number[],beforeLevels,directAtx:false,mapPosition:(offset:number)=>offset}
+  if(!items.length)return {text:source,sourceSnapshot:snapshot,changed:0,unmatched:0,levels:[] as number[],beforeLevels,directAtx:false,mapPosition:(offset:number)=>offset}
   // Filling the existing accepted baseline index avoids parsing it again on
   // a subsequent explicit reset, without adding any work to normal typing.
-  if(cache&&cache.baseline?.source!==baseline)cache.baseline=undefined
-  const makeIndex=(text:string,located:{items:Heading[];rows:Line[]})=>({source:text,items:located.items,neutral:neutral(text,located.items,located.rows)})
+  const dialect='scope' in snapshot?snapshot.revision?.dialect:snapshot.dialect
+  if(cache&&(cache.baseline?.source!==baseline||cache.baseline?.dialect!==dialect))cache.baseline=undefined
+  const makeIndex=(text:string,located:{items:Heading[];rows:Line[]})=>({source:text,dialect,items:located.items,neutral:neutral(text,located.items,located.rows)})
   const remember=(entry:ReturnType<typeof makeIndex>)=>{if(cache&&entry.source.length<=1024*1024)cache.baseline=entry;return entry}
   if(cache&&source===baseline&&source.length<=1024*1024&&!cache.baseline)remember(makeIndex(source,{items,rows}))
   let matches:Map<Heading,number>|undefined
   if(action==='reset'){
     const text=baseline??''
-    const saved=cache?.baseline?.source===text?cache.baseline:remember(makeIndex(text,locate(text,parse(text,render),render)))
+    const saved=cache?.baseline?.source===text?cache.baseline:remember(makeIndex(text,locate(text,parse(text,render),render,createSourceSnapshot(text,{dialect}))))
     matches=matchBaseline(items,saved.items,neutral(source,items,rows)===saved.neutral)
   }
-  let changed=0,unmatched=0,directAtx=true;const target:number[]=[],edits:Edit[]=[]
+  let changed=0,unmatched=0,directAtx=true;const target:number[]=[],edits:HeadingEdit[]=[]
   for(const h of items){
     const level=action==='reset'?matches!.get(h):Math.min(6,Math.max(1,h.level+(action==='promote'?-1:1)))
     if(level===undefined)unmatched++
     target.push(level??h.level)
     if(level!==undefined&&h.level!==level){changed++;if(h.kind!=='atx')directAtx=false;edits.push(...levelEdits(source,rows,h,level))}
   }
-  if(!edits.length)return {text:source,changed,unmatched,levels:target,beforeLevels,directAtx:false,mapPosition:(offset:number)=>offset}
-  const next=replace(source,edits), parsed=parse(next,render), nextHeadings=headings(parsed)
+  verifySource()
+  if(!edits.length)return {text:source,sourceSnapshot:snapshot,changed,unmatched,levels:target,beforeLevels,directAtx:false,mapPosition:(offset:number)=>offset}
+  const next=applyHeadingEdits(snapshot,edits), parsed=parse(next,render), nextHeadings=headings(parsed)
   if(nextHeadings.length!==target.length||nextHeadings.some((h,i)=>h.HeadingLevel!==target[i])||semantic(parsed)!==semantic(original))throw Error(unsafe)
-  return {text:next,changed,unmatched,levels:target,beforeLevels,directAtx,mapPosition(offset:number){let delta=0;for(const e of edits){if(offset<e.start||(offset===e.start&&e.affinity==='before'))break;if(offset<e.end)return e.start+delta+Math.min(offset-e.start,e.value.length);delta+=e.value.length-(e.end-e.start)}return offset+delta}}
+  verifySource()
+  return {text:next,sourceSnapshot:snapshot,changed,unmatched,levels:target,beforeLevels,directAtx,mapPosition(offset:number){let delta=0;for(const e of edits){if(offset<e.start||(offset===e.start&&e.affinity==='before'))break;if(offset<e.end)return e.start+delta+Math.min(offset-e.start,e.value.length);delta+=e.value.length-(e.end-e.start)}return offset+delta}}
 }
 
 // Check a rich editor's local DOM update against its own pre-command serialization.

@@ -76,6 +76,11 @@ try{
     // Keyboard category changes retain the live receipt; no loss of actionable feedback.
     await tab('文档目录').click();await p.keyboard.press('Home')
     await panel('外观').waitFor();check(tag+' Home goes to appearance with focus and does not suppress unrelated view',await active(tab('外观'))&&await outer.isVisible()&&!(await inline.isVisible()))
+    const tabs=dlg.getByRole('tablist',{name:'设置分类',exact:true})
+    assert.equal(await tabs.getAttribute('aria-orientation'),w>640?'vertical':'horizontal')
+    assert.deepEqual(await tabs.getByRole('tab').allTextContents(),['外观','编辑区宽度','编辑与保存','工作区','文档目录','存储与维护','局域网与服务'])
+    await p.keyboard.press(w>640?'ArrowDown':'ArrowRight')
+    await panel('编辑区宽度').waitFor();check(tag+' directional focus reaches editor width first with receipt still available',await active(tab('编辑区宽度'))&&await tab('编辑区宽度').getAttribute('aria-selected')==='true'&&await outer.isVisible()&&!(await inline.isVisible()))
     await p.keyboard.press(w>640?'ArrowDown':'ArrowRight')
     await panel('编辑与保存').waitFor();check(tag+' directional focus reaches next category',await active(tab('编辑与保存')))
     await tab('文档目录').click();await retry.waitFor()

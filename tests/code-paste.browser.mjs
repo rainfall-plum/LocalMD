@@ -2,6 +2,7 @@
 // headless Chrome owns its clipboard; never use the person's OS clipboard/notes.
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
+import {createHash} from 'node:crypto'
 import {mkdtemp,mkdir,readFile,rm,writeFile,utimes} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
@@ -52,7 +53,7 @@ try{
     try{await page.mouse.move(viewport.x+to[0],viewport.y+to[1],{steps:8})}finally{await page.mouse.up()}
     assert.equal(await code.evaluate(()=>getSelection().toString()),needle)
   }
-  async function saveExpect(name,expected){const save=page.waitForResponse(r=>r.url().endsWith('/content')&&r.request().method()==='PUT'&&r.ok(),{timeout:4500});await page.keyboard.press('Control+s');await save;assert.deepEqual(await readFile(path.join(notes,name)),bytes(expected))}
+  async function saveExpect(name,expected){const save=page.waitForResponse(r=>r.url().endsWith('/content')&&r.request().method()==='PUT'&&r.ok(),{timeout:4500});await page.keyboard.press('Control+s');assert.equal(await (await save).finished(),null);assert.deepEqual(await readFile(path.join(notes,name)),bytes(expected))}
   const rows=[['block.md',true,'ONE\nTWO'],['inline.md',false,'甲\n乙']]
   for(const [name,block,incoming] of rows){
     console.log('start '+name);await open(name);await selectCode('MASK',block)
@@ -119,10 +120,57 @@ try{
   const img=path.join(dir,'qa-dot.png')
   await sharp({create:{width:2,height:2,channels:3,background:'#ccc'}}).png().toFile(img)
   await dropOn('TEXT','',img);await pane.locator('img[alt="qa-dot"]').waitFor({state:'attached'})
-  const imageSave=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.ok())
-  await page.keyboard.press('Control+s');await imageSave
-  const imageSource=(await readFile(path.join(notes,'drop.md'))).toString('utf8')
-  assert.match(imageSource,/COPY!\[qa-dot\]\([^)]+\)TEXT/);assert.ok(imageSource.includes('D2MASK'));assert.ok(imageSource.includes('END_SENTINEL'))
+  // An ordinary top-level text paragraph is split around a standalone image,
+  // not converted to one mixed inline paragraph. The current policy places
+  // the caret in the following editable paragraph, preserving both sides.
+  const imgBytes=await readFile(img),sha=createHash('sha256').update(imgBytes).digest('hex')
+  const imagePath='../images/'+sha.slice(0,2)+'/'+sha+'.png'
+  const imageExpected=current.replace('Unrelated COPYTEXT','Unrelated COPY\n\n![qa-dot]('+imagePath+')\n\nTEXT')
+  assert.notEqual(imageExpected,current)
+  const imageAsset=path.join(cfg.storage.imageDir,sha.slice(0,2),sha+'.png')
+  async function verifyImage(withCaret=false){
+    // Sanitization intentionally removes src until the authorized image
+    // request completes. The visible alt placeholder is not a decoded image.
+    // Wait for this exact authored reference's Blob, then keep the real
+    // decode and every existing layout, caret, disk and reopen assertion.
+    const image=pane.locator('img[alt="qa-dot"]').and(pane.locator('img[data-lmd-src="'+imagePath+'"][src^="blob:"]'))
+    await image.waitFor({state:'visible'})
+    const result=await image.evaluate(async (img,expectedPath)=>{
+      await img.decode()
+      if(img.getAttribute('data-lmd-src')!==expectedPath||!img.getAttribute('src')?.startsWith('blob:')||
+         img.currentSrc!==img.getAttribute('src')||img.hasAttribute('data-lmd-image-error'))
+        throw Error('Expected the authorized original image Blob after decoding')
+      const parent=img.closest('p'),clean=el=>el?.textContent?.replaceAll('\u200b','').trim()
+      const selection=getSelection(),caret=selection?.anchorNode
+      return {
+        tag:parent?.tagName,standalone:parent?.hasAttribute('data-lmd-standalone-image'),
+        imageCount:parent?.querySelectorAll('img').length,text:clean(parent),
+        previous:[parent?.previousElementSibling?.tagName,clean(parent?.previousElementSibling)],
+        next:[parent?.nextElementSibling?.tagName,clean(parent?.nextElementSibling)],
+        direct:parent?.parentElement?.classList.contains('vditor-reset'),
+        size:[img.naturalWidth,img.naturalHeight],
+        caretBelow:selection?.isCollapsed&&parent?.nextElementSibling?.contains(caret)
+      }
+    },imagePath)
+    assert.deepEqual({...result,caretBelow:undefined},{
+      tag:'P',standalone:true,imageCount:1,text:'',
+      previous:['P','Unrelated COPY'],next:['P','TEXT'],direct:true,size:[2,2],caretBelow:undefined
+    })
+    if(withCaret)assert.equal(result.caretBelow,true)
+    assert.deepEqual(await readFile(imageAsset),imgBytes)
+  }
+  await verifyImage(true)
+  // Manual mode must not write the original while the image is imported.
+  assert.deepEqual(await readFile(path.join(notes,'drop.md')),bytes(current))
+  await saveExpect('drop.md',imageExpected)
+  // Whole-file equality above checks the exact BOM, CRLF, all code lines,
+  // both text fragments and all following Markdown, beyond mere substring checks.
+  await page.reload();await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+  await verifyImage()
+  await page.getByRole('button',{name:'分屏预览',exact:true}).click()
+  assert.equal(await f.locator('textarea.vditor-sv:visible').inputValue(),imageExpected)
+  assert.deepEqual(await readFile(path.join(notes,'drop.md')),bytes(imageExpected))
+  console.log('PASS independent picture block, original prefix/suffix, caret, exact asset, saved bytes and reopened source')
 
   console.log('protected unsafe cross-code multiline selection without changing source')
   console.log('PASS real Chrome clipboard: inline and fenced selections, multiline paste, Ctrl+S / undo / redo / reopen, exact original boundaries')

@@ -5,14 +5,14 @@ import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
 import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
 import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Mode, type Session } from './api'
-import { BufferDoc, closingLeaseMessage, releaseClosingTicket, type ClosingLeaseResult, type ClosingLeaseTicket } from './BufferDoc'
+import { BufferDoc, checkpointEditor, closingLeaseMessage, releaseClosingTicket, type ClosingLeaseResult, type ClosingLeaseTicket } from './BufferDoc'
 import type { ActiveRenameProof } from '../src/contracts'
 import {isNestedOrderedMarkers,type NestedOrderedMarkers} from '../shared/listMarkerStyle'
 import { asBool, readPref, tryWritePref } from './navPrefs'
 export { BufferDoc } from './BufferDoc'
 
 type PendingClosingLease={ticket:ClosingLeaseTicket;until:number;pending?:Promise<ClosingLeaseResult>}
-type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number }
+type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string; docId?: string; epoch?: number; revision?:string }
 export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'images' | 'settings'
 export type FileReceipt = {label:string;file?:Entry}
 export type Notice = { text: string; error: boolean; file?: Entry; receipt?: FileReceipt; catalogRetry?: 'available'|'pending' }
@@ -273,6 +273,7 @@ class Workspace {
   private seq = -1
   private instance = ''
   private pendingEntries = new Map<string, Entry>()
+  private pendingEntryEvents = new Map<string,{instanceId:string;seq:number}|null>()
   private applyDelta(data: DiskEvent) {
     const id=data.docId
     if (!id || !data.rootId || !data.path || !data.access || !data.mtimeNs || data.size===undefined) return false
@@ -280,6 +281,8 @@ class Workspace {
     const current=this.catalog.docs.find(d=>d.docId===id)
     // New paths may include new ancestors or permission changes. Reconcile those in one batch.
     if(!current || current.rootId!==rootId || current.path!==path || current.access!==access || data.generatedIndex!==current.generatedIndex || data.generatedFolderId!==current.generatedFolderId || data.generatedIndexIssue!==current.generatedIndexIssue)return false
+    // A coalesced catalog group is not a unique save receipt.
+    this.pendingEntryEvents.set(id,this.pendingEntries.has(id)?null:{instanceId:data.instanceId,seq:data.seq})
     this.pendingEntries.set(id,{...current,docId:id,rootId,path,access,mtimeNs,size})
     if(this.pendingEntries.size===1)window.setTimeout(()=>{
       if(!this.pendingEntries.size)return
@@ -287,9 +290,9 @@ class Workspace {
       docs.sort((a,b)=>a.mtimeNs===b.mtimeNs?a.rootId.localeCompare(b.rootId,'en')||a.path.localeCompare(b.path,'en'):BigInt(a.mtimeNs)>BigInt(b.mtimeNs)?-1:1)
       for(const tab of this.tabs) {
         const fresh=this.pendingEntries.get(tab.id)
-        if(fresh){tab.file=fresh;void tab.check()}
+        if(fresh){const event=this.pendingEntryEvents.get(tab.id)??undefined;tab.file=fresh;void tab.checkCatalogEntry(fresh,event)}
       }
-      this.pendingEntries.clear()
+      this.pendingEntries.clear();this.pendingEntryEvents.clear()
       this.catalog={...this.catalog,docs}
       this.syncDirectoryHistory();this.syncActiveTitle();this.update()
     },100)
@@ -316,6 +319,7 @@ class Workspace {
           this.online = false
           this.eventStreamInterrupted = true
           this.eventSessionExpired = expired
+          for(const doc of this.tabs)doc.onHistoryStreamInterrupted()
           this.update()
         },
         message: event => {
@@ -333,7 +337,7 @@ class Workspace {
           if (data.type === 'lease.revoked') {
             doc?.onLeaseRevoked(data.epoch)
           } else {
-            if (data.type === 'doc.changed') {void doc?.check();return}
+            if (data.type === 'doc.changed') {doc?.onDiskChanged(data.revision,{instanceId:data.instanceId,seq:data.seq,continuous});return}
             if (continuous && data.type==='catalog.upsert' && this.applyDelta(data))return
             this.scheduleCatalog()
           }
@@ -434,7 +438,7 @@ class Workspace {
     if(this.instance===catalog.instanceId && this.seq>catalog.eventSeq)this.scheduleCatalog()
     this.seq=catalog.eventSeq
     this.instance=catalog.instanceId
-    this.pendingEntries.clear()
+    this.pendingEntries.clear();this.pendingEntryEvents.clear()
     const previous = new Set(this.catalog.docs.map(item => item.docId))
     this.catalog = catalog
     const byId = new Map(catalog.docs.map(item => [item.docId, item]))
@@ -515,16 +519,25 @@ class Workspace {
       else from.push(file.docId)
     }finally{this.navigating=false;this.update()}
   }
-  makeToc() {
+  async makeToc() {
     const d=this.active
     if(!d?.editable||d.composing||d.uploading)return
+    const command=d.beginTocCommand()
+    if(!command)return this.notify('文档正在处理其他操作，请稍后更新目录。',true)
+    let accepted=false
     try{
+      // The host settings dialog does not own the live editor selection.
+      // Checkpoint pending input before calculating a replacement TOC.
+      if(document.querySelector('iframe.lmd-editor,textarea.lmd-source'))await checkpointEditor(d.id)
+      if(!command.current())return this.notify('活动文档或编辑权限已变化，未更新目录。',true)
       const next=generateContents(d.text)
-      if(next===d.text)return this.notify('目录已是最新')
+      if(next===d.text){accepted=true;return this.notify('目录已是最新')}
       d.mode='sv'
-      d.edit(next,true)
-      this.notify('目录已更新，请在分屏中核对后保存。')
+      d.edit(next,true,'toc')
+      accepted=d.text===next
+      if(accepted)this.notify('目录已更新，请在分屏中核对后保存。')
     }catch(error){this.notify(message(error),true)}
+    finally{command.finish(accepted)}
   }
   async jump(file:Entry,line:number,match:string,mode:Mode='wysiwyg',column?:number){
     // An explicit target need not wait for the independent edit-lease handshake.
@@ -778,7 +791,7 @@ class Workspace {
       // live BufferDoc or select another tab; an older outstanding GET must
       // not restore the stale name before the next full catalog refresh.
       this.refreshSeq++
-      this.pendingEntries.delete(id!)
+      this.pendingEntries.delete(id!);this.pendingEntryEvents.delete(id!)
       opened.file=entry
       this.catalog={...this.catalog,docs:this.catalog.docs.map(f=>f.docId===entry.docId?entry:f)}
       this.closedFiles=this.closedFiles.map(f=>f.docId===entry.docId?entry:f)

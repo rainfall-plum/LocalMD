@@ -125,6 +125,12 @@
   position:fixed;z-index:12;left:var(--lmd-strip-x,6px)!important;top:var(--lmd-strip-y,6px)!important;
 }
 #editor .vditor-panel--none[data-lmd-action-strip][data-lmd-outside]{visibility:hidden}
+/* A fixed auto-width strip can shrink at the old x on resize and wrap
+   after measuring. Only real task strips use a stable complete row; the
+   task placement policy hides it if that intrinsic row cannot fit. */
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-task-strip][data-lmd-action-strip]{
+  width:max-content;max-width:none;flex-wrap:nowrap;
+}
 
 /* Always keep the language trigger reachable if the host toolbar wraps. */
 @media(max-height:220px) {

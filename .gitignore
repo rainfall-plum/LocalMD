@@ -8,3 +8,4 @@ test-results/
 playwright-report/
 /localmd-shares.yaml
 /notes/文档模板/
+/.npmcache/

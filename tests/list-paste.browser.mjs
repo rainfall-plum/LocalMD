@@ -1,5 +1,6 @@
 // Real clipboard Ctrl+V, disk saves, optional undo/redo/reopen. Synthetic BOM/CRLF fixtures only.
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -55,8 +56,36 @@ try{
    if(c.rich)await p.evaluate(async text=>navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob([text],{type:'text/plain'}),'text/html':new Blob(['<p>'+text+'</p>'],{type:'text/html'})})]),c.paste);else await p.evaluate(text=>navigator.clipboard.writeText(text),c.paste);
    const start=performance.now();await p.keyboard.press('Control+v');rec.keyMs=Math.round(performance.now()-start);await p.waitForTimeout(300);rec.trusted=await iframe().evaluate(()=>window.pl);assert(rec.trusted.includes(true))
    const rendered=f.locator(m==='sv'?'.vditor-preview > .vditor-reset':'.vditor-'+m+' > .vditor-reset:visible');rec.list=await rendered.evaluate(el=>[...el.querySelectorAll('li')].map(li=>[li.parentElement.tagName,li.textContent.trim().slice(0,100)]));
-   const save=async()=>{const resp=p.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.ok(),{timeout:2500}).catch(()=>null);await p.keyboard.press('Control+s');await resp;const b=await fs.readFile(file), t=decode(b);assert.deepEqual(b,c.id==='empty-doc'?Buffer.from('\ufeff'+t):bytes(t),'BOM and original EOL convention on disk');return t}
-   rec.disk=await save();rec.keys=await iframe().evaluate(()=>window.klog);assert(rec.keys.some(a=>a[1]));assert(rec.disk.startsWith(guardBefore(c))&&rec.disk.endsWith(guardAfter(c)),'untouched outer text changed')
+   // A slow response is not a successful save, nor proof that Ctrl+Z
+   // failed. Correlate the actual key with this document's exact request,
+   // wait for the durable HTTP confirmation and only then read file bytes.
+   // The fixture's finite timeout is not a product latency assertion.
+   rec.saveReceipts=[]
+   const contentUrl=svc.origin+'/api/docs/'+encodeURIComponent(id)+'/content'
+   const isContent=q=>q.method()==='PUT'&&q.url()===contentUrl
+   const save=async(label,expected)=>{
+    const start=performance.now(),receipt={label};rec.saveReceipts.push(receipt)
+    const elapsed=()=>Math.round(performance.now()-start)
+    const [request,response]=await Promise.all([
+     p.waitForRequest(isContent,{timeout:12000}).then(q=>{receipt.requestMs=elapsed();return q}),
+     p.waitForResponse(r=>isContent(r.request()),{timeout:12000}).then(r=>{receipt.responseMs=elapsed();receipt.status=r.status();return r}),
+     p.keyboard.press('Control+s')
+    ])
+    assert.equal(response.request(),request,label+' receipt must match this key request')
+    const submitted=request.postDataJSON().text
+    assert.equal(typeof submitted,'string',label+' save body')
+    receipt.textBytes=Buffer.byteLength(submitted);receipt.textSha256=createHash('sha256').update(submitted).digest('hex')
+    assert.equal(response.status(),200,label+' save status')
+    assert.equal(await response.finished(),null,label+' save response completion')
+    receipt.finishedMs=elapsed()
+    assert.ok(expected(submitted),label+' unexpected requested Markdown')
+    const b=await fs.readFile(file),t=decode(b)
+    assert.equal(t,submitted,label+' disk text must equal confirmed request')
+    assert.deepEqual(b,c.id==='empty-doc'?Buffer.from('\ufeff'+t):bytes(t),'BOM and original EOL convention on disk')
+    receipt.diskMs=elapsed()
+    return t
+   }
+   rec.disk=await save('paste',text=>text!==raw&&text.startsWith(guardBefore(c))&&text.endsWith(guardAfter(c)));rec.keys=await iframe().evaluate(()=>window.klog);assert(rec.keys.some(a=>a[1]));assert(rec.disk.startsWith(guardBefore(c))&&rec.disk.endsWith(guardAfter(c)),'untouched outer text changed')
    rec.sourceBytes=bytes(raw).length;rec.body=rec.disk.slice(guardBefore(c).length,rec.disk.length-guardAfter(c).length)
    if(!process.env.OBSERVE){
     const normalized=c.paste.replace(/\r\n?/g,'\n'), payload=normalized.replace(/^\ufeff/,'')
@@ -72,7 +101,7 @@ try{
       const canon=t=>t.replace(/^( *[-*+] \[)X(\] )/gm,'$1x$2').replace(/^( *)[+*] /gm,'$1- ');assert.equal(canon(rec.body),canon(expected),'pasted Markdown, both neighbors and list structure on disk')
     }
    }
-   if(process.env.DEEP!=='0' && rec.disk!==raw && c.id!=='blank-after-enter'){await p.keyboard.press('Control+z');await p.waitForTimeout(220);const undone=await save();if(m!=='sv'&&c.id==='codeblock')assert.equal(undone.replaceAll('~~~',String.fromCharCode(96).repeat(3)),raw.replaceAll('~~~',String.fromCharCode(96).repeat(3)),'undo fenced marker conversion');else if(c.id==='empty-doc')assert.equal(undone.trim(),'','undo empty');else assert.equal(undone,raw,'undo bytes');await p.keyboard.press('Control+y');await p.waitForTimeout(220);assert.equal(await save(),rec.disk,'redo bytes');await p.reload();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();await p.getByRole('button',{name:names.sv,exact:true}).click();const ta=p.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible');await ta.waitFor();assert.equal(await ta.inputValue(),rec.disk,'reopen');rec.history=true}
+   if(process.env.DEEP!=='0' && rec.disk!==raw && c.id!=='blank-after-enter'){await p.keyboard.press('Control+z');await p.waitForTimeout(220);const undone=await save('undo',text=>m!=='sv'&&c.id==='codeblock'?text.replaceAll('~~~',String.fromCharCode(96).repeat(3))===raw.replaceAll('~~~',String.fromCharCode(96).repeat(3)):c.id==='empty-doc'?text.trim()==='':text===raw);if(m!=='sv'&&c.id==='codeblock')assert.equal(undone.replaceAll('~~~',String.fromCharCode(96).repeat(3)),raw.replaceAll('~~~',String.fromCharCode(96).repeat(3)),'undo fenced marker conversion');else if(c.id==='empty-doc')assert.equal(undone.trim(),'','undo empty');else assert.equal(undone,raw,'undo bytes');await p.keyboard.press('Control+y');await p.waitForTimeout(220);assert.equal(await save('redo',text=>text===rec.disk),rec.disk,'redo bytes');await p.reload();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();await p.getByRole('button',{name:names.sv,exact:true}).click();const ta=p.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible');await ta.waitFor();assert.equal(await ta.inputValue(),rec.disk,'reopen');rec.history=true}
    rec.pass=true;if(c.id==='long-doc'){rec.savedBytes=bytes(rec.disk).length;delete rec.disk}
   }catch(e){rec.host=await p.locator('body').innerText().then(t=>t.slice(-500)).catch(()=>null);rec.error=String(e.message).slice(0,350);rec.actual=decode(await fs.readFile(file))}
   finally{await p.close();console.log(title,rec.pass?'PASS':JSON.stringify([rec.body,rec.error]));if(evidence)await fs.writeFile(evidence,JSON.stringify(report,null,2))}

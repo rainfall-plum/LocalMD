@@ -2,3 +2,6 @@
 tests/fixtures/*.md text eol=lf
 scripts/welcome.md text eol=lf
 templates/zh-CN/*.md text eol=lf
+
+# Preserve exact upstream license bytes, including its published whitespace.
+editor/third-party/lute-1.7.6/LICENSE -text -whitespace

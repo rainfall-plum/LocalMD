@@ -83,6 +83,29 @@ export function resolveHeading(fragment:string,headings:HTMLElement[]) {
   return headings[items.findIndex(h=>headingKey(h.title)===value)]
 }
 
+// The offline preview sanitizer intentionally removes Lute’s id/name targets.
+// Reconstruct only the two generated link shapes, using surviving reciprocal
+// hrefs within this exact pane. Numbering is by definition order, not position.
+// Duplicate references have occurrence suffixes (:2, :3, ...). Never use
+// user text as a selector or restore window-named DOM properties.
+function footnoteJump(origin:HTMLAnchorElement,area:HTMLElement):{target?:HTMLElement}|undefined {
+  const href=origin.getAttribute('href')??''
+  const forward=origin.matches('sup.footnotes-ref > a[href]')&&/^#footnotes-def-([1-9]\d*)$/.exec(href)
+  const backward=origin.matches('a.vditor-footnotes__goto-ref')&&/^#footnotes-ref-([1-9]\d*)(?::([1-9]\d*))?$/.exec(href)
+  const match=forward||backward
+  if(!match)return
+  const n=match[1]
+  const defRow='ol.footnotes-defs-ol > li'
+  const backlinks=Array.from(area.querySelectorAll<HTMLAnchorElement>('a.vditor-footnotes__goto-ref[href="#footnotes-ref-'+n+'"]'))
+    .filter(a=>!a.closest(ignored)&&a.closest(defRow))
+  if(backlinks.length!==1)return {} // missing or ambiguous generated definition
+  const definition=backlinks[0].closest<HTMLElement>(defRow)!
+  if(forward)return {target:definition}
+  if(origin.closest(defRow)!==definition)return {}
+  const refs=Array.from(area.querySelectorAll<HTMLElement>('sup.footnotes-ref > a[href="#footnotes-def-'+n+'"]')).filter(a=>!a.closest(ignored))
+  return {target:refs[Number(match[2]??1)-1]}
+}
+
 export function revealHeading(heading:HTMLElement) {
   heading.dispatchEvent(new Event('lmd-reveal',{bubbles:true}))
   heading.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'})
@@ -148,7 +171,7 @@ export function installDocumentAnchors(root:HTMLElement,pane:()=>HTMLElement|nul
     if(!area?.contains(el))return
     const a=el.closest('a[href]')
     const href=a?a.getAttribute('href'):el.closest('.vditor-ir [data-type="a"]')?.querySelector(':scope > .vditor-ir__marker--link')?.textContent
-    if(href?.startsWith('#'))return {href,preview:!!el.closest('.vditor-preview')}
+    if(href?.startsWith('#'))return {href,preview:!!el.closest('.vditor-preview'),anchor:a instanceof HTMLAnchorElement?a:null}
   }
   function shouldJump(e:MouseEvent) {
     if(e.button!==0 || e.shiftKey || e.altKey)return
@@ -162,14 +185,16 @@ export function installDocumentAnchors(root:HTMLElement,pane:()=>HTMLElement|nul
     const action=shouldJump(e)??(raw?{href:raw}:undefined)
     if(!action)return
     e.preventDefault();e.stopImmediatePropagation()
-    const rows=documentHeadings(pane()),heading=resolveHeading(action.href,rows)
+    const area=pane()
+    const note=area&&'anchor' in action&&action.anchor&&action.preview?footnoteJump(action.anchor,area):undefined
+    const target=note?note.target:resolveHeading(action.href,documentHeadings(area))
     clearTimeout(timer)
-    if(!heading){
-      toast.hidden=false;toast.textContent='未找到对应标题';timer=window.setTimeout(()=>{toast.hidden=true},2400)
+    if(!target){
+      toast.hidden=false;toast.textContent=note?'未找到对应脚注':'未找到对应标题';timer=window.setTimeout(()=>{toast.hidden=true},2400)
       return
     }
     toast.hidden=true
-    revealHeading(heading)
+    revealHeading(target)
     onJump()
   },true)
 

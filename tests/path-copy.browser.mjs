@@ -27,7 +27,7 @@ const equal = (actual, expected, label) => { assert.deepEqual(actual, expected, 
 const nextPort = () => new Promise((resolve, reject) => {
   const s = allocate()
   s.on('error', reject)
-  s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => resolve(port)) })
+  s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => port === 17680 ? reject(Error('formal host port is forbidden')) : resolve(port)) })
 })
 async function config(profile, enabled) {
   const configFile = path.join(temp, profile + '.yaml')
@@ -58,14 +58,37 @@ try {
       ? { executablePath: process.env.LOCALMD_BROWSER_EXECUTABLE } : { channel: process.env.BROWSER_CHANNEL || 'chrome' })
   })
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+  // This test must only contact its own two loopback services. The visitor
+  // origin is admitted only after this test creates its random local listener.
+  const loopback = origin => {
+    const url = new URL(origin)
+    assert.equal(url.protocol,'http:')
+    assert.equal(url.hostname,'127.0.0.1')
+    assert.notEqual(url.port,'17680')
+    assert.equal(url.origin,origin)
+    return origin
+  }
+  const approvedOrigins=new Set([loopback(owner.origin)]),blocked=[]
+  await context.route(url=>/^https?:$/.test(url.protocol)&&!approvedOrigins.has(url.origin),route=>{
+    blocked.push(new URL(route.request().url()).origin)
+    return route.abort()
+  })
   await context.addInitScript(() => {
     const state = { calls: [], deny: false }
-    Object.defineProperty(window, 'testClipboard', { value: state })
-    Object.defineProperty(navigator, 'clipboard', { value: {
+    const virtual=Object.freeze({
       async writeText(text) {
         if (state.deny) throw new DOMException('Denied by test fixture', 'NotAllowedError')
         state.calls.push(text)
       }
+    })
+    Object.defineProperty(state,'virtual',{value:virtual})
+    Object.defineProperty(window, 'testClipboard', { value: state })
+    Object.defineProperty(navigator, 'clipboard', { value: virtual })
+    // A clipboard fallback must not escape the in-context recorder on denied writes.
+    const exec=document.execCommand
+    if(typeof exec==='function')Object.defineProperty(document,'execCommand',{value:function(command,...args){
+      if(/^(copy|cut|paste)$/i.test(command))throw new Error('Native clipboard fallback is forbidden by this fixture')
+      return Reflect.apply(exec,this,[command,...args])
     }})
   })
   const page = await context.newPage()
@@ -74,7 +97,10 @@ try {
   page.on('pageerror', err => errors.push(err.message))
   const click = (name, scope = page) => scope.getByRole('button', { name, exact: true }).click()
   const copy = async (control, expected, key) => {
-    const n = await page.evaluate(() => testClipboard.calls.length)
+    const n = await page.evaluate(() => {
+      if(navigator.clipboard!==testClipboard.virtual||!Object.hasOwn(navigator,'clipboard'))throw Error('Virtual clipboard was not installed')
+      return testClipboard.calls.length
+    })
     if (key) { await control.focus(); await control.press(key) }
     else await control.click({ button: 'left' })
     await page.waitForFunction(n => testClipboard.calls.length > n, n)
@@ -98,10 +124,29 @@ try {
   }
   equal(page.url(), originalURL, 'path copy must not navigate')
   equal(await crumb.textContent(), name, 'the breadcrumb retains the filename')
+  const copyCount=await page.evaluate(()=>testClipboard.calls.length)
+  // A parent breadcrumb opens the real scoped directory page, not a
+  // populated search field. Reopen that directory's sole original document.
   await page.getByTitle('查看 深层目录 中的文件', { exact: true }).click()
-  const query = page.getByRole('combobox', { name: '搜索文件' })
-  equal(await query.inputValue(), '文档库/深层目录/', 'parent breadcrumbs still search')
-  await close()
+  const directory=page.getByRole('region',{name:'目录页',exact:true})
+  await directory.getByRole('heading',{name:'深层目录',exact:true}).waitFor()
+  const folderTitle=await page.locator('.breadcrumb').getAttribute('title')
+  equal(folderTitle,'文档库/深层目录','parent breadcrumb opens the exact folder scope')
+  const entry=directory.getByRole('button',{name,exact:true})
+  await entry.waitFor()
+  equal(await directory.locator('.folder-entry').count(),1,'directory lists only the original fixture')
+  equal(await directory.locator('.folder-entry[data-kind=doc]').count(),1,'the only entry is the original Markdown document')
+  const entryTitle=await entry.getAttribute('title')
+  equal(entryTitle,'深层目录/'+name,'directory entry retains its exact relative path')
+  await entry.click()
+  await directory.waitFor({state:'hidden'})
+  await crumb.waitFor()
+  await page.frameLocator('iframe.lmd-editor').getByRole('heading',{name:'路径复制夹具',exact:true}).waitFor()
+  equal(await crumb.textContent(),name,'reopening preserves the original filename')
+  equal(await page.locator('.breadcrumb').getAttribute('title'),'文档库/深层目录/'+name,'reopening preserves the exact document scope')
+  equal(page.url(),originalURL,'reopening the same document preserves its URL')
+  equal(await page.evaluate(()=>testClipboard.calls.length),copyCount,'folder and document navigation do not copy paths')
+  const navigation={folderTitle,entryTitle,originalURLRestored:page.url()===originalURL,noExtraCopies:true}
 
   await openMenu('文档信息')
   const info = page.getByRole('dialog', { name: '文档信息', exact: true })
@@ -127,6 +172,7 @@ try {
   await copy(infoDir.getByRole('button', { name: '复制目录路径：' + folder, exact: true }), folder)
   await close()
 
+  const settingsChecks=[]
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: width === 320 ? 568 : 900 })
     if (width < 600) {
@@ -136,9 +182,36 @@ try {
     const local = page.getByRole('dialog', { name: '设置', exact: true })
     await local.getByRole('tab', { name: '文档目录', exact: true }).click()
     const controls = local.getByRole('tabpanel', { name: '文档目录', exact: true })
-    await copy(controls.getByRole('button', { name: '复制目录路径：' + root, exact: true }), root)
+    // The directory-heading preference has six genuine radios, H1-H6.
+    // Copying the root must neither create/remount nor alter any editable
+    // controls, and its own wrapper must not become editable.
+    const editable='input, select, textarea, [contenteditable=true], [role=switch]'
+    const nodes=controls.locator(editable)
+    const snapshot=items=>items.map(el=>({tag:el.tagName,type:el.getAttribute('type'),name:el.getAttribute('name'),
+      value:el.value,checked:el.checked,disabled:el.disabled,editable:el.isContentEditable}))
+    const before=await nodes.evaluateAll(snapshot)
+    equal(before.length,6,'only the six directory-heading preference controls exist before copying')
+    equal(before.map(v=>[v.tag,v.type,v.value]),['1','2','3','4','5','6'].map(v=>['INPUT','radio',v]),'directory-heading H1-H6 are the existing controls')
+    for(const value of [1,2,3,4,5,6])equal(await controls.getByRole('radio',{name:'H'+value,exact:true}).count(),1,'existing named directory-heading choice H'+value)
+    equal(before.filter(v=>v.checked).length,1,'one directory-heading choice is selected')
+    const identities=await controls.evaluateHandle((el,selector)=>Array.from(el.querySelectorAll(selector)),editable)
+    const pathControl=controls.getByRole('button', { name: '复制目录路径：' + root, exact: true })
+    await copy(pathControl, root)
     equal(await controls.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, width + ' settings root path fits')
-    equal(await controls.locator('input, select, textarea, [contenteditable=true], [role=switch]').count(), 0, 'copy does not create editable controls')
+    const after=await nodes.evaluateAll(snapshot)
+    const sameNodes=await controls.evaluate((el,{selector,original})=>{
+      const current=Array.from(el.querySelectorAll(selector))
+      return current.length===original.length&&current.every((node,i)=>node===original[i]&&node.isConnected)
+    },{selector:editable,original:identities})
+    await identities.dispose()
+    equal(sameNodes,true,'copy preserves the same real editable controls')
+    equal(after,before,'copy does not create or change editable controls')
+    const wrapperSafe=await pathControl.evaluate((el,selector)=>{
+      const wrapper=el.closest('.path-copy')
+      return !!wrapper&&!el.matches(selector)&&!el.isContentEditable&&!wrapper.querySelector(selector)
+    },editable)
+    equal(wrapperSafe,true,'the copied path itself exposes no editable control')
+    settingsChecks.push({width,before,after,sameNodes,wrapperSafe})
     await close()
   }
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -158,12 +231,14 @@ try {
   await files.start()
   visitor = await createVisitorRoutes({ files, policy: new LanPolicy(guest.sharesFile), web: path.resolve('dist/web') })
   const origin = await visitor.listen({ host: '127.0.0.1', port: 0 })
+  approvedOrigins.add(loopback(origin))
   const catalog = await (await fetch(origin + '/api/visitor/catalog')).json()
   equal(catalog.roots, [{ id: '文档库' }], 'no absolute root path in visitor catalog')
   equal(catalog.docs.length, 1, 'visitor uses the shared synthetic document')
   const g = await context.newPage()
   g.on('pageerror', err => errors.push(err.message))
   await g.goto(origin + '/?doc=' + catalog.docs[0].id)
+  equal(await g.evaluate(()=>navigator.clipboard===testClipboard.virtual&&Object.hasOwn(navigator,'clipboard')),true,'guest uses the virtual clipboard too')
   const reader = g.frameLocator('iframe[title="Markdown 阅读器"]')
   await reader.getByRole('heading', { name: '路径复制夹具', exact: true }).waitFor()
   equal((await g.content()).includes(root), false, 'visitor HTML does not include the host path')
@@ -173,7 +248,8 @@ try {
   equal(img.ok, true, 'valid guest image still renders')
   equal(img.headers.get('x-localmd-image-path'), null, 'guest image response contains no host paths')
   equal(errors, [], 'no uncaught Chrome page errors')
-  console.log(JSON.stringify({ title: 'click-to-copy paths', result: 'pass', checks, chrome: browser.version() }))
+  equal(blocked, [], 'no attempted HTTP requests to unapproved origins')
+  console.log(JSON.stringify({ title: 'click-to-copy paths', result: 'pass', checks, chrome: browser.version(),navigation,settingsChecks,blocked,clipboard:'virtual only' }))
 } finally {
   await browser?.close()
   await visitor?.close()

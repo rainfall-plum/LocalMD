@@ -115,6 +115,12 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
   color:var(--text-primary);background:var(--bg-code);border-radius:var(--control-radius);
   padding:14px clamp(4px,5%,17px);font:14px/1.65 var(--mono);
 }
+/* The offline build deliberately does not load a Mermaid renderer. Explain
+   the unchanged fallback only in the presentation layer, never in Markdown. */
+#editor :is(.vditor-wysiwyg__preview,.vditor-ir__preview,.vditor-preview) :is(div,code).language-mermaid:not(:has(img,svg,canvas))::before{
+  content:"Mermaid 图表：当前离线版本未渲染，以下为源码。";display:block;white-space:normal;
+  overflow-wrap:anywhere;margin-bottom:.5em;color:var(--text-muted);font:500 12px/1.5 var(--sans);user-select:none;
+}
 #editor .vditor-preview{border-left:1px solid var(--border-subtle);min-width:0;scrollbar-width:thin}
 /* Retain the same actual text column cap as the rich surfaces. Padding,
    rather than a viewport-width cap, leaves the full editor hit area intact.
@@ -443,3 +449,6 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 #editor .vditor-wysiwyg>.vditor-reset>[data-lmd-toc-marker="start"]:has(+ul[data-marker="-"]>li>a[href^="#"])+ul[data-marker="-"]+[data-lmd-toc-marker="end"] {
   display:none!important;
 }
+
+/* IR image source escapes stay visible only while the image source is expanded. */
+#editor .vditor-ir__node[data-type=img]:not(.vditor-ir__node--expand)>[data-type=backslash]{display:none}

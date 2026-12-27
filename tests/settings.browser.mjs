@@ -159,7 +159,41 @@ try{
       const local=panel('文档目录'), policy=local.getByRole('region',{name:'本机配置（只读）'})
       await policy.getByText(notes,{exact:true}).waitFor()
       await policy.getByText('离线',{exact:true}).first().waitFor()
-      assert.equal(await local.getByRole('radio').count(),0,'hidden preferences are excluded from the accessibility tree')
+      // The directory category has one intentional preference; hidden
+      // categories must still expose none of its native controls.
+      const headingGroup=local.getByRole('radiogroup',{name:'目录页标题大小',exact:true})
+      const headingNames=['H1','H2','H3','H4','H5','H6']
+      assert.equal(await headingGroup.count(),1)
+      assert.equal(await local.getByRole('radio').count(),headingNames.length)
+      assert.equal(await headingGroup.getByRole('radio').count(),headingNames.length)
+      assert.equal(await dialog.getByRole('radio').count(),headingNames.length)
+      const headingRadio=name=>headingGroup.getByRole('radio',{name,exact:true})
+      const headingSnapshot=await headingGroup.ariaSnapshot()
+      assert.deepEqual([...headingSnapshot.matchAll(/^\s*- radio "([^"]+)"/gm)].map(match=>match[1]),headingNames)
+      for(const name of headingNames){
+        const radio=headingRadio(name)
+        assert.equal(await radio.count(),1)
+        assert.ok(await radio.isVisible()&&await radio.isEnabled(),name+' is visible and enabled')
+        assert.ok(await radio.locator('..').isVisible(),name+' label is visible')
+        assert.equal((await radio.locator('..').textContent()).trim(),name)
+        assert.equal(await radio.isChecked(),name==='H1','one default selected heading level')
+      }
+      assert.equal(await policy.getByRole('radio',{includeHidden:true}).count(),0,'read-only policy contains no preference radios')
+      const directoryPanelId=await tab('文档目录').getAttribute('aria-controls')
+      assert.ok(directoryPanelId)
+      for(const name of names.filter(n=>n!=='文档目录')){
+        await select(name)
+        assert.equal(await local.count(),0,'unselected directory panel is inaccessible')
+        assert.equal(await dialog.getByRole('radiogroup',{name:'目录页标题大小',exact:true}).count(),0)
+        assert.equal(await dialog.getByRole('radio',{name:/^H[1-6]$/}).count(),0)
+        const dormant=dialog.locator('[id="'+directoryPanelId+'"]')
+        assert.equal(await dormant.count(),1)
+        assert.ok(await dormant.isHidden())
+        assert.equal(await dormant.locator('input[type=radio]').count(),0,'the unselected category unmounts its preference controls')
+      }
+      await select('文档目录')
+      assert.equal(await headingGroup.getByRole('radio').count(),headingNames.length)
+      assert.ok(await headingRadio('H1').isChecked())
       for(const label of ['新建文档','新建文件夹','全文搜索'])assert.equal(await local.getByRole('button',{name:label,exact:true}).count(),1)
       assert.ok(await local.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'long paths do not overflow horizontally')
       // Real navigation, scrolling and copying with the keyboard. Home/End belong to
@@ -200,6 +234,22 @@ try{
         await page.keyboard.press('Tab')
         assert.ok(await local.getByRole('button',{name,exact:true}).evaluate(e=>e===document.activeElement),'Tab reaches '+name+' before directory policy')
       }
+      // The selected heading radio is one native tab stop; Arrow keys
+      // change its value and focus, then Tab reaches the separate index action.
+      const focused=el=>el.evaluate(e=>e===document.activeElement&&e.matches(':focus-visible'))
+      await page.keyboard.press('Tab')
+      assert.ok(await focused(headingRadio('H1')),'Tab reaches the selected heading radio after document actions')
+      await page.keyboard.press('ArrowRight')
+      assert.ok(await focused(headingRadio('H2'))&&await headingRadio('H2').isChecked(),'ArrowRight selects and focuses H2')
+      assert.ok(!await headingRadio('H1').isChecked())
+      await page.keyboard.press('ArrowLeft')
+      assert.ok(await focused(headingRadio('H1'))&&await headingRadio('H1').isChecked(),'ArrowLeft restores H1')
+      assert.ok(!await headingRadio('H2').isChecked())
+      await page.keyboard.press('Tab')
+      const indexAction=local.getByRole('region',{name:'目录索引',exact:true}).getByRole('button',{name:'更新目录索引',exact:true})
+      assert.equal(await indexAction.count(),1)
+      assert.ok(await indexAction.isEnabled()&&await focused(indexAction),'Tab reaches the index maintenance action before read-only policy')
+      console.log(JSON.stringify({settingsDirectory:true,width,height,colorScheme,headingNames,headingSnapshot,keyboard:'document actions -> heading H1/H2/H1 -> update index -> copy policy',chrome:browser.version()}))
       const rootPaths=cfg.roots.map(r=>r.path), pathButton=value=>policy.getByRole('button',{name:'复制目录路径：'+value,exact:true})
       assert.equal(await policy.locator('.path-copy-button').count(),rootPaths.length)
       for(const value of rootPaths){

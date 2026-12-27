@@ -74,7 +74,7 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
   // Only inspect this LI; normal text/list items never trigger a subtree scan.
   function titleAtCaret(li:HTMLElement){
     const row=byLi.get(li)
-    if(row&&li.contains(row.anchor))return row
+    if(row&&li.contains(row.anchor)&&row.head.contains(row.anchor)&&row.head.contains(row.token)&&row.bodies.every(body=>body.parentElement===li))return row
     const first=li.firstElementChild
     const head=first?.matches('p,h1,h2,h3,h4,h5,h6')?first:li
     let token=head.firstElementChild

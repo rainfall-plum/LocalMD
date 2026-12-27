@@ -34,7 +34,7 @@ add('explicit-paste','- BRAVO','- > QBRAVO\n  >',{keys:['paste:> Q'],raw:'- > QB
 // Check both the rendered tree and the physical Markdown after Ctrl+S.
 for(const [id,pasted,escaped,raw] of [
  ['ul','- Parent\n- Target\n- Tail','- Parent\n  - \\> QTarget\n- Tail','- Parent\n  - > QTarget\n- Tail'],
- ['ol','1. Parent\n2. Target\n3. Tail','1. Parent\n   1. \\> QTarget\n2. Tail','1. Parent\n   1. > QTarget\n2. Tail'],
+ ['ol','1. Parent\n2. Target\n3. Tail','1. Parent\n   1. \\> QTarget\n2. Tail','1. Parent\n   1. > QTarget\n3. Tail'],
 ]){
  add('paste-indent-'+id,'BRAVO',escaped,{raw,keys:['Shift+End','paste:'+pasted,'at:Target','Tab','type:> Q'],scope:'li li'})
 }

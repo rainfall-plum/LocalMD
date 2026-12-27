@@ -2,11 +2,12 @@ import { chromium } from 'playwright'
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import net from 'node:net'
 import assert from 'node:assert/strict'
 import { createServer } from '../dist/server/server.js'
 import { loadConfig } from '../dist/server/config.js'
 const dir=await mkdtemp(path.join(tmpdir(),'LocalMD-ui-'))
-const screenshotDir=process.env.LOCALMD_CAPTURE_UI ? path.resolve('docs','screenshots','after') : tmpdir()
+const screenshotDir=process.env.LOCALMD_CAPTURE_UI ? path.resolve('docs','screenshots','after') : dir
 if(process.env.LOCALMD_CAPTURE_UI) await mkdir(screenshotDir,{recursive:true})
 const cfg=loadConfig('localmd.example.yaml')
 const docs=path.join(dir,'文档 空格')
@@ -15,7 +16,11 @@ cfg.storage.stateDir=path.join(dir,'state')
 cfg.storage.imageDir=path.join(dir,'images')
 const automatic=process.argv.includes('--auto')
 if(automatic){cfg.save.mode='auto';cfg.save.idleMs=2200}
-cfg.server.port=automatic?19673:19672
+const probe=net.createServer()
+await new Promise((resolve,reject)=>probe.once('error',reject).listen(0,'127.0.0.1',resolve))
+cfg.server.port=probe.address().port
+await new Promise(resolve=>probe.close(resolve))
+console.log(JSON.stringify({stage:'isolated runtime',port:cfg.server.port,fixture:dir}))
 await mkdir(docs)
 const file=path.join(docs,'欢迎使用.md')
 const fences=String.fromCharCode(96).repeat(3)
@@ -61,7 +66,7 @@ try{
       assert.ok(bounds.content<=bounds.width+1,'主页面不应出现横向溢出：'+size.join('×'))
     }
     await page.setViewportSize({width:1380,height:890})
-    await page.screenshot({path:path.join(tmpdir(),'localmd-preview.png')})
+    await page.screenshot({path:path.join(dir,'localmd-preview.png')})
   }
   await page.getByRole('button',{name:'即时渲染',exact:true}).click()
   await page.waitForTimeout(350)

@@ -37,12 +37,16 @@ try{
  result.chromium=browser.version()
  const ctx=await browser.newContext({viewport:{width:1440,height:900}});await ctx.route(url=>/^https?:/.test(url.href)&&url.origin!==app.origin,r=>{result.external.push(r.request().url());return r.abort()})
  const p=await ctx.newPage();p.setDefaultTimeout(12000);p.on('pageerror',e=>result.errors.push(e.message));await p.goto(app.ticket());await p.getByRole('button',{name:/搜索/}).first().waitFor();
+ // Resolve exactly the synthetic document whose successful response will be
+ // observed on every changed case; draft PUTs and other documents cannot satisfy it.
+ const docs=await p.evaluate(async()=>{const r=await fetch('/api/catalog');if(!r.ok)throw Error('Catalog '+r.status);return (await r.json()).docs})
  for(const c of selected){
  const f=p.frameLocator('iframe.lmd-editor'),ready=()=>p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
  const pane=f.locator('.vditor-'+c.mode+' > .vditor-reset:visible'),sv=f.locator('textarea.vditor-sv:visible'),key=key=>p.keyboard.press(key)
  const source=f.locator(c.mode==='wysiwyg'?'pre.vditor-wysiwyg__pre:visible > code':'pre.vditor-ir__marker--pre:visible > code').first()
  const mode=async m=>{await p.getByRole('button',{name:names[m],exact:true}).click();await f.locator('html[data-mode='+m+']').waitFor({state:'attached'});await ready()}
  const rec={id:c.id};result.tests.push(rec)
+ let boundaryWatch
  const setPos=async(start,end=start,reverse=false)=>{
    if(c.mode==='sv'){
      await sv.click();await sv.evaluate((e,[start,end,reverse])=>{const off=e.value.indexOf('  ONE');e.setSelectionRange(off+start,off+end,reverse?'backward':'forward')},[start,end,reverse]);return
@@ -60,7 +64,15 @@ try{
  rec.openingConversion=await f.locator('#guard').isVisible();if(rec.openingConversion){await p.getByRole('button',{name:'允许转换',exact:true}).click()}
  let expected
  rec.stage='edit';if(c.op==='list-source-tab'){
-   await sv.click();await sv.evaluate(e=>{const pos=e.value.indexOf('BRAVO');e.setSelectionRange(pos,pos)});await key('Tab');expected=c.src.replace('BRAVO','\tBRAVO')
+   await sv.click();await sv.evaluate(e=>{const pos=e.value.indexOf('BRAVO');e.setSelectionRange(pos,pos)})
+   // A first child cannot be indented without an earlier sibling at its own
+   // level. Do not insert a literal Tab into the source or move its caret.
+   const boundary=()=>sv.evaluate(e=>({value:e.value,start:e.selectionStart,end:e.selectionEnd,focused:e===document.activeElement}))
+   const before=await boundary();assert.equal(before.value,c.src);assert.ok(before.focused)
+   rec.boundaryWrites=[]
+   boundaryWatch=q=>{if(q.method()==='PUT'&&/\/(content$|drafts\/)/.test(new URL(q.url()).pathname))rec.boundaryWrites.push(q.url())}
+   p.on('request',boundaryWatch);await key('Tab');await p.waitForTimeout(400)
+   assert.deepEqual(await boundary(),before,'first-child Tab changed source, focus or selection');expected=c.src
  }else if(c.op.startsWith('typed-')){
    if(c.mode==='sv'){await sv.click();await sv.evaluate(e=>{const pos=e.value.indexOf('SEED');e.setSelectionRange(pos,pos+4)})}
    else {await pane.locator('p').filter({hasText:'SEED'}).click();await key('Home');await key('Shift+End')}
@@ -117,9 +129,23 @@ try{
    if(c.op==='table-break'||c.op==='table-softbreak'){await cell(1,1).click();await key('End');await key('ArrowLeft');const snapshot=()=>cell(1,1).evaluate(e=>{const s=getSelection();return {html:e.innerHTML,text:s.toString(),focus:s.focusNode?.nodeName,offset:s.focusOffset,anchor:s.anchorNode?.nodeName,a:s.anchorOffset}});rec.preBreak=await snapshot();await key(c.op==='table-break'?'Enter':'Shift+Enter');rec.postBreak=await snapshot();await p.keyboard.insertText('X');rec.postType=await snapshot();assert.deepEqual(await where(),[1,1]);assert.equal(await tbl.locator('tr').count(),3);expected=doc(table.replace('A2','A<br />X2'))}
  }
  rec.expected=expected
- rec.stage='save';await key('Control+s')
- for(let k=0;k<35&&(await fs.readFile(file)).equals(bytes(c.src));k++)await p.waitForTimeout(70)
- const saved=await fs.readFile(file);rec.saved=saved.toString('utf8').replace(/^\ufeff/,'').replaceAll('\r\n','\n')
+ rec.stage='save';let saved
+ if(boundaryWatch){
+   await key('Control+s');await p.waitForTimeout(cfg.save.draftDelayMs+100);assert.deepEqual(rec.boundaryWrites,[],'structural no-op should not save or create a draft')
+   saved=await fs.readFile(file)
+ }else{
+   const id=docs.find(d=>d.path===c.id+'.md')?.docId;assert.ok(id,'missing fixture document')
+   const target=app.origin+'/api/docs/'+encodeURIComponent(id)+'/content'
+   // On Windows ReplaceFile can briefly deny an unrelated read or report no
+   // target while the save still runs. Wait for the actual write receipt,
+   // not a disk poll that could race that transaction or accept stale bytes.
+   const [response]=await Promise.all([p.waitForResponse(r=>r.request().method()==='PUT'&&r.url()===target,{timeout:15000}),key('Control+s')])
+   rec.saveStatus=response.status();assert.ok(response.ok(),'content PUT returned '+rec.saveStatus)
+   assert.equal(await response.finished(),null,'incomplete content PUT response')
+   const text=response.request().postDataJSON()?.text;assert.equal(typeof text,'string','missing saved text payload')
+   saved=await fs.readFile(file);assert.deepEqual(saved,bytes(text),'successful content PUT differs from persisted BOM/CRLF bytes')
+ }
+ rec.saved=saved.toString('utf8').replace(/^\ufeff/,'').replaceAll('\r\n','\n')
  // Lute canonicalizes the table's visual padding/delimiter runs on an edit.
  // Compare every cell, alignment, row boundary, trailing list and paragraph,
  // then verify the on-disk BOM/CRLF representation and reopened source.
@@ -129,7 +155,9 @@ try{
  }
  assert.ok(saved.equals(bytes(expected)),'saved bytes differ: '+rec.saved)
  await p.reload();await ready();await mode('sv');assert.equal(await sv.inputValue(),expected,'reload source');rec.pass=true
- }catch(e){rec.error=e.message;rec.page=(await p.locator('body').innerText().catch(()=>'' )).slice(0,550);rec.pass=false}if(out)await fs.writeFile(out,JSON.stringify(result,null,2))
+ }catch(e){rec.error=e.message;rec.page=(await p.locator('body').innerText().catch(()=>'' )).slice(0,550);rec.pass=false}
+ if(boundaryWatch)p.off('request',boundaryWatch)
+ if(out)await fs.writeFile(out,JSON.stringify(result,null,2))
  console.log(c.id,rec.pass?'PASS':('FAIL '+rec.error),rec.value??'',rec.saved??'')
  }
 }finally{await browser?.close();await app?.close();await fs.rm(dir,{recursive:true,force:true,maxRetries:2});if(out)await fs.writeFile(out,JSON.stringify(result,null,2))}

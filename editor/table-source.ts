@@ -1,12 +1,19 @@
 // Rich serializers align GFM tables. Restore source spelling only for the same table,
 // never by its current ordinal alone. Formatting inside a code example is data.
-type Hit={raw:string; at:number}
+type Hit={raw:string; at:number; indent:number; listDepth?:number}
 type Rec={original:string;aligned:string;left:string;right:string;gap?:number}
 export type TableStyles=ReturnType<typeof rememberTables>
-const table=/^( {0,3})\|[^\n]*\|[ \t]*\n\1\|[ \t:\-|]+\|[ \t]*(?:\n\1\|[^\n]*\|[ \t]*)*/gm
+const table=/^( *)\|[^\n]*\|[ \t]*\n\1\|[ \t:\-|]+\|[ \t]*(?:\n\1\|[^\n]*\|[ \t]*)*/gm
 function hits(text:string):Hit[]{
-  const rows=Array.from(text.matchAll(table),m=>({raw:m[0],at:m.index!}))
-  if(!rows.length||!/(?:`{3}|~{3})/.test(text))return rows
+  const rows:Hit[]=Array.from(text.matchAll(table),m=>({raw:m[0],at:m.index!,indent:m[1].length}))
+  const deep=new Map(rows.filter(r=>r.indent>3).map(r=>[r.at,r]))
+  if(!rows.length||!deep.size&&!/(?:`{3}|~{3})/.test(text))return rows
+  // Four spaces alone are an indented code block, not a GFM table.
+  // A deeply indented table must start at a witnessed list content column.
+  // Track only explicit space-indented list markers outside fenced examples;
+  // tabs, lazy/quoted ownership and extra indentation stay conservative.
+  const listColumns:number[]=[]
+  let uncertainRaw=false
   // Use fence length and kind; shorter backticks in a quadruple fence are literal.
   const spans:[number,number][]=[]
   let open:{from:number;kind:string;width:number;quote:number}|undefined
@@ -14,6 +21,33 @@ function hits(text:string):Hit[]{
   for(const m of text.matchAll(lines)){
     const quote=m[1].split('>').length-1,pos=m.index!
     if(open&&quote<open.quote){spans.push([open.from,pos]);open=undefined}
+    if(deep.size&&!open&&!uncertainRaw&&m[2].includes('<')){
+      // Do not invent a container parser for raw HTML. Only a single,
+      // closed comment occupying its whole line (e.g. a TOC marker) is
+      // harmless. Two forward searches also bound repeated unclosed
+      // markers: never retry a failed close search at each opening marker.
+      const line=m[2],comment=line.indexOf('<!--')
+      if(comment>=0){
+        const close=line.indexOf('-->',comment+4)
+        if(close<0||/\S/.test(line.slice(0,comment))||/\S/.test(line.slice(close+3)))uncertainRaw=true
+      }else{
+        const body=line.replace(/^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*/,'')
+        if(/^<(?:[!?]|\/?[A-Za-z][A-Za-z0-9:-]*(?=[ \t/>]|$))/.test(body))uncertainRaw=true
+      }
+    }
+    if(deep.size&&!open&&!uncertainRaw&&m[2].trim()){
+      const column=/^ */.exec(m[2])![0].length
+      if(quote||m[2][column]==='\t')listColumns.length=0
+      else{
+        while(listColumns.length&&column<listColumns.at(-1)!)listColumns.pop()
+        const parent=listColumns.at(-1)??0
+        const candidate=deep.get(pos)
+        if(candidate&&listColumns.length&&column===parent)candidate.listDepth=listColumns.length
+        // Never treat a marker in an indented code block as a real child LI.
+        const marker=/^( *)(?:[-+*]|\d{1,9}[.)])( {1,4})(?=\S)/.exec(m[2])
+        if(marker&&column-parent<=3)listColumns.push(marker[0].length)
+      }
+    }
     const f=/^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/.exec(m[2])
     if(!f)continue
     if(open){
@@ -22,7 +56,26 @@ function hits(text:string):Hit[]{
   }
   if(open)spans.push([open.from,text.length])
   let i=0
-  return rows.filter(m=>{while(i<spans.length&&spans[i][1]<=m.at)i++;return i===spans.length||m.at<spans[i][0]})
+  return rows.filter(m=>{while(i<spans.length&&spans[i][1]<=m.at)i++;return (i===spans.length||m.at<spans[i][0])&&(m.indent<=3||!uncertainRaw&&m.listDepth!==undefined)})
+}
+// Deep candidates additionally require a corresponding real rich LI table.
+// Equal candidate and node counts alone must not claim an indented literal.
+function matchesNodes(rows:Hit[],nodes:Element[]){
+  if(rows.length!==nodes.length)return false
+  return rows.every((row,i)=>{
+    if(row.indent<=3)return true
+    let depth=0
+    for(let li=nodes[i].closest?.('li');li;li=li.parentElement?.closest?.('li')??null)depth++
+    return depth===row.listDepth
+  })
+}
+function reindentedSource(r:Rec,raw:string):string|undefined{
+  const from=/^ */.exec(r.aligned)![0],to=/^ */.exec(raw)![0],original=/^ */.exec(r.original)![0]
+  const delta=to.length-from.length
+  if(!delta||original.length+delta<0||
+     r.aligned.split('\n').map(line=>line.slice(from.length)).join('\n')!==raw.split('\n').map(line=>line.slice(to.length)).join('\n'))return
+  const indent=' '.repeat(original.length+delta)
+  return r.original.split('\n').map(line=>indent+line.slice(original.length)).join('\n')
 }
 function neighbors(text:string,h:Hit){
   let a=h.at,b=h.at+h.raw.length
@@ -35,7 +88,7 @@ const compact=(s:string)=>s.split('\n').map((line,i)=>line.split('|').map(c=>i==
 export function rememberTables(src:string,serialized:string,nodes:Element[],ir:boolean){
   const records:Rec[]=[],byNode=new WeakMap<Element,Rec>(),byContent=new Map<string,Rec[]>(),byHeader=new Map<string,Rec[]>()
   const a=hits(src),b=hits(serialized)
-  if(a.length===b.length&&b.length===nodes.length)for(let i=0;i<a.length;i++){
+  if(matchesNodes(a,nodes)&&matchesNodes(b,nodes))for(let i=0;i<a.length;i++){
     const l=a[i],r=b[i],same=compact(l.raw)===compact(r.raw),x=neighbors(src,l),y=neighbors(serialized,r)
     const gap=ir&&same&&l.raw.startsWith('|')&&x.left&&x.left===y.left&&x.gap>=2&&y.gap===x.gap+1?x.gap:undefined
     const rec={original:same?l.raw:r.raw,aligned:r.raw,left:y.left,right:y.right,gap}
@@ -74,7 +127,7 @@ function permutedSource(r:Rec, now:string):string|undefined {
 }
 export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:Element[]){
   const rows=hits(serialized),parts:string[]=[]
-  if(rows.length!==nodes.length)return {text:serialized,ambiguous:layout.records.some(r=>r.original!==r.aligned||r.gap!==undefined)}
+  if(!matchesNodes(rows,nodes))return {text:serialized,ambiguous:layout.records.some(r=>r.original!==r.aligned||r.gap!==undefined)}
   const known=nodes.map(n=>layout.byNode.get(n))
   const used=new Set(known.filter((r):r is Rec=>!!r))
   const unknown=new Map<string,number[]>()
@@ -121,8 +174,17 @@ export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:El
   rows.forEach((m,i)=>{
     let prefix=serialized.slice(end,m.at)
     const r=known[i], unchanged=r&&r.aligned===m.raw
+    // Reindent only a surviving live table (or exact history identity),
+    // never a coincidentally equal source block at a new depth.
+    const relocated=r&&layout.byNode.get(nodes[i])===r?reindentedSource(r,m.raw):undefined
+    // Only a proved, actually relocated table with noncanonical spelling
+    // needs provenance on the existing detached undo clone. Vditor replaces
+    // live nodes wholesale on redo; an ordinal or content guess is unsafe.
+    if(relocated!==undefined&&r&&r.original!==r.aligned&&!layout.historyId.has(r)){
+      const token=crypto.randomUUID();layout.history.set(token,r);layout.historyId.set(r,token)
+    }
     if(r?.gap!==undefined){const n=neighbors(serialized,m);if(n.left===r.left&&(unchanged||n.right===r.right)&&n.gap===r.gap+1)prefix=prefix.slice(0,-1)}
-    parts.push(prefix,unchanged?r.original:(r && permutedSource(r,m.raw)) ?? m.raw);end=m.at+m.raw.length
+    parts.push(prefix,unchanged?r.original:relocated ?? (r && permutedSource(r,m.raw)) ?? m.raw);end=m.at+m.raw.length
   })
   return {text:parts.join('')+serialized.slice(end),ambiguous}
 }

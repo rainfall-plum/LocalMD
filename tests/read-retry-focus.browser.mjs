@@ -95,8 +95,17 @@ try{
   async function openSection(name){
     await settings.click();const appearance=category('外观')
     assert.equal(await appearance.getAttribute('aria-selected'),'true');await tabTo(appearance)
+    const tablist=dialog.getByRole('tablist',{name:'设置分类',exact:true})
+    assert.equal(await tablist.getAttribute('aria-orientation'),'vertical')
+    assert.deepEqual(await tablist.getByRole('tab').allTextContents(),['外观','编辑区宽度','编辑与保存','工作区','文档目录','存储与维护','局域网与服务'])
     if(name==='局域网与服务')await page.keyboard.press('End')
-    else for(let i=0;i<4;i++)await page.keyboard.press('ArrowDown')
+    else for(const next of ['编辑区宽度','编辑与保存','工作区','文档目录','存储与维护']){
+      await page.keyboard.press('ArrowDown')
+      const step=category(next)
+      await isFocused(step,'ArrowDown reaches '+next)
+      assert.equal(await step.getAttribute('aria-selected'),'true')
+      await dialog.getByRole('tabpanel',{name:next,exact:true}).waitFor()
+    }
     const active=category(name);await isFocused(active,'arrow keys reach the requested settings category')
     assert.equal(await active.getAttribute('aria-selected'),'true')
   }

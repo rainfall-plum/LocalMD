@@ -1,0 +1,42 @@
+import {createHash} from 'node:crypto'
+
+// Exact Lute 1.7.6 bytes AFTER the existing S6 autolink patch. These
+// replacements fail closed if upstream changes and never edit node_modules.
+export const LUTE_RICH_BASE_SHA256='fa2abcb93d789be96c445e2d3b7ecc4017b259ba66b0e51777fccaad87f40c04'
+export function patchLuteRichFidelity(source){
+  if(createHash('sha256').update(source,'utf8').digest('hex')!==LUTE_RICH_BASE_SHA256)
+    throw Error('Pinned Lute rich fidelity input changed')
+  let result=source
+  const replace=(before,after)=>{
+    if(result.split(before).length!==2)throw Error('Lute rich fidelity anchor changed: '+before.slice(0,100))
+    result=result.replace(before,after)
+  }
+  // WYS image alt is emitted as an attribute while DisableTags is active.
+  // Escaped Markdown and HTML entities must produce characters, never editor
+  // markup inside that attribute (which used to swallow quotes/src/title).
+  replace('prototype.renderLinkText=function FJ(a,b){var a,b,c;c=this;if(b){c.BaseRenderer.Write(a.Tokens);}',
+    'prototype.renderLinkText=function FJ(a,b){var a,b,c;c=this;if(b){c.BaseRenderer.Write(c.BaseRenderer.DisableTags>0?E.EscapeHTML(a.Tokens):a.Tokens);}')
+  replace('prototype.renderBackslash=function DX(a,b){var a,b,c;c=this;if(b){',
+    'prototype.renderBackslash=function DX(a,b){var a,b,c;c=this;if(c.BaseRenderer.DisableTags>0)return 2;if(b){')
+  replace('prototype.renderHtmlEntity=function DV(a,b){var{a,b,c,d,e,f,g,$s,$r,$c}=$restore(this,{a,b});$s=$s||0;s:while(true){switch($s){case 0:c=this;if(!b){',
+    'prototype.renderHtmlEntity=function DV(a,b){var{a,b,c,d,e,f,g,$s,$r,$c}=$restore(this,{a,b});$s=$s||0;s:while(true){switch($s){case 0:c=this;if(c.BaseRenderer.DisableTags>0){if(b)c.BaseRenderer.Write(E.EscapeHTML(a.Tokens));return 2;}if(!b){')
+  // Code inside an alt label has no editor caret wrapper or closing tag.
+  replace('prototype.renderCodeSpan=function FY(a,b){var{a,b,c,d,e,f,g,$s,$r,$c}=$restore(this,{a,b});$s=$s||0;s:while(true){switch($s){case 0:c=this;if(b){',
+    'prototype.renderCodeSpan=function FY(a,b){var{a,b,c,d,e,f,g,$s,$r,$c}=$restore(this,{a,b});$s=$s||0;s:while(true){switch($s){case 0:c=this;if(c.BaseRenderer.DisableTags>0)return 2;if(b){')
+  replace('prototype.renderCodeSpanContent=function GA(a,b){var a,b,c,d;c=this;if(b){',
+    'prototype.renderCodeSpanContent=function GA(a,b){var a,b,c,d;c=this;if(c.BaseRenderer.DisableTags>0){if(b)c.BaseRenderer.Write(E.EscapeHTML(a.Tokens));return 2;}if(b){')
+  replace('prototype.renderCodeSpanCloseMarker=function GB(a,b){var a,b,c,d,e;c=this;if(b){',
+    'prototype.renderCodeSpanCloseMarker=function GB(a,b){var a,b,c,d,e;c=this;if(c.BaseRenderer.DisableTags>0)return 2;if(b){')
+  // IR retains editable source markers AND a rendered img. Compose the
+  // label from its actual text leaves (not just the first NodeLinkText).
+  replace('n=a.ChildByType(40);if(!(EB.nil===n)&&0<n.Tokens.$length){o=A.ReplaceAll(n.Tokens,D.CaretTokens,CY.nil);m=$append(m,new CZ(["alt",($bytesToString(o))]));}c.BaseRenderer.Tag("img",m,true);',
+    'var lmdAlt="",lmdStack=[a.FirstChild];while(lmdStack.length){var lmdNode=lmdStack.pop();if(lmdNode===EB.nil)continue;if(lmdNode.Next!==EB.nil)lmdStack.push(lmdNode.Next);if(lmdNode.FirstChild!==EB.nil)lmdStack.push(lmdNode.FirstChild);if([16,40,29,401,44,433,434,543,412].includes(lmdNode.Type))lmdAlt+=$bytesToString(A.ReplaceAll(lmdNode.Tokens,D.CaretTokens,CY.nil));}if(lmdAlt)m=$append(m,new CZ(["alt",$bytesToString(E.EscapeHTML(new CY($stringToBytes(lmdAlt))))]));var lmdTitle=i.ChildByType(42);if(lmdTitle!==EB.nil)m=$append(m,new CZ(["title",$bytesToString(E.EscapeHTML(A.ReplaceAll(lmdTitle.Tokens,D.CaretTokens,CY.nil)))]));c.BaseRenderer.Tag("img",m,true);')
+  // Only a true Markdown HardBreak gets this provenance marker. Ordinary
+  // soft newlines and native caret placeholder BRs do not.
+  for(const name of ['GY','PH']){
+    const before='prototype.renderHardBreak=function '+name+'(a,b){var a,b,c;c=this;if(b){c.BaseRenderer.Tag("br",DH.nil,true);}return 2;};'
+    const after='prototype.renderHardBreak=function '+name+'(a,b){var a,b,c;c=this;if(b){c.BaseRenderer.Tag("br",new DH([new CZ(["data-lmd-hard-break","1"])]),true);}return 2;};'
+    replace(before,after)
+  }
+  return result
+}

@@ -1,4 +1,5 @@
 import {fixtureWriteLease} from './browser-fixture-write-lease.mjs'
+import {fixtureSaveReceipt} from './browser-fixture-save-receipt.mjs'
 // LocalMD rendered typography acceptance. Reads *only* the synthetic fixture.
 // npm run build && node tests/block-layout.browser.mjs [--evidence <directory>]
 // LOCALMD_STAGED_ROOT can select an isolated compiled candidate.
@@ -17,6 +18,23 @@ const evidence = evidenceArg < 0 ? null : path.resolve(process.argv[evidenceArg 
 const work = await mkdtemp(path.join(tmpdir(), 'LocalMD-block-atlas-'))
 const metrics = [], findings = []
 let browser, service
+const networkProof={serviceWorkers:'block',clipboardActions:0,contexts:[],external:[],blocked:[],originalPuts:[],cleanup:{}}
+const publishNetwork=()=>process.env.QA_SAVE_EVIDENCE?writeFile(process.env.QA_SAVE_EVIDENCE+'.network.json',JSON.stringify(networkProof,null,2)):Promise.resolve()
+async function fixtureContext(options,label){
+  const ctx=await browser.newContext({...options,serviceWorkers:'block'})
+  const row={label,closed:false};networkProof.contexts.push(row)
+  const external=u=>/^https?:/.test(u.href)&&u.origin!==service.origin
+  ctx.on('request',req=>{
+    const u=new URL(req.url())
+    if(external(u))networkProof.external.push({label,url:u.href})
+    if(req.method()==='PUT'&&u.origin===service.origin&&u.pathname.endsWith('/content'))networkProof.originalPuts.push({label,path:u.pathname})
+  })
+  // Register before the first page. Applies to rendering, actual edit,
+  // reload, and guarded-source contexts alike (SW interception disabled).
+  await ctx.route(external,r=>{networkProof.blocked.push({label,url:r.request().url()});return r.abort()})
+  ctx.once('close',()=>{row.closed=true})
+  return ctx
+}
 const cases = [[1440,900,'light'], [1440,900,'dark'], [390,844,'light'], [390,844,'dark']]
 const modes = [
   ['wysiwyg', '所见即所得', '.vditor-wysiwyg > .vditor-reset'],
@@ -82,6 +100,8 @@ function validate(d,id) {
 try{
   const source=await readFile(path.join(project,'tests/fixtures/block-layout-atlas.md'),'utf8')
   const config=loadConfig('localmd.example.yaml')
+  assert(!/^\s*!include(?:url|_once|_many)?\b/im.test(source),'fixture diagrams use only local syntax, no remote includes')
+  config.lan.enabled=false;config.lan.sharesFile=path.join(work,'unused-shares.yaml')
   const notes=path.join(work,'notes'),file=path.join(notes,'排版图册.md')
   await mkdir(notes);await writeFile(file,source)
   await copyFile(path.join(project,'tests/fixtures/layout-swatch.png'),path.join(notes,'layout-swatch.png'))
@@ -90,12 +110,15 @@ try{
   if(process.env.LOCALMD_STAGED_ROOT) process.chdir(path.resolve(process.env.LOCALMD_STAGED_ROOT))
   if(evidence)await mkdir(evidence,{recursive:true})
   service=await createServer(config);await service.app.listen({host:'127.0.0.1',port:config.server.port})
-  browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true})
+  const endpoint=new URL(service.origin)
+  assert.equal(endpoint.hostname,'127.0.0.1');assert.notEqual(config.server.port,17680)
+  networkProof.origin=service.origin;networkProof.port=config.server.port
+  browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true,args:['--disable-background-networking','--disable-component-update','--disable-sync','--disable-domain-reliability','--disable-features=MediaRouter']})
   for(const [width,height,theme] of cases) {
-    const ctx=await browser.newContext({viewport:{width,height},colorScheme:theme})
+    const ctx=await fixtureContext({viewport:{width,height},colorScheme:theme},'render-'+width+'-'+theme)
     const page=await ctx.newPage(),errors=[]
     page.on('pageerror',err=>errors.push(err.message))
-    await ctx.route(url=>/^https?:/.test(url.href)&&url.origin!==service.origin,r=>{errors.push('external request '+r.request().url());return r.abort()})
+    // HTTP(S) isolation is registered by fixtureContext before page creation.
     await page.goto(service.ticket())
     const f=page.frameLocator('iframe.lmd-editor')
     await fixtureWriteLease(page,f)
@@ -139,26 +162,31 @@ try{
   assert.equal(await readFile(file,'utf8'),source,'render, mode switching, and reading never rewrite the source')
   // A real isolated IR edit must not disturb task marker spacing, a fenced
   // literal, formatted/nested tasks, or the whitespace preceding a table.
-  const ctx=await browser.newContext({viewport:{width:1280,height:800}})
+  const ctx=await fixtureContext({viewport:{width:1280,height:800}},'actual-IR-edit')
   const page=await ctx.newPage();await page.goto(service.ticket())
   const f=page.frameLocator('iframe.lmd-editor')
   await fixtureWriteLease(page,f)
-  await page.getByRole('button',{name:'即时渲染',exact:true}).click()
-  const sent=f.locator('.vditor-ir p').filter({hasText:'END-ATLAS-120'})
-  await sent.click();await page.keyboard.press('End');await page.keyboard.insertText(' VERIFIED')
-  await page.keyboard.press('Control+s')
-  const expected=source.replace('END-ATLAS-120。','END-ATLAS-120。 VERIFIED')
-  for(let i=0;i<80 && await readFile(file,'utf8')!==expected;i++)await page.waitForTimeout(100)
-  assert.equal(await readFile(file,'utf8'),expected,'only the edited IR marker should change on disk')
-  await page.reload();await f.getByText('文末哨兵 END-ATLAS-120。 VERIFIED',{exact:false}).first().waitFor({state:'attached'})
-  assert.equal(await readFile(file,'utf8'),expected)
-  await ctx.close()
+  const saveProof={stage:'IR marker',pass:false}
+  const receipt=await fixtureSaveReceipt(page,service.origin,{rootId:'notes',docPath:'排版图册.md',file,proof:saveProof,sampleMs:process.env.QA_SAVE_EVIDENCE?100:0,timeout:8000})
+  const publishSave=()=>process.env.QA_SAVE_EVIDENCE?writeFile(process.env.QA_SAVE_EVIDENCE,JSON.stringify(saveProof,null,2)):Promise.resolve()
+  try{
+    await receipt.stable('before IR edit',source)
+    await page.getByRole('button',{name:'即时渲染',exact:true}).click()
+    const sent=f.locator('.vditor-ir p').filter({hasText:'END-ATLAS-120'})
+    await sent.click();await page.keyboard.press('End');await page.keyboard.insertText(' VERIFIED')
+    const expected=source.replace('END-ATLAS-120。','END-ATLAS-120。 VERIFIED')
+    const rev=await receipt.save('actual IR sentinel Ctrl+S',source,expected,()=>page.keyboard.press('Control+s'))
+    await page.reload();await f.getByText('文末哨兵 END-ATLAS-120。 VERIFIED',{exact:false}).first().waitFor({state:'attached'})
+    await receipt.stable('IR actual reopened source',expected,rev)
+    saveProof.pass=true
+  }catch(e){saveProof.error=String(e.stack||e);throw e}
+  finally{receipt.dispose();await ctx.close();saveProof.editContextClosed=true;await publishSave()}
   // Deliberately non-canonical variant (the WYSIWYG engine collapses the
   // two authored spaces). Verify that its warning protects the original;
   // navigating to source mode must still return both exact spaces.
   const spaced=source.replace('- [ ] 空白保真探针','- [ ]  空白保真探针')
   await writeFile(file,spaced)
-  const check=await browser.newContext()
+  const check=await fixtureContext({},'protected-source')
   const guardedPage=await check.newPage();await guardedPage.goto(service.ticket())
   const gf=guardedPage.frameLocator('iframe.lmd-editor')
   // This case deliberately blocks rich edits. A visible source guard, not an
@@ -171,9 +199,24 @@ try{
   await check.close()
   if(evidence)await writeFile(path.join(evidence,'metrics.json'),JSON.stringify({metrics,findings},null,2))
   assert.deepEqual(findings,[])
+  assert.equal(metrics.length,16)
+  assert.deepEqual(networkProof.external,[],'external HTTP(S) request attempted')
+  assert.deepEqual(networkProof.blocked,[],'external HTTP(S) request blocked')
+  assert.equal(networkProof.originalPuts.length,1,'only the actual IR edit may write original content')
+  assert.equal(networkProof.originalPuts[0].label,'actual-IR-edit')
+  assert(networkProof.contexts.length===6&&networkProof.contexts.every(c=>c.closed),'all dedicated contexts closed')
+  networkProof.pass=true;networkProof.renderCombinations=metrics.length;networkProof.guardOriginalPreserved=true
   console.log('PASS: '+metrics.length+' real Chrome render combinations; Markdown unchanged.')
 }finally{
-  await browser?.close();await service?.close();process.chdir(project)
-  assert.equal(path.dirname(path.resolve(work)),path.resolve(tmpdir()));assert.ok(path.basename(work).startsWith('LocalMD-block-atlas-'))
-  await rm(work,{recursive:true,force:true,maxRetries:4})
+  try{
+    await browser?.close();networkProof.cleanup.browserClosed=!browser||!browser.isConnected()
+    await service?.close();networkProof.cleanup.serviceClosed=true;process.chdir(project)
+    if(networkProof.port)networkProof.cleanup.portReleased=await new Promise((resolve,reject)=>{
+      const sock=net.connect({host:'127.0.0.1',port:networkProof.port})
+      sock.once('connect',()=>{sock.destroy();resolve(false)});sock.once('error',e=>e.code==='ECONNREFUSED'?resolve(true):reject(e))
+    })
+    assert.equal(path.dirname(path.resolve(work)),path.resolve(tmpdir()));assert.ok(path.basename(work).startsWith('LocalMD-block-atlas-'))
+    await rm(work,{recursive:true,force:true,maxRetries:4});networkProof.cleanup.fixtureRemoved=true
+    assert(networkProof.cleanup.browserClosed&&networkProof.cleanup.fixtureRemoved&&(!networkProof.port||networkProof.cleanup.portReleased),'dedicated fixture cleanup')
+  }finally{await publishNetwork()}
 }

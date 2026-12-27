@@ -1,11 +1,12 @@
 import {documentColumnLimit} from '../shared/documentWidth'
 import {updateStandaloneImages} from './standalone-images'
 import {documentHeadings,headingTitle,explicitHeadingId,installDocumentAnchors,revealHeading} from './document-anchors'
+import {OutlineDescriptorCache,type OutlineProjectionStamp,type OutlineDescriptor} from './outline-descriptor-cache'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
 type Appearance = {nestedOrderedMarkers?:unknown;reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
-export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined) {
+export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined, projectionStamp:()=>OutlineProjectionStamp) {
   const html=document.documentElement
   const button=(label:string,fn:()=>void) => {
     const b=document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',fn); return b
@@ -75,6 +76,8 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
       toggle(false,true)
   },true)
   let headings:HTMLElement[]=[], signature='', displayed=-1, timer=0, scrollFrame=0
+  const headingDescriptors=new OutlineDescriptorCache(root)
+  const describeHeading=(h:HTMLElement):OutlineDescriptor=>[Number(h.tagName[1]),headingTitle(h),explicitHeadingId(h)]
   // Store the authored identity independently of live DOM wrappers. Global
   // heading level changes can replace all wrappers without changing names.
   let outlineIdentity:readonly (readonly [number,string,string])[]=[]
@@ -141,6 +144,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   // A different editor/reader pane must never keep clickable headings from the
   // previous one while Vditor rebuilds (split preview is asynchronous).
   function resetHeadings(){
+    headingDescriptors.reset()
     hideOutlineTitle()
     clearTimeout(timer);timer=0;headings=[];outlineIdentity=[];visibleIndexes=undefined;signature='';displayed=-1
     if(list.contains(document.activeElement))outline.focus({preventScroll:true})
@@ -167,10 +171,18 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   function rebuild() {
     list.removeAttribute('aria-busy')
     timer=0
+    // A real click may rebuild before the root observer's queued callback.
+    // Process those records now without losing the existing image update.
+    const stamp=projectionStamp()
+    if(stamp.eligible){
+      const pending=observer.takeRecords()
+      if(pending.length)observeChanges(pending,false)
+    }
     positionTools()
-    headings=documentHeadings(pane())
+    const active=pane()
+    headings=documentHeadings(active)
     visibleIndexes=undefined
-    const descriptors=headings.map(h=>[Number(h.tagName[1]),headingTitle(h),explicitHeadingId(h)] as const)
+    const descriptors=headingDescriptors.resolve(active,headings,stamp,describeHeading)
     outlineIdentity=descriptors
     const next=JSON.stringify(descriptors); const same=signature===next
     if(!same) {
@@ -193,7 +205,12 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   }
   function schedule(){if(!timer) timer=window.setTimeout(rebuild,140)}
   updateStandaloneImages(root)
-  const observer=new MutationObserver(records=>{updateStandaloneImages(root,records);schedule()});observer.observe(root,{childList:true,subtree:true,characterData:true})
+  function observeChanges(records:MutationRecord[],defer=true){
+    updateStandaloneImages(root,records)
+    headingDescriptors.invalidate(records)
+    if(defer)schedule()
+  }
+  const observer=new MutationObserver(records=>observeChanges(records));observer.observe(root,{childList:true,subtree:true,characterData:true})
   const foldObserver=new MutationObserver(()=>{visibleIndexes=undefined;mark()})
   foldObserver.observe(root,{subtree:true,attributes:true,attributeFilter:['data-lmd-fold']})
   window.addEventListener('scroll',()=>{if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark();hideCode()})},true)
@@ -334,7 +351,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
   }
   window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule();measureWidth()})
-  window.addEventListener('pagehide',()=>{observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
+  window.addEventListener('pagehide',()=>{headingDescriptors.reset();observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
   let pendingHandback: (()=>void)|undefined
   function cancelTakeoverFocus(){pendingHandback?.()}
   function restoreTakeoverFocus(until:number) {

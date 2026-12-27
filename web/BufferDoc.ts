@@ -6,6 +6,20 @@ import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload
 type Saving = { baseRev: string; mtimeNs: string; unchanged?: boolean; pending?: boolean }
 type LeaseRequest = { generation: number; minimumEpoch: number; tabId: string; grant?: Lease }
 type LeaseWait = 'none' | 'occupied' | 'retry' | 'blocked'
+type HistoryDiskEvent={instanceId:string;seq:number;continuous?:boolean}
+type HistoryCheckReason=
+  {kind:'unknown'}|
+  {kind:'revision';domain:string;rev:string}|
+  {kind:'catalog';domain:string;entry:Entry;event:HistoryDiskEvent}
+const unknownHistoryCheck:HistoryCheckReason={kind:'unknown'}
+
+// Only this opaque UUID and local sequence counters cross the opaque editor
+// frame. Do not export lease tokens, branch IDs, or disk revision identities.
+export type HostTocWitness=Readonly<{domain:string;seq:number;before:string;next:string}>
+export type HostHistoryState=Readonly<{domain:string;seq:number;editable:boolean;requestFloor:number;toc?:HostTocWitness}>
+export type HostHistorySnapshot=HostHistoryState & Readonly<{text:string;editorEditable:boolean}>
+export type HostHistoryRequest=Readonly<{domain:string;requestId:number;before:string;next:string}>
+export type HostHistoryReceipt=HostHistoryState & Readonly<{requestId:number;accepted:boolean;text:string;reason?:string}>
 
 // Browser fetch rejects on a dropped connection. A server refusal is different:
 // never turn an uncertain renewal into a forced takeover or a replayed save.
@@ -37,7 +51,7 @@ export async function releaseClosingTicket(ticket:ClosingLeaseTicket,attempts=2)
 }
 
 type EditorCheckpoint={docId:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}
-function checkpointEditor(docId:string){
+export function checkpointEditor(docId:string){
   return new Promise<void>((resolve,reject)=>{
     const detail:EditorCheckpoint={docId,handled:false,resolve,reject}
     window.dispatchEvent(new CustomEvent('localmd:editor-checkpoint',{detail}))
@@ -53,15 +67,73 @@ export class BufferDoc {
   disk: Snapshot
   text: string
   mode: Mode
-  lease?: Lease
+  private historyDomainId=crypto.randomUUID()
+  private historyRequestFloor=0
+  private historyReviewPending=false
+  // Only the editor that started this IME composition may finish its ordinary
+  // edit before a continuous, same-authority disk notification cuts history.
+  // The host still blocks every history replay while composing/under review.
+  private composingDiskBarrier?:{domain:string;observed:boolean}
+  private historyObservation=0
+  private historyLeaseUncertain=false
+  // Track only exact, not-yet-seen acknowledgements of our own recent
+  // saves. They are consumed by the matching event and discarded on a new
+  // authority/transport break or any established external generation.
+  private historyOwnRevisions=new Map<string,number>()
+  private historySaveEvents?:{revisions:Set<string>;unknown:boolean;events:Map<string,HistoryDiskEvent>}
+  private historyOwnCatalog?:{domain:string;rev:string;mtimeNs:string;rootId:string;path:string;access:Entry['access'];until:number;event?:HistoryDiskEvent}
+  private pendingHistoryCheck?:HistoryCheckReason
+  private runningHistoryCheck?:HistoryCheckReason
+  private historyLastEvent?:{instanceId:string;seq:number}
+  private tocWitness?:HostTocWitness
+  private pendingToc?:{domain:string;completion:Promise<boolean>;settle:(accepted:boolean)=>void}
+  get tocInProgress(){return !!this.pendingToc}
+  private resetHistoryDomain(){
+    this.tocWitness=undefined
+    // A command accepted under an older lease/document generation cannot
+    // make a waiting explicit save write the newly authoritative buffer.
+    const pending=this.pendingToc;this.pendingToc=undefined;pending?.settle(false)
+    this.composingDiskBarrier=undefined
+    this.historyDomainId=crypto.randomUUID()
+    this.historyRequestFloor=0
+    this.historyOwnRevisions.clear()
+    this.historyOwnCatalog=undefined
+  }
+  private rememberOwnHistoryRevision(rev:string){
+    // Ordinary events normally arrive before/just after the HTTP response.
+    // Bounded outstanding receipts avoid accumulating past revision identities.
+    const now=Date.now()
+    for(const [key,until] of this.historyOwnRevisions)if(until<now)this.historyOwnRevisions.delete(key)
+    this.historyOwnRevisions.set(rev,now+30000)
+    if(this.historyOwnRevisions.size>8)this.historyOwnRevisions.delete(this.historyOwnRevisions.keys().next().value!)
+  }
+  private _lease?:Lease
+  get lease(){return this._lease}
+  set lease(value:Lease|undefined){
+    // Object identity changes on ordinary renewals, grant identity does not.
+    // A revoke, new grant (even for the same owner), or epoch/token change is
+    // a new editing authority. The grant fields stay exclusively in host.
+    if(this._lease?.token!==value?.token||this._lease?.epoch!==value?.epoch){this.resetHistoryDomain();this.historyLeaseUncertain=false}
+    this._lease=value
+  }
   leaseUncertain = false
-  branch = crypto.randomUUID() as string
+  private _branch=crypto.randomUUID() as string
+  get branch(){return this._branch}
+  set branch(value:string){
+    if(this._branch!==value)this.resetHistoryDomain()
+    this._branch=value
+  }
   seq = 0
   draftSeq = -1
   draftAt = 0
   drafts: Draft[]
   conflict?: Snapshot
-  missing = false
+  private _missing=false
+  get missing(){return this._missing}
+  set missing(value:boolean){
+    if(this._missing!==value)this.resetHistoryDomain()
+    this._missing=value
+  }
   acquiring = false
   saving = false
   recycling = false
@@ -127,6 +199,145 @@ export class BufferDoc {
   get canTakeover() { return this.canRequestLease && this.leaseWait === 'occupied' }
   get canRetryLease() { return this.canRequestLease && this.leaseWait === 'retry' }
   get label() { return fullPath(this.file) }
+
+  // A history command is narrower than ordinary input: a transient save,
+  // rename, composition or uncertain observation must not advance a cursor.
+  // Those temporary gates do not erase an otherwise unchanged authority.
+  historySnapshot(ownerAllowed=true):HostHistorySnapshot{
+    const editorEditable=ownerAllowed&&this.editable&&!this.lazy&&!this.currentDisk.truncated&&
+      !workspace.leasesSuspended&&workspace.active===this&&workspace.tabs.includes(this)
+    const editable=editorEditable&&!workspace.closingBusy(this)&&!workspace.closeReview&&!workspace.modal&&
+      !workspace.eventStreamInterrupted&&!workspace.eventSessionExpired&&!this.readError&&
+      !this.historyReviewPending&&!this.historyLeaseUncertain&&
+      this.verifiedHistoryCheck(this.runningHistoryCheck)&&this.verifiedHistoryCheck(this.pendingHistoryCheck)
+    return {domain:this.historyDomainId,seq:this.seq,editable,requestFloor:this.historyRequestFloor,text:this.text,editorEditable,toc:this.tocWitness}
+  }
+  private knownRevision(rev=this.currentDisk.baseRev):HistoryCheckReason{return {kind:'revision',domain:this.historyDomainId,rev}}
+  private verifiedHistoryCheck(reason:HistoryCheckReason|undefined){
+    if(!reason)return true
+    if(reason.kind==='unknown'||reason.domain!==this.historyDomainId)return false
+    if(reason.kind==='revision')return reason.rev===this.currentDisk.baseRev
+    const own=this.historyOwnCatalog,e=reason.entry,event=reason.event
+    // A catalog mtime is NOT a version proof. Exempt only the single
+    // continuous upsert directly preceding our own exact revision event,
+    // from this same saved authority, with the acknowledged identity.
+    return !!own&&own.domain===this.historyDomainId&&own.rev===this.currentDisk.baseRev&&own.until>=Date.now()&&
+      own.event?.instanceId===event.instanceId&&own.event.seq===event.seq+1&&
+      own.event.continuous!==false&&event.continuous!==false&&e.docId===this.id&&
+      e.rootId===own.rootId&&e.path===own.path&&e.access===own.access&&e.mtimeNs===own.mtimeNs&&
+      this.file.rootId===e.rootId&&this.file.path===e.path&&this.file.access===e.access
+  }
+  private queueCheck(reason:HistoryCheckReason){
+    this.needsCheck=true
+    const prior=this.pendingHistoryCheck
+    if(!prior)this.pendingHistoryCheck=reason
+    else if(prior.kind==='unknown'||reason.kind==='unknown'||prior.domain!==reason.domain)this.pendingHistoryCheck=unknownHistoryCheck
+    else if(prior.kind==='revision'&&reason.kind==='revision'){
+      if(prior.rev!==reason.rev)this.pendingHistoryCheck=unknownHistoryCheck
+    }else if(prior.kind==='revision'&&reason.kind==='catalog')this.pendingHistoryCheck=reason
+    else if(prior.kind==='catalog'&&reason.kind==='catalog'&&
+      (prior.event.seq!==reason.event.seq||prior.event.instanceId!==reason.event.instanceId))this.pendingHistoryCheck=unknownHistoryCheck
+    // An exact revision check following a catalog observation does not
+    // erase that observation: it must independently match the own receipt.
+  }
+  checkCatalogEntry(entry:Entry,event?:HistoryDiskEvent){
+    return this.check(false,event?{kind:'catalog',domain:this.historyDomainId,entry,event}:unknownHistoryCheck)
+  }
+  // Keep the preexisting ordinary edit and draft/save scheduling. In
+  // particular, composition and the ordered rename checkpoint still publish
+  // legitimate text; only an obsolete domain (or existing permissions) fails.
+  acceptEditorChange(domain:string,value:string,ownerAllowed=true){
+    if(!ownerAllowed||domain!==this.historyDomainId||!this.editable||this.lazy||
+      workspace.leasesSuspended||!workspace.tabs.includes(this))return false
+    this.edit(value)
+    return this.text===value
+  }
+  acceptHistoryChange(request:HostHistoryRequest,ownerAllowed=true):HostHistoryReceipt{
+    const reply=(accepted:boolean,reason?:string):HostHistoryReceipt=>{
+      const {editorEditable:_,...snapshot}=this.historySnapshot(ownerAllowed)
+      return {...snapshot,requestId:request.requestId,accepted,...(reason?{reason}:{})}
+    }
+    if(!Number.isSafeInteger(request.requestId)||request.requestId<=0||typeof request.domain!=='string'||
+      typeof request.before!=='string'||typeof request.next!=='string')return reply(false,'invalid-request')
+    if(request.domain!==this.historyDomainId)return reply(false,'stale-domain')
+    if(request.requestId<=this.historyRequestFloor)return reply(false,'duplicate-request')
+    // Consume every valid same-domain request number, even a rejected one.
+    // This bounded high-water mark survives a remount; no old request can
+    // be replayed after an intervening edit returns to the same source text.
+    this.historyRequestFloor=request.requestId
+    if(!this.historySnapshot(ownerAllowed).editable)return reply(false,'not-editable')
+    if(request.before!==this.text)return reply(false,'stale-source')
+    if(request.next===this.text)return reply(false,'no-change')
+    const seq=this.seq
+    this.edit(request.next) // one accepted host edit, no direct PUT/save/lease
+    if(this.historyDomainId!==request.domain||this.text!==request.next||this.seq!==seq+1)
+      return reply(false,'not-accepted')
+    return reply(true)
+  }
+  syncHistoryState(domain:string,requestId:number,ownerAllowed=true):HostHistoryReceipt{
+    // A lost receipt cannot be guessed from DOM state. A sync does not
+    // replay content; consume that request number if its authority is
+    // still current so a late duplicate cannot mutate later.
+    if(domain===this.historyDomainId&&Number.isSafeInteger(requestId)&&requestId>this.historyRequestFloor)
+      this.historyRequestFloor=requestId
+    const {editorEditable:_,...snapshot}=this.historySnapshot(ownerAllowed)
+    return {...snapshot,requestId,accepted:false,reason:'sync'}
+  }
+  onHistoryStreamInterrupted(){
+    this.historyOwnRevisions.clear()
+    this.historyOwnCatalog=undefined
+    this.historyLeaseUncertain=!!this.lease
+  }
+  onDiskChanged(revision?:string,event?:HistoryDiskEvent){
+    if(event&&Number.isSafeInteger(event.seq)){
+      const last=this.historyLastEvent
+      if(last&&event.instanceId===last.instanceId&&event.seq<=last.seq)return
+      if(last&&event.instanceId!==last.instanceId){
+        this.resetHistoryDomain()
+        this.historyLeaseUncertain=!!this.lease
+        this.historyReviewPending=true
+        ++this.historyObservation
+        workspace.update()
+      }
+      this.historyLastEvent=event
+    }
+    const until=revision===undefined?undefined:this.historyOwnRevisions.get(revision)
+    if(revision!==undefined)this.historyOwnRevisions.delete(revision)
+    const own=until!==undefined&&until>=Date.now()
+    const catalog=this.historyOwnCatalog
+    if(own&&catalog&&catalog.rev===revision&&catalog.domain===this.historyDomainId&&
+      !catalog.event&&event&&event.continuous!==false)catalog.event=event
+    // An own save's event can arrive ahead of its HTTP receipt. Do not
+    // guess from equal display text: collect the observed revisions until
+    // the exact saved revision is known. Any other revision is external.
+    if(!own&&(revision===undefined||revision!==this.currentDisk.baseRev)){
+      ++this.historyObservation
+      this.historyReviewPending=true
+      if(this.historySaveEvents){
+        if(revision!==undefined&&this.historySaveEvents.revisions.size<2){
+          this.historySaveEvents.revisions.add(revision)
+          if(event&&event.continuous!==false&&!this.historySaveEvents.events.has(revision))this.historySaveEvents.events.set(revision,event)
+          if(event?.continuous===false)this.historySaveEvents.unknown=true
+        }
+        else if(revision===undefined||!this.historySaveEvents.revisions.has(revision))this.historySaveEvents.unknown=true
+      }else{
+        const ime=this.composingDiskBarrier
+        if(this.composing&&ime&&ime.domain===this.historyDomainId&&typeof revision==='string'&&
+          event?.continuous===true&&this.editable&&!this.lazy&&!this.historyLeaseUncertain&&
+          workspace.active===this&&workspace.tabs.includes(this)&&!workspace.leasesSuspended&&
+          !workspace.eventStreamInterrupted&&!workspace.eventSessionExpired){
+          // A disk notification is not a new lease. Preserve only this live
+          // composition's ordinary write on the existing ordered editor port.
+          // reviewPending already rejects history until the server reread.
+          ime.observed=true
+        }else this.resetHistoryDomain()
+      }
+      workspace.update()
+    }
+    void this.check(false,revision===undefined||event?.continuous===false?
+      unknownHistoryCheck:this.knownRevision(own?this.currentDisk.baseRev:revision))
+  }
+
 
   private tryOrdinaryLease() {
     if (!this.pendingOrdinaryLease || this.acquiring || workspace.leasesSuspended) return
@@ -222,8 +433,10 @@ export class BufferDoc {
     try {
       const renewed = await api<Lease>(this.url + '/lease', 'POST', { action: 'renew', token: ticket.token, tabId: this.tabId })
       if (this.lease !== ticket) return
+      const historyWasUncertain=this.historyLeaseUncertain
       this.lease = renewed
-      if (this.leaseUncertain) { this.leaseUncertain = false; workspace.update() }
+      this.historyLeaseUncertain=false
+      if (this.leaseUncertain||historyWasUncertain) { this.leaseUncertain = false; workspace.update() }
       // Only checkpoint this branch. Never replay a file save or history restore.
       if (this.draftNeedsRetry && !this.composing && this.seq !== this.draftSeq) {
         this.draftNeedsRetry = false
@@ -315,7 +528,7 @@ export class BufferDoc {
     } finally {
       this.renaming=false
       if(workspace.tabs.includes(this)){
-        if(this.needsCheck)void this.check()
+        if(this.needsCheck)void this.check(false,null)
         if(this.dirty||this.draftSeq!==this.seq&&this.seq>0)this.schedule()
       }
       workspace.update()
@@ -361,40 +574,56 @@ export class BufferDoc {
   }
 
   setComposing(active: boolean) {
+    if(active&&!this.composing)this.composingDiskBarrier={domain:this.historyDomainId,observed:false}
+    if(!active){
+      const ime=this.composingDiskBarrier
+      this.composingDiskBarrier=undefined
+      // The iframe posts its final source before composing:false on the same
+      // port. Cut the old history even if the disk later reverts to the base.
+      if(ime?.observed&&ime.domain===this.historyDomainId)this.resetHistoryDomain()
+    }
     this.composing = active
     this.schedule()
     // The editor publishes completed text before the composition-end reply.
-    if (!active && this.needsCheck) void this.check()
+    if (!active && this.needsCheck) void this.check(false,null)
     workspace.update()
   }
 
-  async check(afterLease = false): Promise<void> {
+  async check(afterLease = false,reason:HistoryCheckReason|null=unknownHistoryCheck): Promise<void> {
     if (this.lazy) return
+    const wasUncertain=!this.verifiedHistoryCheck(this.pendingHistoryCheck)||!this.verifiedHistoryCheck(this.runningHistoryCheck)
+    if(reason||!this.pendingHistoryCheck)this.queueCheck(afterLease?unknownHistoryCheck:reason??unknownHistoryCheck)
+    if(!wasUncertain&&!this.verifiedHistoryCheck(this.pendingHistoryCheck))workspace.update()
     if (afterLease && this.checking) {
       // Wait for an observation begun after the grant arrived if there was
       // already an older read in flight. An already queued read is sufficient.
       await this.checking
-      return this.checking ?? this.check()
+      return this.checking ?? this.check(false,null)
     }
-    if (this.saving || this.checking || this.composing || this.renaming) {
-      this.needsCheck = true
-      return this.checking
-    }
+    if (this.saving || this.checking || this.composing || this.renaming) return this.checking
     this.needsCheck = false
+    this.runningHistoryCheck=this.pendingHistoryCheck
+    this.pendingHistoryCheck=undefined
     this.checking = this.checkDisk(this.disk, this.currentDisk).finally(() => {
       this.checking = undefined
+      this.runningHistoryCheck=undefined
       this.tryOrdinaryLease()
       workspace.update()
-      if (this.needsCheck && !this.saving && !this.composing && !this.renaming) void this.check()
+      if (this.needsCheck && !this.saving && !this.composing && !this.renaming) void this.check(false,null)
     })
     return this.checking
   }
 
   private async checkDisk(baseline: Snapshot, current: Snapshot) {
+    const observation=this.historyObservation
     try {
       const incoming = await readSnapshot(this.url, current)
       this.readError = ''
-      if (this.saving || this.composing || this.disk !== baseline) { this.needsCheck = true; return }
+      if (this.saving || this.composing || this.disk !== baseline) { this.queueCheck(unknownHistoryCheck); return }
+      // Compare server revisions, not displayed text or catalog mtime.
+      // BOM/CRLF or physical identity changes can normalize to identical text.
+      // A genuine external generation invalidates history even on convergence.
+      if(incoming.baseRev!==current.baseRev||incoming.text!==current.text)this.resetHistoryDomain()
       const wasMissing = this.missing
       this.missing = false
       this.drafts = (incoming.drafts || []).filter(d => d.branch !== this.branch)
@@ -422,6 +651,7 @@ export class BufferDoc {
         clearTimeout(this.saveTimer)
         checkpoint = true
       }
+      if(observation===this.historyObservation)this.historyReviewPending=false
       if (checkpoint && this.dirty) void this.flush()
     } catch (error) {
       if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
@@ -433,8 +663,32 @@ export class BufferDoc {
     }
   }
 
-  edit(value: string, pause = false) {
+  beginTocCommand(){
+    if(this.pendingToc||!this.editable||this.saving||this.composing||this.uploading||workspace.active!==this||workspace.leasesSuspended)return
+    // A TOC command is intentionally paused for review, not an implicit
+    // auto-save. Clear a previously scheduled idle save; the checkpoint may
+    // publish more input while the command is pending.
+    clearTimeout(this.saveTimer)
+    let settle!:(accepted:boolean)=>void
+    const completion=new Promise<boolean>(resolve=>{settle=resolve})
+    const command={domain:this.historyDomainId,completion,settle}
+    this.pendingToc=command
+    const current=()=>this.pendingToc===command&&this.historyDomainId===command.domain&&workspace.active===this&&
+      workspace.tabs.includes(this)&&!workspace.leasesSuspended&&this.editable&&!this.saving&&!this.composing&&!this.uploading
+    const finish=(accepted:boolean)=>{
+      if(this.pendingToc!==command)return
+      const ok=accepted&&current()
+      this.pendingToc=undefined
+      // Existing draft/idle policy for ordinary edits resumes if the command
+      // was declined or made no change. A generated TOC remains paused.
+      this.schedule();workspace.update();command.settle(ok)
+    }
+    workspace.update()
+    return {current,finish}
+  }
+  edit(value: string, pause = false, hostCommand?:'toc') {
     if (!this.editable || value === this.text) return
+    this.tocWitness=hostCommand==='toc'?{domain:this.historyDomainId,seq:this.seq+1,before:this.text,next:value}:undefined
     this.text = value
     this.seq++
     this.paused = pause
@@ -455,7 +709,7 @@ export class BufferDoc {
     const cfg = workspace.session.save
     this.draftTimer = window.setTimeout(() => void this.flush(), cfg.draftDelayMs)
     this.maxDraftTimer ??= window.setTimeout(() => void this.flush(), cfg.draftMaxWaitMs)
-    if (this.dirty && !this.paused && cfg.mode === 'auto' && this.editable && !this.uploading) {
+    if (this.dirty && !this.paused && !this.pendingToc && cfg.mode === 'auto' && this.editable && !this.uploading) {
       this.saveTimer = window.setTimeout(() => void this.save(), cfg.idleMs)
     }
   }
@@ -496,6 +750,9 @@ export class BufferDoc {
   }
   restore(draft: Draft) {
     if (!this.editable || this.dirty || this.saving) return
+    // Restoring a previously persisted draft is a new source branch
+    // baseline, even if its branch identifier coincides with this buffer.
+    if(this.branch===draft.branch)this.resetHistoryDomain()
     this.branch = draft.branch
     this.seq = this.draftSeq = draft.editSeq
     this.draftAt = draft.updatedAt
@@ -515,6 +772,7 @@ export class BufferDoc {
     }
     if (!(await this.flush())) return
     if (this.conflict?.baseRev !== disk.baseRev || !this.writable) return
+    this.resetHistoryDomain()
     this.acceptDisk(disk)
     this.conflict = undefined
     this.paused = true
@@ -533,6 +791,16 @@ export class BufferDoc {
     }
   }
   async save(restore?: { version: string; text: string }) {
+    // A real manual save during a host TOC action belongs to that exact
+    // action and document. Do not consume it as an 'already latest' no-op
+    // or persist only the older dirty text while the checkpoint is pending.
+    const pending=this.pendingToc
+    if(pending){
+      if(restore)return false
+      const accepted=await pending.completion
+      if(!accepted||this.pendingToc||pending.domain!==this.historyDomainId||workspace.active!==this||
+          !workspace.tabs.includes(this)||workspace.leasesSuspended)return false
+    }
     if(this.renaming)return false
     if (this.saving) { if (!restore) this.queuedSave = true; return false }
     if (this.conflict) { if (workspace.active === this) workspace.dialog('conflict'); return false }
@@ -541,6 +809,9 @@ export class BufferDoc {
     if (!restore && !this.dirty) { workspace.notify('原文件已是最新版本'); return true }
     this.saving = true
     this.restoring = !!restore
+    const priorHistoryDomain=this.historyDomainId,priorReview=this.historyReviewPending,priorFile=this.file
+    const historyEvents={revisions:new Set<string>(),unknown:false,events:new Map<string,HistoryDiskEvent>()}
+    this.historySaveEvents=historyEvents
     this.error = ''
     this.cancelTimers()
     const { text, disk, seq, lease, branch } = this
@@ -559,17 +830,21 @@ export class BufferDoc {
       } catch (error) {
         // A dropped response can follow a successful write. Never replay it under a new key.
         if (error instanceof ApiError && error.code !== 'PENDING') throw error
-        this.needsCheck = true
+        this.queueCheck(unknownHistoryCheck)
         saved = await api<Saving>('/operations/' + requestId).catch(() => { throw error })
       }
       if (saved.pending) {
-        this.needsCheck = true
+        this.queueCheck(unknownHistoryCheck)
         saved = await api<Saving>('/operations/' + requestId)
       }
       if (!saved.baseRev || saved.pending) throw new Error('写入结果待确认，请重新核对磁盘文件。')
       const savedText = restore?.text ?? text
+      const externalDuringSave=historyEvents.unknown||[...historyEvents.revisions].some(rev=>rev!==saved.baseRev)
+      if(restore||externalDuringSave)this.resetHistoryDomain()
       if (restore) this.text = savedText
       this.acceptDisk({ ...disk, text: savedText, baseRev: saved.baseRev })
+      if(!restore&&!externalDuringSave&&!saved.unchanged&&!historyEvents.revisions.has(saved.baseRev)&&!workspace.eventStreamInterrupted&&!this.historyLeaseUncertain)
+        this.rememberOwnHistoryRevision(saved.baseRev)
       if (!saved.unchanged) this.receipt = { rev: saved.baseRev, text: savedText, time: Date.now() }
       // A prior write can be acknowledged after its lease was lost. Record the
       // actual commit, but do not arm a new automatic write under another grant.
@@ -582,12 +857,23 @@ export class BufferDoc {
         this.draftSeq = -1
         this.schedule()
       }
-      this.needsCheck = true
+      const exactOwn=!restore&&!externalDuringSave&&this.historyDomainId===priorHistoryDomain&&this.branch===branch&&
+        this.lease?.token===lease.token&&this.lease?.epoch===lease.epoch&&!this.leaseUncertain&&
+        !this.historyLeaseUncertain&&!workspace.eventStreamInterrupted&&!workspace.eventSessionExpired&&
+        this.file.rootId===priorFile.rootId&&this.file.path===priorFile.path&&this.file.access===priorFile.access
+      if(exactOwn){
+        // No preexisting review or uncertain event is cleared. A single early
+        // same-revision event has now received its exact HTTP acknowledgement.
+        if(!priorReview&&historyEvents.revisions.size===1&&historyEvents.revisions.has(saved.baseRev))this.historyReviewPending=false
+        this.historyOwnCatalog={domain:priorHistoryDomain,rev:saved.baseRev,mtimeNs:saved.mtimeNs,
+          rootId:this.file.rootId,path:this.file.path,access:this.file.access,until:Date.now()+30000,event:historyEvents.events.get(saved.baseRev)}
+      }
+      this.queueCheck(exactOwn?this.knownRevision(saved.baseRev):unknownHistoryCheck)
       if(!workspace.online)workspace.scheduleCatalog()
       ok = true
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        this.needsCheck = true
+        this.queueCheck(unknownHistoryCheck)
         workspace.notify(message(error), true)
       }
       else {
@@ -596,10 +882,13 @@ export class BufferDoc {
       }
       this.paused = true
     } finally {
+      // Failed/uncertain own writes cannot claim events as our own.
+      if(!ok&&(historyEvents.unknown||historyEvents.revisions.size))this.resetHistoryDomain()
+      this.historySaveEvents=undefined
       this.saving = false
       this.restoring = false
       workspace.update()
-      if (this.needsCheck) { this.needsCheck = false; await this.check() }
+      if (this.needsCheck) await this.check(false,null)
       if (this.queuedSave) {
         this.queuedSave = false
         if (ok && this.dirty && this.lease?.token === lease.token && !this.leaseUncertain) void this.save()

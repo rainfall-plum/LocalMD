@@ -1,5 +1,6 @@
 import {placeProperty,propertyInlineSize} from './property-placement'
 import {standaloneImageAttr} from './standalone-images'
+import {placeTaskStrip} from './task-strip-placement'
 
 /** Context controls and their anchors live in the same opaque iframe: all
  * geometry below is in iframe viewport CSS pixels, not host coordinates. */
@@ -133,6 +134,45 @@ function neighbouringControls(block:HTMLElement,keepFollowingText:boolean) {
   }
   return boxes
 }
+/** Native tasks use a hanging checkbox (negative inline margin), so its
+ * actual hit rectangle can lie outside the LI's border box. Only a genuine
+ * direct task checkbox, or the same primary input inside a loose-list P,
+ * widens that LI's compact action anchor. */
+function directTaskCheckbox(item:HTMLElement):HTMLInputElement|undefined {
+  if(!item.matches('li.vditor-task'))return
+  let first=item.firstElementChild
+  for(let i=0;i<3&&first?.tagName==='WBR';i++)first=first.nextElementSibling
+  if(first?.tagName==='P')first=first.firstElementChild
+  for(let i=0;i<3&&first?.tagName==='WBR';i++)first=first.nextElementSibling
+  if(first instanceof HTMLInputElement&&first.type==='checkbox'&&first.closest('li')===item)return first
+}
+function taskCheckboxRects(target:HTMLElement,primary:HTMLInputElement) {
+  const items=new Set<HTMLElement>()
+  // Only nearby structurally related LIs, never a document-wide checkbox
+  // query on selectionchange/scroll. Their actual hit boxes protect the
+  // adjacent controls if a vertical fallback moves near them.
+  for(const dir of ['previousElementSibling','nextElementSibling'] as const){
+    let item=target[dir]
+    for(let i=0;i<2&&item instanceof HTMLElement&&item.tagName==='LI';i++,item=item[dir])items.add(item)
+  }
+  const parent=target.parentElement?.closest<HTMLElement>('li')
+  if(parent)items.add(parent)
+  const childList=target.lastElementChild
+  if(childList?.matches('ul,ol')&&childList.firstElementChild instanceof HTMLElement)items.add(childList.firstElementChild)
+  let previous=target.previousElementSibling
+  for(let i=0;i<4&&previous instanceof HTMLElement;i++){
+    const list=previous.lastElementChild
+    const child=list?.lastElementChild
+    if(!list?.matches('ul,ol')||!(child instanceof HTMLElement))break
+    items.add(child);previous=child
+  }
+  const boxes=[primary.getBoundingClientRect()]
+  for(const item of items){
+    const box=directTaskCheckbox(item)?.getBoundingClientRect()
+    if(box&&box.width>0&&box.height>0)boxes.push(box)
+  }
+  return boxes
+}
 function applyPosition(panel:HTMLElement,side:string,x:number,y:number,room:number) {
   panel.dataset.lmdPropertyPlace=side
   panel.style.setProperty('--lmd-anchor-x',x+'px')
@@ -156,7 +196,7 @@ export function preserveSelectedImagePanel(panel:HTMLElement,target:HTMLElement|
 }
 export function anchorPanel(panel:HTMLElement,target:HTMLElement) {
   const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
-  if(!area){entries.delete(panel); delete panel.dataset.lmdAnchor; return}
+  if(!area){entries.delete(panel); delete panel.dataset.lmdAnchor; panel.removeAttribute('data-lmd-task-strip'); return}
   const entry:Entry={target,area}
   entries.set(panel,entry)
   panel.dataset.lmdAnchor=''
@@ -169,6 +209,9 @@ export function placePanel(panel:HTMLElement) {
   if(!e.target.isConnected || !e.area.contains(e.target)){panel.setAttribute('data-lmd-outside','');return}
   selectionEntry(e)
   if(e.target.tagName==='TABLE')updateMoves(panel,e.target,e.area)
+  const strip=panel.hasAttribute('data-lmd-action-strip')
+  const task=strip?directTaskCheckbox(e.target):undefined
+  panel.toggleAttribute('data-lmd-task-strip',Boolean(task))
   const line=visibleLine(e),pane=e.area.getBoundingClientRect()
   const gap=6, bottom=Math.min(pane.bottom,innerHeight)-gap
   const top=Math.max(pane.top,0)+gap
@@ -176,7 +219,6 @@ export function placePanel(panel:HTMLElement) {
   const outside=line.bottom<=top-gap||line.top>=bottom+gap||line.right<left-gap||line.left>right+gap
   panel.toggleAttribute('data-lmd-outside',outside)
   if(outside)return
-  const strip=panel.hasAttribute('data-lmd-action-strip')
   // The fixed outline rail is a real hit target on desktop, not empty
   // page padding. Wider text can otherwise move an action strip under it.
   const rail=document.getElementById('lmd-outline-rail')
@@ -227,6 +269,23 @@ export function placePanel(panel:HTMLElement) {
   const gutterRight=Math.max(box.right,line.right,marked?.right??-Infinity)
   const gutterLeft=Math.min(box.left,line.left,marked?.left??Infinity)
   const stripRight=railBox?Math.min(right,railBox.left-gap):right
+  if(task){
+    const controls=taskCheckboxRects(e.target,task),checkbox=controls[0]
+    if(!checkbox.width||!checkbox.height){panel.setAttribute('data-lmd-outside','');return}
+    const actual=panel.getBoundingClientRect()
+    const position=placeTaskStrip({left,right:stripRight,top,bottom},{
+      left:Math.min(gutterLeft,checkbox.left),right:Math.max(gutterRight,checkbox.right),
+      top:Math.min(line.top,marked?.top??Infinity,checkbox.top),
+      bottom:Math.max(line.bottom,marked?.bottom??-Infinity,checkbox.bottom),
+      lineCenter:(line.top+line.bottom)/2,
+    },{width:Math.max(width,actual.width),height:Math.max(height,actual.height+Math.max(0,panel.scrollHeight-panel.clientHeight))},controls)
+    // There is no safe clipped row: the actual task action strip hides
+    // temporarily and the existing anchor tracking restores it on a later
+    // selection/scroll/resize. Never alter checkbox or content itself.
+    if(!position){panel.setAttribute('data-lmd-outside','');return}
+    applyPosition(panel,position.side,position.x,position.y,position.room)
+    return
+  }
   let room=Math.max(1,bottom-top), y=clip((line.top+line.bottom-Math.min(height,room))/2,top,bottom-Math.min(height,room)), x=stripRight-width
   let place='beside'
   if(gutterRight+gap+width<=stripRight) x=gutterRight+gap

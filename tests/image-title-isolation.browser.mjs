@@ -47,10 +47,20 @@ try {
   await ready()
   const catalog=await page.evaluate(async()=>await (await fetch('/api/catalog')).json())
   for(const c of cases){
-    const row={id:c.id,expected:c.after,checks:[]};report.tests.push(row)
+    const row={id:c.id,expected:c.after,checks:[],saves:[],contentPuts:0,draftPuts:0};report.tests.push(row)
+    let onRequest
     try {
       const doc=catalog.docs.find(d=>d.path===c.id+'.md');assert(doc)
       const file=path.join(notes,doc.path)
+      const initial=await fs.stat(file,{bigint:true})
+      const target=svc.origin+'/api/docs/'+encodeURIComponent(doc.docId)+'/content'
+      const draftPrefix=svc.origin+'/api/docs/'+encodeURIComponent(doc.docId)+'/drafts/'
+      const isContentPut=req=>req.method()==='PUT'&&req.url()===target
+      onRequest=req=>{
+        if(isContentPut(req))row.contentPuts++
+        if(req.method()==='PUT'&&req.url().startsWith(draftPrefix))row.draftPuts++
+      }
+      page.on('request',onRequest)
       await page.goto(svc.origin+'/?doc='+encodeURIComponent(doc.docId)); await page.waitForFunction(id=>document.title===id,c.id); await ready()
       await setMode(c)
       const pane=f.locator(c.mode==='sv'?'textarea.vditor-sv:visible':'.vditor-'+c.mode+'>.vditor-reset:visible')
@@ -63,12 +73,13 @@ try {
         await current.waitFor({state:'visible'})
         const state=await current.evaluate(async(el,valid)=>{
           if(valid)await el.decode()
-          return {title:el.getAttribute('title'),sourceTitle:el.closest('[data-type=img]')?.querySelector('.vditor-ir__marker--title')?.textContent??null,src:el.getAttribute('src'),width:el.naturalWidth,error:el.dataset.lmdImageError??null,description:el.getAttribute('aria-description'),placeholder:getComputedStyle(el,'::after').content}
+          return {title:el.getAttribute('title'),alt:el.getAttribute('alt'),sourceTitle:el.closest('[data-type=img]')?.querySelector('.vditor-ir__marker--title')?.textContent??null,src:el.getAttribute('src'),width:el.naturalWidth,error:el.dataset.lmdImageError??null,description:el.getAttribute('aria-description'),placeholder:getComputedStyle(el,'::after').content}
         },!hasError)
-        if(c.mode==='ir'){
-          assert.equal(state.title,null)
-          assert.equal(state.sourceTitle,c.title===null?null:'"'+c.title+'"')
-        }else assert.equal(state.title,c.title)
+        // IR now exposes the same authored image attributes as WYS/preview,
+        // while its independent Markdown title marker must remain exact.
+        assert.equal(state.alt,'ICON')
+        assert.equal(state.title,c.title)
+        if(c.mode==='ir')assert.equal(state.sourceTitle,c.title===null?null:'"'+c.title+'"')
         if(hasError){
           assert.ok(state.error);assert.equal(state.description,state.error);assert.equal(state.src,null);assert.equal(state.width,0)
           if(c.kind==='blocked')assert.equal(state.error,'已阻止远程或绝对路径图片')
@@ -90,27 +101,54 @@ try {
         if(c.mode==='sv')await pane.evaluate(el=>{const i=el.value.indexOf('ORDINARY');assertSource(i);function assertSource(n){if(n<0)throw Error('missing ordinary paragraph')}; el.setSelectionRange(i+8,i+8)})
         else await pane.evaluate(el=>{const t=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);for(let n=t.nextNode();n;n=t.nextNode()){if(n.textContent==='ORDINARY'){getSelection().collapse(n,8);return}}throw Error('missing ordinary paragraph')})
       }
+      // Hover/open with no edit must not create a draft or rewrite the original.
+      await page.waitForTimeout(cfg.save.draftDelayMs+100)
+      assert.equal(row.contentPuts,0,'open/hover content PUT')
+      assert.equal(row.draftPuts,0,'open/hover draft PUT')
+      assert.deepEqual(await fs.readFile(file),bytes(c.body),'open/hover original bytes')
+      assert.equal((await fs.stat(file,{bigint:true})).mtimeNs,initial.mtimeNs,'open/hover rewrote original')
       const save=async(expected,mark)=>{
-        const ok=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.ok(),{timeout:2000}).catch(()=>null)
-        await page.keyboard.press('Control+s');await ok
+        const sample={stage:mark};row.saves.push(sample)
+        const before=row.contentPuts
+        if(c.mode==='sv'){
+          // Distinguish a keyboard/undo defect from a delayed disk receipt.
+          sample.sourceBefore=await pane.evaluate(el=>({text:el.value,focused:document.activeElement===el,start:el.selectionStart,end:el.selectionEnd}))
+          assert.equal(sample.sourceBefore.text,expected,mark+': textarea content before save')
+        }
+        const start=performance.now()
+        const [response]=await Promise.all([
+          page.waitForResponse(r=>isContentPut(r.request()),{timeout:15000}),
+          page.keyboard.press('Control+s')
+        ])
+        sample.status=response.status();sample.ms=Math.round(performance.now()-start)
+        assert.ok(response.ok(),mark+': content PUT returned '+sample.status)
+        assert.equal(await response.finished(),null,mark+': response not finished')
+        const text=response.request().postDataJSON()?.text
+        assert.equal(text,expected,mark+': content PUT payload')
         const result=await fs.readFile(file)
         row[mark]=result.toString('utf8').replace(/^\ufeff/,'').replaceAll('\r\n','\n')
         assert.deepEqual(result,bytes(expected),'exact Markdown, original title, BOM + CRLF')
+        assert.equal(row.contentPuts,before+1,mark+': single content PUT')
         row.checks.push(mark)
       }
       await placeCaret()
       await page.keyboard.type('X');await page.waitForTimeout(350);await save(c.after,'saved')
       await pane.focus();await page.keyboard.press('Control+z');await page.waitForTimeout(350);await save(c.body,'undo')
       await page.keyboard.press('Control+y');await page.waitForTimeout(350);await save(c.after,'redo')
+      const writesBeforeReopen=[row.contentPuts,row.draftPuts],beforeReopen=await fs.stat(file,{bigint:true})
       await page.reload();await setMode(c)
       row.reopenedImage=await imageState();row.checks.push('reopened image diagnostic and author title')
       await setMode({...c,mode:'sv',label:modes.sv})
       assert.equal((await f.locator('textarea.vditor-sv:visible').inputValue()).replaceAll('\r\n','\n'),c.after)
       row.checks.push('reopened Markdown source')
+      await page.waitForTimeout(cfg.save.draftDelayMs+100)
       assert.deepEqual(await fs.readFile(file),bytes(c.after))
+      assert.deepEqual([row.contentPuts,row.draftPuts],writesBeforeReopen,'reopen issued a PUT')
+      assert.equal((await fs.stat(file,{bigint:true})).mtimeNs,beforeReopen.mtimeNs,'reopen rewrote original')
       row.pass=true
     }catch(e){row.error=String(e.message).slice(0,900)}
     finally {
+      if(onRequest)page.off('request',onRequest)
       console.log(c.id,row.pass?'PASS':'FAIL',row.checks.join(', '),row.error||'')
       if(out)await fs.writeFile(out,JSON.stringify(report,null,2))
     }

@@ -35,7 +35,7 @@ try{
    const data=await p.locator('.breadcrumb').evaluate(nav=>{
     const rect=e=>{const b=e.getBoundingClientRect();return {x:b.x,y:b.y,right:b.right,width:b.width,height:b.height}}
     const here=nav.querySelector('[aria-current=page]'), c=rect(here), n=rect(nav), bar=rect(document.querySelector('.document-bar')), name=getComputedStyle(here), p=nav.querySelector('button')
-    return {theme:document.documentElement.dataset.theme,nav:n,current:c,bar,visibleWidth:Math.max(0,Math.min(c.right,n.right)-Math.max(c.x,n.x)),font:name.fontSize,parents:nav.querySelectorAll('button').length,firstTarget:p?.getBoundingClientRect().width,viewport:innerWidth,docWidth:document.documentElement.scrollWidth}
+    return {theme:document.documentElement.dataset.theme,nav:n,current:c,bar,visibleWidth:Math.max(0,Math.min(c.right,n.right)-Math.max(c.x,n.x)),font:name.fontSize,parents:nav.querySelectorAll('.crumb-parents button').length,firstTarget:p?.getBoundingClientRect().width,viewport:innerWidth,docWidth:document.documentElement.scrollWidth}
    })
    rows.push({w,h,...data});check(data.theme===theme&&data.docWidth<=w,'theme/page width '+w+' '+theme)
    check(data.visibleWidth>=Math.min(95,data.nav.width*.50),'document name not visible at '+w+' '+theme+': '+JSON.stringify(data))
@@ -44,15 +44,22 @@ try{
    if(evidence&&[390,768,1440].includes(w))await p.screenshot({path:path.join(evidence,'shell-path-'+theme+'-'+w+'.png'),animations:'disabled'})
   }
   // All original ancestor actions remain keyboard-reachable even if the breadcrumb itself must scroll.
-  const btn=p.locator('.breadcrumb button').last();await btn.focus();await btn.press('Enter')
-  await p.getByRole('combobox',{name:'搜索文件'}).waitFor()
-  check((await p.getByRole('combobox',{name:'搜索文件'}).inputValue()).includes(parents.at(-1)),'deepest folder selection')
+  const btn=p.locator('.breadcrumb .crumb-parents button').last();await btn.focus();await btn.press('Enter')
+  // Folder breadcrumbs now navigate to the real directory page. Verify the
+  // exact opened scope and its sole fixture document before global search.
+  const folder=p.getByRole('region',{name:'目录页',exact:true})
+  await folder.getByRole('heading',{name:parents.at(-1),exact:true}).waitFor()
+  check((await p.locator('.breadcrumb').getAttribute('title'))===['notes',...parents].join('/'),'deepest folder selection')
+  await folder.getByRole('button',{name:'评审汇总-读者应看见当前文件名.md',exact:true}).waitFor()
+  check(await folder.locator('.folder-entry[data-kind=doc]').count()===1,'deepest folder contains its fixture only')
+  await p.keyboard.press('Control+k')
   const search=p.getByRole('combobox',{name:'搜索文件'})
+  await search.waitFor()
   await search.fill('LONGTITLE-');await p.getByRole('option').filter({hasText:shallowTitle}).waitFor();await search.press('Enter')
   await p.locator('.breadcrumb [aria-current=page]').filter({hasText:shallowTitle}).waitFor()
   for(const w of [600,390,320]){
    await p.setViewportSize({width:w,height:800});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
-   const hits=await p.locator('.breadcrumb button').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return !!hit&&b.contains(hit)}))
+   const hits=await p.locator('.breadcrumb .crumb-parents button').evaluateAll(buttons=>buttons.map(b=>{const r=b.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return !!hit&&b.contains(hit)}))
    check(hits.length===2&&hits.every(Boolean),'Short parent path must stay directly clickable beside long filenames: '+theme+' '+w+' '+hits)
   }
   await ctx.close()

@@ -290,11 +290,16 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   })
   app.post('/api/library/search',async(req,reply)=>{
     const {q,prefix,caseSensitive,whole,regex}=query.parse(req.body)
-    if(regex && !safeRegex(q))fail(400,'REGEX','表达式过于复杂。')
     const pattern=regex?q:q.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
     let match:RegExp
-    try {match=new RegExp(whole?'(?<![\\p{L}\\p{N}_])(?:'+pattern+')(?![\\p{L}\\p{N}_])':pattern,caseSensitive?'u':'iu')}
+    const flags=caseSensitive?'u':'iu'
+    try {
+      match=new RegExp(pattern,flags)
+      if(whole)match=new RegExp('(?<![\\p{L}\\p{N}_])(?:'+pattern+')(?![\\p{L}\\p{N}_])',flags)
+    }
     catch {fail(400,'REGEX','无效的正则表达式。')}
+    // Syntax and complexity are separate checks; never run a rejected pattern.
+    if(regex && !safeRegex(q))fail(400,'REGEX','表达式过于复杂。')
     const hits:Hit[]=[]
     const index=cache??=new SearchCache()
     const engine=regex?regexWorker(match):undefined

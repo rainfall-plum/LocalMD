@@ -3,6 +3,7 @@ import {isContentWidthMetrics,type ContentWidthMetrics,type DocumentWidthPercent
 import { useEffect, useRef, useState } from 'react'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { readWritingPreferences } from '../web/navPrefs'
+import type {HostHistoryState,HostHistorySnapshot,HostHistoryRequest,HostHistoryReceipt} from '../web/BufferDoc'
 import './frame.css'
 
 export type Mode = 'wysiwyg' | 'ir' | 'sv'
@@ -33,6 +34,13 @@ export interface EditorProps extends EditorAppearance {
   headingBaseline?: {rev:string;text:string}
   showHeadingActions?:boolean
   headingActionsBusy?:boolean
+  // Owner-only, live BufferDoc authority. Visitors and standalone fixtures
+  // retain the original read-only/ordinary change contract.
+  history?:HostHistoryState
+  getHistorySnapshot?:()=>HostHistorySnapshot
+  onHistoryChange?:(request:HostHistoryRequest,ownerAllowed:boolean)=>HostHistoryReceipt
+  onHistorySync?:(domain:string,requestId:number,ownerAllowed:boolean)=>HostHistoryReceipt
+  onDomainChange?:(domain:string,value:string,ownerAllowed:boolean)=>boolean
   onChange: (value: string) => void
   onSave: () => void
   onUpload: (file: File) => Promise<string>
@@ -44,6 +52,18 @@ export interface EditorProps extends EditorAppearance {
   takeoverOpen?: boolean
   onAccessTakeover?: () => void
   onComposing?: (active: boolean) => void
+}
+
+// Explicit protocol whitelist: no private token, branch, or disk identity.
+function historySignal(value?:HostHistoryState){
+  return value?{domain:value.domain,seq:value.seq,editable:value.editable,requestFloor:value.requestFloor}:undefined
+}
+function editorState(p:EditorProps,value?:string,snapshot?:HostHistorySnapshot){
+  const history=historySignal(snapshot??p.history)
+  const command=(snapshot??p.history)?.toc
+  const toc=value!==undefined&&command?.next===value&&command.seq===history?.seq&&command.domain===history?.domain?command:undefined
+  return {type:'state',mode:p.mode,readOnly:p.readOnly||snapshot?.editorEditable===false,
+    allowMarkdownConversion:p.allowMarkdownConversion,value,history,toc}
 }
 
 // A fresh browsing context prevents a slow response or undo stack from crossing documents.
@@ -58,6 +78,8 @@ function IsolatedEditor(props: EditorProps) {
   const frameRef=useRef<HTMLIFrameElement>(null)
   const contextWatch=useRef(0)
   const last = useRef(props.value)
+  const lastDomain=useRef(props.history?.domain)
+  const connection=useRef(0)
   const launcher = useRef<HTMLElement | null>(null)
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
@@ -99,16 +121,22 @@ function IsolatedEditor(props: EditorProps) {
 
   useEffect(() => {
     return () => {
+      ++connection.current
       port.current?.close()
       port.current = null
     }
   }, [failed])
 
   useEffect(() => {
-    const value = props.value === last.current ? undefined : props.value
+    const domainChanged=lastDomain.current!==props.history?.domain
+    const value = props.value === last.current&&!domainChanged ? undefined : props.value
     last.current = props.value
-    port.current?.postMessage({ type: 'state', mode: props.mode, readOnly: props.readOnly, allowMarkdownConversion: props.allowMarkdownConversion, value })
-  }, [props.mode, props.readOnly, props.allowMarkdownConversion, props.value])
+    lastDomain.current=props.history?.domain
+    // Even identical normalized text belongs to a fresh source authority on
+    // domain change. Send the full value with that barrier.
+    port.current?.postMessage(editorState(props,value))
+  }, [props.mode, props.readOnly, props.allowMarkdownConversion, props.value,
+    props.history?.domain,props.history?.seq,props.history?.editable,props.history?.requestFloor])
 
   useEffect(()=>{port.current?.postMessage({type:'headingBaseline',...props.headingBaseline})},[props.headingBaseline?.rev,props.headingBaseline?.text])
   useEffect(()=>{port.current?.postMessage({type:'headingOptions',show:props.showHeadingActions!==false,busy:!!props.headingActionsBusy})},[props.showHeadingActions,props.headingActionsBusy])
@@ -213,19 +241,27 @@ function IsolatedEditor(props: EditorProps) {
     port.current?.close()
     port.current = null
     initialMount.current=true
+    const generation=++connection.current
     const channel = new MessageChannel()
     const challenge = crypto.randomUUID()
     const client = channel.port1
     client.onmessage = async ({data}) => {
+      if(generation!==connection.current)return
       const current = latest.current
+      const sendAuthority=()=>{
+        const snapshot=current.getHistorySnapshot?.()
+        const value=snapshot?.text??current.value
+        last.current=value
+        lastDomain.current=snapshot?.domain??current.history?.domain
+        client.postMessage(editorState(current,value,snapshot))
+      }
       if (data?.type === 'hello' && data.challenge === challenge) {
         port.current = client
         writingOptions()
         client.postMessage(appearance(current))
         client.postMessage({type:'headingBaseline',...current.headingBaseline})
         client.postMessage({type:'headingOptions',show:current.showHeadingActions!==false,busy:!!current.headingActionsBusy})
-        last.current = current.value
-        client.postMessage({type: 'state', value: current.value, mode: current.mode, readOnly: current.readOnly, allowMarkdownConversion: current.allowMarkdownConversion})
+        sendAuthority()
         if(contextWatch.current)client.postMessage({type:'contextWatch',id:contextWatch.current})
         return
       }
@@ -273,11 +309,36 @@ function IsolatedEditor(props: EditorProps) {
         case 'failed': current.onError('富文本编辑器初始化失败，已进入源码保护模式'); setFailed(true); return
         case 'error': if (typeof data.message === 'string') current.onError(data.message.slice(0, 240)); return
         case 'change':
-          if (!current.readOnly && typeof data.value === 'string') {
-            last.current = data.value
+          if(typeof data.value!=='string')return
+          if(current.onDomainChange){
+            // A queued message from the previous source/lease/branch may
+            // arrive before React has committed the new props. The live
+            // BufferDoc checks its domain and existing edit permissions.
+            if(typeof data.domain==='string'&&current.onDomainChange(data.domain,data.value,!current.readOnly&&!current.reading))
+              last.current=data.value
+            else sendAuthority()
+          }else if(!current.readOnly){
+            last.current=data.value
             current.onChange(data.value)
           }
           return
+        case 'historySync': {
+          if(!current.onHistorySync||typeof data.domain!=='string'||!Number.isSafeInteger(data.requestId)||data.requestId<=0)return
+          const reply=current.onHistorySync(data.domain,data.requestId,!current.readOnly&&!current.reading)
+          if(port.current===client&&generation===connection.current)client.postMessage({type:'historyReceipt',...reply})
+          return
+        }
+        case 'historyChange': {
+          if(!current.onHistoryChange||typeof data.domain!=='string'||typeof data.before!=='string'||typeof data.next!=='string'||
+            !Number.isSafeInteger(data.requestId)||data.requestId<=0)return
+          const reply=current.onHistoryChange({domain:data.domain,requestId:data.requestId,before:data.before,next:data.next},
+            !current.readOnly&&!current.reading)
+          if(reply.accepted)last.current=reply.text
+          // The host mutation is synchronous and confirmed before posting the
+          // receipt. React's subsequent state is advisory, never a second edit.
+          if(port.current===client&&generation===connection.current)client.postMessage({type:'historyReceipt',...reply})
+          return
+        }
         case 'checkpoint': {
           const pending=checkpoint.current
           if(pending&&data.id===pending.id)pending.finish(data.ok===true)
@@ -323,6 +384,6 @@ function IsolatedEditor(props: EditorProps) {
       if (!props.readOnly && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) props.onSave()
     }} /></div>
   return <iframe ref={frameRef} className="lmd-editor" title="Markdown 编辑器" sandbox="allow-scripts"
-    aria-busy={!ready} referrerPolicy="no-referrer" src="/editor.html"
+    aria-busy={!ready} inert={!ready} referrerPolicy="no-referrer" src="/editor.html"
     onLoad={e => connect(e.currentTarget.contentWindow)} />
 }

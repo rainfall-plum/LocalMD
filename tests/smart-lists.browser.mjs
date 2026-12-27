@@ -39,7 +39,21 @@ try{
   if(m==='sv' && c.keys.some(k=>k==='Tab'||k==='Shift+Tab')&&!srcCase&&c.raw===undefined) continue
   const p=await ctx.newPage(), title='q-'+m+'-'+c.id,file=path.join(notes,title+'.md'), raw=prefix+c.body+suffix, rec={id:c.id,mode:m};report.cases.push(rec);p.on('pageerror',e=>report.errors.push(title+': '+e.message));p.setDefaultTimeout(7500)
   try{
-   const id=docs.find(d=>d.path===title+'.md')?.docId;assert(id,'missing fixture row');const url=new URL(svc.origin);url.searchParams.set('doc',id);await p.goto(url.href);await p.waitForFunction(t=>document.title===t,title,{timeout:6000})
+   const id=docs.find(d=>d.path===title+'.md')?.docId;assert(id,'missing fixture row');const url=new URL(svc.origin);url.searchParams.set('doc',id)
+   rec.stage='open target'
+   const opening=performance.now()
+   await p.goto(url.href);await p.waitForFunction(t=>document.title===t,title,{timeout:6000})
+   rec.openMs=Math.round(performance.now()-opening)
+   const target=svc.origin+'/api/docs/'+encodeURIComponent(id)+'/content'
+   const isContentPut=req=>req.method()==='PUT'&&req.url()===target
+   const draftPrefix=svc.origin+'/api/docs/'+encodeURIComponent(id)+'/drafts/'
+   rec.contentPuts=0;rec.draftPuts=0;rec.saves=[]
+   p.on('request',req=>{
+    if(isContentPut(req))rec.contentPuts++
+    if(req.method()==='PUT'&&req.url().startsWith(draftPrefix))rec.draftPuts++
+   })
+   const initial=await fs.stat(file,{bigint:true})
+   rec.stage='editor interaction'
    await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();if(m!=='wysiwyg')await p.getByRole('button',{name:names[m],exact:true}).click()
    const f=p.frameLocator('iframe.lmd-editor'), iframe=()=>p.frames().find(fr=>fr.url().includes('/editor.html'))
    await f.locator('html[data-mode='+m+']').waitFor({state:'attached'});await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
@@ -57,8 +71,39 @@ try{
     assert.match(rec.clipboard,/^\\?> Q$/u,'copy lost the visible literal')
    }else if(key.startsWith('paste:')){await p.evaluate(t=>navigator.clipboard.writeText(t),key.slice(6));await p.keyboard.press('Control+v')}else if(key.startsWith('type:'))await p.keyboard.type(key.slice(5),{delay:15});else if(key.startsWith('insert:'))await p.keyboard.insertText(key.slice(7));else await p.keyboard.press(key)}
    rec.after=await getPos();await p.waitForTimeout(220);if(process.env.LIST_DEBUG)rec.afterDom=await scope.evaluate(e=>e.innerHTML)
-   const save=async()=>{const resp=p.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.ok(),{timeout:2500}).catch(()=>null);await p.keyboard.press('Control+s');await resp;const b=await fs.readFile(file), t=decode(b);assert.deepEqual(b,bytes(t),'BOM/CRLF changed on disk');return t}
-   rec.disk=await save();rec.keys=await iframe().evaluate(()=>window.klog);assert(rec.keys.some(a=>a[1]));assert(rec.disk.startsWith(prefix)&&rec.disk.endsWith(suffix),'untouched outer text changed')
+   // A disk read alone can succeed on the previous version while Ctrl+S is still in flight.
+   // Observe this document's response (including failures), then compare its payload to disk.
+   const save=async(stage,expectWrite=true)=>{
+    rec.stage=stage
+    const sample={stage,expected:expectWrite?'write':'no-write'};rec.saves.push(sample)
+    const start=performance.now(),prior=rec.contentPuts
+    if(expectWrite){
+     const [res]=await Promise.all([
+      p.waitForResponse(r=>isContentPut(r.request()),{timeout:15000}),
+      p.keyboard.press('Control+s')
+     ])
+     sample.status=res.status();assert.ok(res.ok(),stage+': content PUT returned '+res.status())
+     const completion=await res.finished();assert.equal(completion,null,stage+': incomplete content PUT response')
+     const text=res.request().postDataJSON()?.text;assert.equal(typeof text,'string',stage+': missing saved text')
+     const b=await fs.readFile(file)
+     assert.deepEqual(b,bytes(text),stage+': content PUT differs from disk (including BOM/CRLF)')
+     assert.equal(rec.contentPuts,prior+1,stage+': expected one original write')
+     sample.ms=Math.round(performance.now()-start)
+     return decode(b)
+    }
+    // Clean navigation must acknowledge Ctrl+S, without silently rewriting identical bytes.
+    await p.keyboard.press('Control+s')
+    await p.getByText('原文件已是最新版本',{exact:true}).waitFor({timeout:15000})
+    await p.waitForTimeout(cfg.save.draftDelayMs+100)
+    assert.equal(rec.contentPuts,0,stage+': navigation issued a content PUT')
+    assert.equal(rec.draftPuts,0,stage+': navigation issued a draft PUT')
+    const b=await fs.readFile(file)
+    assert.deepEqual(b,bytes(raw),stage+': clean document bytes changed')
+    assert.equal((await fs.stat(file,{bigint:true})).mtimeNs,initial.mtimeNs,stage+': clean file rewritten')
+    sample.ms=Math.round(performance.now()-start)
+    return decode(b)
+   }
+   rec.disk=await save('initial save',!c.nav);rec.keys=await iframe().evaluate(()=>window.klog);assert(rec.keys.some(a=>a[1]));assert(rec.disk.startsWith(prefix)&&rec.disk.endsWith(suffix),'untouched outer text changed')
    rec.body=rec.disk.slice(prefix.length,-suffix.length)
    if(c.scope && m!=='sv'){
     assert.equal(await scope.locator('blockquote').count(),c.quotes,'wrong number of rendered blockquotes')
@@ -67,7 +112,7 @@ try{
    if(m==='sv')assert.equal(rec.body,srcCase?(srcCase[1]??c.expect):(c.raw??rawSource(c)));else if(c.expect!==null)assert.equal(canonical(rec.body),canonical(c.expect))
    else{assert(rec.body.includes('ALPHA')&&rec.body.includes('BRAVO'));assert(rec.body.includes('\n'));assert.equal(rec.body.match(/^ *([-*+]|\d+[.)]) /gm)?.length,1)}
    if(c.nav){assert.equal(rec.disk,raw);assert.deepEqual(rec.after,rec.before)}
-   if(c.undo&&(m!=='sv'||srcCase)){await p.keyboard.press('Control+z');await p.waitForTimeout(210);rec.undo=await save();assert.equal(canonical(rec.undo),canonical(raw),'undo');await p.keyboard.press('Control+y');await p.waitForTimeout(210);rec.redo=await save();assert.equal(rec.redo,rec.disk,'redo');await p.reload();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();await p.getByRole('button',{name:names.sv,exact:true}).click();const ta=p.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible');await ta.waitFor();assert.equal(await ta.inputValue(),rec.disk,'reopen in source mode should show the saved contents');rec.reopened=true}
+   if(c.undo&&(m!=='sv'||srcCase)){await p.keyboard.press('Control+z');await p.waitForTimeout(210);rec.undo=await save('save undo');assert.equal(canonical(rec.undo),canonical(raw),'undo');await p.keyboard.press('Control+y');await p.waitForTimeout(210);rec.redo=await save('save redo');assert.equal(rec.redo,rec.disk,'redo');await p.reload();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();await p.getByRole('button',{name:names.sv,exact:true}).click();const ta=p.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible');await ta.waitFor();assert.equal(await ta.inputValue(),rec.disk,'reopen in source mode should show the saved contents');rec.reopened=true}
    rec.pass=true
   }catch(e){rec.host=await p.locator('body').innerText().then(t=>t.slice(-500)).catch(()=>null);rec.error=String(e.message).slice(0,350);rec.actual=decode(await fs.readFile(file))}
   finally{await p.close();console.log(title,rec.pass?'PASS':JSON.stringify([rec.body,rec.error]));if(evidence)await fs.writeFile(evidence,JSON.stringify(report,null,2))}

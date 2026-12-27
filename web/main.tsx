@@ -181,6 +181,10 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
           headingBaseline={{rev:doc.disk.baseRev,text:doc.disk.text}}
           reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} documentWidthPercent={view.documentWidthPercent} onContentWidth={view.onContentWidth} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           takeoverOpen={ws.modal==='takeover' && ws.active===doc && !showHost} accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}
+          history={doc.historySnapshot(!view.reading)} getHistorySnapshot={()=>doc.historySnapshot(!view.reading)}
+          onHistoryChange={(request,allowed)=>doc.acceptHistoryChange(request,allowed&&!view.reading)}
+          onHistorySync={(domain,id,allowed)=>doc.syncHistoryState(domain,id,allowed&&!view.reading)}
+          onDomainChange={(domain,text,allowed)=>doc.acceptEditorChange(domain,text,allowed&&!view.reading)}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
           resolveImage={path => image(doc.id, path)} renderPlantUML={source => diagram(doc.id, source)}
           onComposing={active => doc.setComposing(active)}

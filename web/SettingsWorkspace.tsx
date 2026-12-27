@@ -35,7 +35,7 @@ export function WorkspaceSettings({state,done}:{state:ReturnType<typeof useWorks
     <Row label="启动时"><ChoiceSelect label="启动时" className="lh-startup-choice" matchTriggerWidth value={start} options={options} onChange={state.updateStart}/></Row>
     {state.errors.startup&&<p role="alert" className="panel-error-text">{state.errors.startup}</p>}
     <Row label="文档导航"><button disabled={!ws.back.length} onClick={()=>{done();void ws.travel(-1)}}><ArrowLeft/>后退</button><button disabled={!ws.forward.length} onClick={()=>{done();void ws.travel(1)}}>前进<ArrowRight/></button></Row>
-    <Row label="文档目录"><button disabled={!ws.active?.editable} onClick={()=>{done();ws.makeToc()}}><ListTree/>生成或更新目录</button></Row>
+    <Row label="文档目录"><button disabled={!ws.active?.editable||ws.active.saving||ws.active.tocInProgress} onClick={()=>{done();void ws.makeToc()}}><ListTree/>生成或更新目录</button></Row>
   </>
 }
 export function WritingSettings({state,done}:{state:ReturnType<typeof useWorkspacePreferences>;done:()=>void}){

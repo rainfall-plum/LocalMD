@@ -1,7 +1,11 @@
 /** Keep a literal paste inside one editable rich-code node. Native multiline
  * insertText can split PRE/CODE into sibling elements: Vditor then serializes
  * only the first one, dropping the remainder of a real document on save. */
-export type CodePaste = 'other' | 'inserted' | 'unsafe' | 'cross-lines' | 'composing' | 'literal'
+import {nativeRangeEvidence,type RichEditContext} from './edit-context-rich'
+import type {CommandDecision} from './edit-command'
+import {clipboardMutation,type ClipboardMutation} from './clipboard-command'
+const delegate=():CommandDecision<never>=>({kind:'delegateNative'})
+const rejected=(reason:string):CommandDecision<never>=>({kind:'rejected',owner:'code',reason,consume:true})
 type Codec = { VditorDOM2Md(html:string):string; Md2VditorDOM(md:string):string }
 export type LiteralRisk = 'none' | 'reject' | 'probe'
 /** Run the Lute witness only for suspect inline shapes. A leading ZWSP in the
@@ -18,15 +22,16 @@ const elementOf=(n:Node)=>n.nodeType===Node.ELEMENT_NODE?n as Element:n.parentEl
 /** Lute decodes HTML entity spellings when serializing fenced code, and
  * its IR table serializer can interpret a pasted inline-code pipe as a new
  * cell. Decline before mutating the selection. No parsing outside code. */
-export function lossyCodeClipboard(pane:HTMLElement, mode:'wysiwyg'|'ir', incoming:string):'entity'|'pipe'|'cell-pipe'|undefined {
+export function lossyCodeClipboard(pane:HTMLElement, mode:'wysiwyg'|'ir', incoming:string,context?:RichEditContext):'entity'|'pipe'|'cell-pipe'|undefined {
   const sel=pane.ownerDocument.getSelection()
   if(!sel||sel.rangeCount!==1||!pane.isContentEditable)return
   const r=sel.getRangeAt(0)
   if(!pane.contains(r.startContainer)||!pane.contains(r.endContainer))return
   const start=elementOf(r.startContainer),end=elementOf(r.endContainer)
-  const a=start?.closest('code'),b=end?.closest('code')
+  const evidence=nativeRangeEvidence(context,pane,mode,sel,r)
+  const a=evidence?evidence.start.code:start?.closest('code'),b=evidence?evidence.end.code:end?.closest('code')
   if(incoming.includes('|')){
-    const cell=start?.closest('td,th'),endCell=end?.closest('td,th')
+    const cell=evidence?evidence.start.cell:start?.closest('td,th'),endCell=evidence?evidence.end.cell:end?.closest('td,th')
     if(mode==='ir'&&[a,b].some(c=>c?.closest('[data-type=code]')&&c.closest('td,th')))return 'pipe'
     // In WYS a single code span is escaped by the specific code-paste path.
     // Allow that path. Plain GFM cells can silently shift away a neighbour on
@@ -64,32 +69,37 @@ export function lossyCodeClipboard(pane:HTMLElement, mode:'wysiwyg'|'ir', incomi
   }
 }
 
-export function pasteRichCode(pane:HTMLElement, clipboard:string, codec:Codec, composing=false):CodePaste {
+export function planCodeClipboardHazard(pane:HTMLElement,mode:'wysiwyg'|'ir',content:string,context?:RichEditContext):CommandDecision<never>{
+  const hazard=lossyCodeClipboard(pane,mode,content,context)
+  return hazard?rejected(hazard):delegate()
+}
+export function planRichCodePaste(pane:HTMLElement, clipboard:string, codec:Codec, composing=false,context?:RichEditContext):CommandDecision<ClipboardMutation<void>> {
   const sel=pane.ownerDocument.getSelection()
-  if (!pane.isContentEditable || !sel || sel.rangeCount!==1) return 'other'
-  const r=sel.getRangeAt(0), code=elementOf(r.startContainer)?.closest('code')
-  const endCode=elementOf(r.endContainer)?.closest('code')
+  if (!pane.isContentEditable || !sel || sel.rangeCount!==1) return delegate()
+  const r=sel.getRangeAt(0),evidence=nativeRangeEvidence(context,pane,'wysiwyg',sel,r)
+  const code=evidence?evidence.start.code:elementOf(r.startContainer)?.closest('code')
+  const endCode=evidence?evidence.end.code:elementOf(r.endContainer)?.closest('code')
   // Chromium splits multiline cross-code selections into rich DOM blocks.
   // Lute can serialize the inserted BR as an extra literal code span `br`.
   // Decline before changing the DOM. Ordinary cross-format and single-line
   // selections keep their normal behavior; full source mode remains lossless.
   if (code!==endCode && (code||endCode) && /[\r\n]/.test(clipboard) &&
-      pane.contains(r.startContainer)&&pane.contains(r.endContainer))return 'cross-lines'
+      pane.contains(r.startContainer)&&pane.contains(r.endContainer))return rejected('cross-lines')
   if (!code || !pane.contains(code) || !code.contains(r.endContainer) ||
-      code.closest('[contenteditable=false],.vditor-wysiwyg__preview')) return 'other'
+      code.closest('[contenteditable=false],.vditor-wysiwyg__preview')) return delegate()
   const ancestor=code.closest('pre'),pre=ancestor===pane?null:ancestor
-  if(pre && !(pre.matches('.vditor-wysiwyg__pre') && pre.parentElement?.matches('[data-type=code-block]')))return 'other'
-  if(composing)return 'composing'
+  if(pre && !(pre.matches('.vditor-wysiwyg__pre') && pre.parentElement?.matches('[data-type=code-block]')))return delegate()
+  if(composing)return rejected('composing')
   // Existing editor WBR and decoration spans do not add text. Never flatten
   // a pre-existing structural break whose logical character offset is unclear.
-  if(code.querySelector('br,div,p'))return 'unsafe'
+  if(code.querySelector('br,div,p'))return rejected('unsafe')
   const offset=(node:Node,i:number)=>{const slice=pane.ownerDocument.createRange();slice.selectNodeContents(code);slice.setEnd(node,i);return slice.toString().length}
   const start=offset(r.startContainer,r.startOffset),end=offset(r.endContainer,r.endOffset)
   const original=code.textContent||'', lf=clipboard.replace(/\r\n?/g,'\n'), insertion=pre?lf:lf.replaceAll('\n',' ')
   const text=original.slice(0,start)+insertion+original.slice(end)
   const cell=!pre && code.closest('td,th')!==null
   const literal=codeLiteralRisk(clipboard,text,!!pre,cell)
-  if(literal==='reject')return 'literal'
+  if(literal==='reject')return rejected('literal')
   let marker:string|undefined, fenceMarker:string|undefined
   if(pre){
     // Expand the *outer* fence if a pasted line could close it. Keep the
@@ -97,16 +107,16 @@ export function pasteRichCode(pane:HTMLElement, clipboard:string, codec:Codec, c
     let longest=0
     for(const m of text.matchAll(/^ {0,3}(\x60{3,})[ \t]*$/gm))longest=Math.max(longest,m[1].length)
     if(longest){
-      if(longest>1024)return 'unsafe'
+      if(longest>1024)return rejected('unsafe')
       const old=pre.parentElement?.getAttribute('data-marker')||'\x60\x60\x60'
       if(!/^\x60+$/.test(old)||old.length<=longest)fenceMarker='\x60'.repeat(longest+1)
     }
   }else if(text.includes('\x60') || literal==='probe'){
     // Lute may shorten markers. Only keep a proposed delimiter if a local
     // serialize/read round trip actually reproduces ONE unchanged code span.
-    if(text.length>65536)return 'unsafe'
+    if(text.length>65536)return rejected('unsafe')
     let longest=0;for(const m of text.matchAll(/\x60+/g))longest=Math.max(longest,m[0].length)
-    if(longest>=32)return 'unsafe'
+    if(longest>=32)return rejected('unsafe')
     const ticks='\x60';const candidates=new Set([code.getAttribute('data-marker')||ticks,ticks.repeat(longest+1)])
     for(const trial of candidates){
       const doc=pane.ownerDocument
@@ -136,37 +146,38 @@ export function pasteRichCode(pane:HTMLElement, clipboard:string, codec:Codec, c
       const restored=children[1].textContent
       if(restored===text || (!text.startsWith('\u200b') && restored==='\u200b'+text)){marker=trial;break}
     }
-    if(!marker)return literal==='probe'?'literal':'unsafe'
+    if(!marker)return rejected(literal==='probe'?'literal':'unsafe')
   }
-  const node=pane.ownerDocument.createTextNode(text)
-  code.replaceChildren(node)
-  if(marker)code.setAttribute('data-marker',marker)
-  if(fenceMarker)pre!.parentElement!.setAttribute('data-marker',fenceMarker)
-  const caret=pane.ownerDocument.createRange();caret.setStart(node,start+insertion.length);caret.collapse(true)
-  sel.removeAllRanges();sel.addRange(caret)
-  // One ordinary editor input cycle: the existing Vditor block render, undo
-  // history and LocalMD draft/save callbacks observe the same completed edit.
-  code.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:insertion}))
-  return 'inserted'
+  return {kind:'mutation',owner:'code',command:'code.pasteRich',consume:true,plan:clipboardMutation(pane,sel,r,()=>{
+    const node=pane.ownerDocument.createTextNode(text)
+    code.replaceChildren(node)
+    if(marker)code.setAttribute('data-marker',marker)
+    if(fenceMarker)pre!.parentElement!.setAttribute('data-marker',fenceMarker)
+    const caret=pane.ownerDocument.createRange();caret.setStart(node,start+insertion.length);caret.collapse(true)
+    sel.removeAllRanges();sel.addRange(caret)
+    // Preserve the one existing editor input/render/undo path.
+    code.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:insertion}))
+  })}
 }
 /** IR shows the Markdown delimiters separately from the editable CODE. Native
  * multi-line insertText creates rich DIVs/BRs inside that source node; Lute
  * serializes only the first line (PRE), or splits the containing list (inline).
  * Insert one literal text node and let the existing IR input/undo path process it.
  * This is deliberately limited to a selection wholly inside the same CODE. */
-export function pasteImmediateCode(pane:HTMLElement, clipboard:string, composing=false):CodePaste {
+export function planImmediateCodePaste(pane:HTMLElement, clipboard:string, composing=false,context?:RichEditContext):CommandDecision<ClipboardMutation<void>> {
   const selection=pane.ownerDocument.getSelection()
-  if(!pane.isContentEditable||!selection||selection.rangeCount!==1)return 'other'
-  const r=selection.getRangeAt(0),code=elementOf(r.startContainer)?.closest('code')
+  if(!pane.isContentEditable||!selection||selection.rangeCount!==1)return delegate()
+  const r=selection.getRangeAt(0),evidence=nativeRangeEvidence(context,pane,'ir',selection,r)
+  const code=evidence?evidence.start.code:elementOf(r.startContainer)?.closest('code')
   if(!code||!pane.contains(code)||!code.contains(r.endContainer)||
-    code.closest('[contenteditable=false],.vditor-ir__preview'))return 'other'
+    code.closest('[contenteditable=false],.vditor-ir__preview'))return delegate()
   const ancestor=code.closest('pre'),pre=ancestor===pane?null:ancestor
   const block=pre?.parentElement
-  if(pre&&(!pre.matches('.vditor-ir__marker--pre')||!block?.matches('[data-type=code-block]')))return 'other'
+  if(pre&&(!pre.matches('.vditor-ir__marker--pre')||!block?.matches('[data-type=code-block]')))return delegate()
   const inline=pre?null:code.closest('[data-type=code]')
-  if(!pre&&!inline)return 'other'
-  if(composing)return 'composing'
-  if(code.querySelector('br,div,p'))return 'unsafe'
+  if(!pre&&!inline)return delegate()
+  if(composing)return rejected('composing')
+  if(code.querySelector('br,div,p'))return rejected('unsafe')
   const offset=(node:Node,i:number)=>{
     const slice=pane.ownerDocument.createRange()
     slice.selectNodeContents(code);slice.setEnd(node,i)
@@ -179,7 +190,7 @@ export function pasteImmediateCode(pane:HTMLElement, clipboard:string, composing
   // them. Decline only the known lossy literal shapes; give the same source-mode
   // recovery message instead of silently trimming spaces or special characters.
   const literal=codeLiteralRisk(clipboard,text,!!pre,!!inline?.closest('td,th'))
-  if(literal!=='none')return 'literal'
+  if(literal!=='none')return rejected('literal')
   let markers:Element[]|undefined,newMarker:string|undefined
   if(pre){
     const open=block?.querySelector(':scope > [data-type=code-block-open-marker]')
@@ -191,23 +202,24 @@ export function pasteImmediateCode(pane:HTMLElement, clipboard:string, composing
     }
     if(longest&&current.length<=longest){
       if(longest>1024||!open||!close||current!==close.textContent||
-        !/^(\x60{3,}|~{3,})$/.test(current))return 'unsafe'
+        !/^(\x60{3,}|~{3,})$/.test(current))return rejected('unsafe')
       markers=[open,close];newMarker=current[0].repeat(longest+1)
     }
   }else{
     // Endpoints are strictly within source CODE, not either delimiter span.
     const opening=code.previousElementSibling?.textContent||''
     const closing=code.nextElementSibling?.textContent||''
-    if(!/^\x60+$/.test(opening)||closing!==opening)return 'unsafe'
-    for(const m of text.matchAll(/\x60+/g))if(m[0].length>=opening.length)return 'unsafe'
+    if(!/^\x60+$/.test(opening)||closing!==opening)return rejected('unsafe')
+    for(const m of text.matchAll(/\x60+/g))if(m[0].length>=opening.length)return rejected('unsafe')
     // Unlike WYS, IR has no local marker round-trip witness here. Pasted
     // literal delimiters are handled safely by the lossless source mode.
-    if(insertion.includes('\x60'))return 'unsafe'
+    if(insertion.includes('\x60'))return rejected('unsafe')
   }
-  const node=pane.ownerDocument.createTextNode(text);code.replaceChildren(node)
-  if(markers&&newMarker)for(const marker of markers)marker.textContent=newMarker
-  const caret=pane.ownerDocument.createRange();caret.setStart(node,start+insertion.length);caret.collapse(true)
-  selection.removeAllRanges();selection.addRange(caret)
-  code.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:insertion}))
-  return 'inserted'
+  return {kind:'mutation',owner:'code',command:'code.pasteImmediate',consume:true,plan:clipboardMutation(pane,selection,r,()=>{
+    const node=pane.ownerDocument.createTextNode(text);code.replaceChildren(node)
+    if(markers&&newMarker)for(const marker of markers)marker.textContent=newMarker
+    const caret=pane.ownerDocument.createRange();caret.setStart(node,start+insertion.length);caret.collapse(true)
+    selection.removeAllRanges();selection.addRange(caret)
+    code.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:insertion}))
+  })}
 }

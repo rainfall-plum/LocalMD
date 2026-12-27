@@ -51,17 +51,14 @@ function fixture(c){
  if(c.id.startsWith('mixed-'))return raw.replace('  - AChild','\n  > mixed quote\n  >\n  > second\n  >\n\n  - AChild')
  return raw
 }
-// Verify Markdown bytes, not just visible text. For pointer-midpoint cases
-// derive the offset Chrome actually hit (font metrics differ on Windows).
-async function readCommitted(file,expected){
- // Ctrl+S may still be atomically replacing the file after the UI has updated.
- // Do not issue a second save: poll for the actual commit and fail on timeout.
- const end=performance.now()+6000
- for(;;){
-  const text=await fs.readFile(file,'utf8')
-  if(text===expected||performance.now()>=end)return text
-  await new Promise(resolve=>setTimeout(resolve,40))
- }
+// Verify Markdown bytes only after the exact document's content PUT has
+// completed. Windows atomic replacement can briefly lock/remove the path;
+// polling the file during that interval is not a save receipt.
+async function requireReceipt(receipt,deadline){
+ while(!receipt()&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,40))
+ const response=receipt()
+ assert.ok(response,'expected document content PUT did not respond')
+ return response
 }
 function verify(c,r){
  const id=c.id.slice(0,-(c.mode.length+1)),raw=r.initial
@@ -136,8 +133,20 @@ try{
  await ctx.addInitScript(()=>{if(window===parent)localStorage.setItem('localmd.ui.allowMarkdownConversion','true');else {window.qaTrusted=[];window.addEventListener('keydown',e=>window.qaTrusted.push([e.key,e.isTrusted]),true)}})
  if(cases.some(c=>c.id.startsWith('hidden-paste-')))await ctx.grantPermissions(['clipboard-read','clipboard-write'],{origin:svc.origin});
  const p=await ctx.newPage();let writes=0;p.on('request',r=>{if(r.method()==='PUT')writes++});p.setDefaultTimeout(20000);p.on('pageerror',e=>report.errors.push(e.message));await p.goto(svc.ticket());await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
+ const catalog=await p.evaluate(async()=>{const response=await fetch('/api/catalog');if(!response.ok)throw new Error('catalog '+response.status);return response.json()})
  for(const c of cases){
-  const file=path.join(notes,c.id+'.md'),r={id:c.id,initial:fixture(c)};report.cases.push(r)
+  const file=path.join(notes,c.id+'.md'),r={id:c.id,initial:fixture(c),contentPuts:0,draftPuts:0};report.cases.push(r)
+  const doc=catalog.docs.find(d=>d.path===c.id+'.md');assert(doc,'catalog fixture')
+  const target=svc.origin+'/api/docs/'+encodeURIComponent(doc.docId)+'/content'
+  const draftPrefix=svc.origin+'/api/docs/'+encodeURIComponent(doc.docId)+'/drafts/'
+  const isContentPut=req=>req.method()==='PUT'&&req.url()===target
+  const initialStat=await fs.stat(file,{bigint:true});let receipt
+  const request=req=>{
+   if(isContentPut(req))r.contentPuts++
+   if(req.method()==='PUT'&&req.url().startsWith(draftPrefix))r.draftPuts++
+  }
+  const response=res=>{if(isContentPut(res.request())&&!receipt)receipt=res}
+  p.on('request',request);p.on('response',response)
   const f=p.frameLocator('iframe.lmd-editor'),pane=f.locator('.vditor-'+c.mode+' > .vditor-reset:visible')
   const fr=()=>p.frames().find(f=>f.url().includes('/editor.html'))
   const state=()=>fr().evaluate(()=>{const s=getSelection(),n=s.anchorNode,e=n?.parentElement;return {n:n?.nodeName,text:n?.textContent?.slice(0,150),off:s.anchorOffset,selected:s.toString(),inFence:[s.focusNode,s.anchorNode].some(n=>!!n?.parentElement?.closest('pre code')),inVisibleText:!!e?.getClientRects().length,active:document.activeElement?.className}})
@@ -188,7 +197,8 @@ try{
    if(c.key==='Shift+Enter'&&!c.side.startsWith('drag-'))await p.keyboard.insertText('NEWLINE')
    await p.waitForTimeout(140)
    r.structure=await pane.evaluate(e=>Array.from(e.querySelectorAll('li')).map(li=>({t:li.childNodes[0]?.textContent?.slice(0,35),parents:[...function*(n){while(n=n.parentElement?.closest('li'))yield n.textContent.slice(0,27)}(li)],fold:li.dataset.lmdFold})))
-   await p.keyboard.press('Control+s');await p.waitForTimeout(250);r.saved=await fs.readFile(file,'utf8');r.keys=await fr().evaluate(i=>window.qaTrusted.slice(i),keyStart)
+   const saveStarted=performance.now()
+   await p.keyboard.press('Control+s');r.keys=await fr().evaluate(i=>window.qaTrusted.slice(i),keyStart)
    r.titleState=await pane.locator('li[data-lmd-fold]').first().getAttribute('data-lmd-fold',{timeout:400}).catch(()=>null);
    if(/^typing-(?:start|tail)-(?:forward|back)-/.test(c.id)){
      await p.keyboard.press('Control+z');await p.keyboard.press('Control+z');
@@ -202,13 +212,30 @@ try{
     if(c.id.startsWith('open-enter-')){await p.keyboard.press('Control+z');await p.waitForTimeout(160);r.undoLis=await pane.locator('li').count();await p.keyboard.press('Control+y');await p.waitForTimeout(160)}
     await p.keyboard.press('Control+y');await p.waitForTimeout(150);r.redoText=await pane.innerText();r.redoFolds=await pane.locator('li[data-lmd-fold]').count()
    }
-    await p.getByRole('button',{name:'分屏预览',exact:true}).click();const sv=f.locator('textarea.vditor-sv:visible');await sv.waitFor();r.source=await sv.inputValue();r.saved=await readCommitted(file,r.source);
+    await p.getByRole('button',{name:'分屏预览',exact:true}).click();const sv=f.locator('textarea.vditor-sv:visible');await sv.waitFor();r.source=await sv.inputValue()
+   if(r.source!==r.initial){
+    r.save={expected:'write'}
+    const res=await requireReceipt(()=>receipt,saveStarted+15000);r.save.status=res.status();r.save.ms=Math.round(performance.now()-saveStarted)
+    assert.ok(res.ok(),'content PUT returned '+res.status())
+    assert.equal(await res.finished(),null,'incomplete content PUT')
+    assert.equal(res.request().postDataJSON()?.text,r.source,'content PUT payload differs from split source')
+    assert.equal(r.contentPuts,1,'one content PUT')
+   }else{
+    // A refused edit or view-only action must not trigger any content/draft PUT.
+    // Existing semantic assertions below still decide whether no change was correct.
+    r.save={expected:'no-write'}
+    await p.waitForTimeout(cfg.save.draftDelayMs+100)
+    assert.equal(r.contentPuts,0,'no-change content PUT')
+    assert.equal(r.draftPuts,0,'no-change draft PUT')
+    assert.equal((await fs.stat(file,{bigint:true})).mtimeNs,initialStat.mtimeNs,'no-change original rewritten')
+   }
+   r.saved=await fs.readFile(file,'utf8')
    if(c.id.startsWith('open-enter-')||c.id.startsWith('unfold-')){
     await p.reload();await p.locator('iframe.lmd-editor[aria-busy=false]').waitFor();await p.getByRole('button',{name:'分屏预览',exact:true}).click();r.reopened=await sv.inputValue()
    }
    r.puts=writes-writeStart;verify(c,r);r.observed=true
   }catch(e){r.err=String(e.message).slice(0,1000)}
-  finally{console.log(c.id,r.observed?'observed':r.err);if(process.env.QA_EVIDENCE)await fs.writeFile(process.env.QA_EVIDENCE,JSON.stringify(report,null,2))}
+  finally{p.off('request',request);p.off('response',response);console.log(c.id,r.observed?'observed':r.err);if(process.env.QA_EVIDENCE)await fs.writeFile(process.env.QA_EVIDENCE,JSON.stringify(report,null,2))}
  }
 }finally{
  await ctx?.close();await browser?.close();await svc?.close();if(path.dirname(dir)===os.tmpdir()&&path.basename(dir).startsWith('localmd-fold-keys-'))await fs.rm(dir,{recursive:true,force:true})

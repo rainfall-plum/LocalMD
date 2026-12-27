@@ -34,7 +34,45 @@ const controls=[make('U12',1,'ui-code-first'),make('U22',2,'ui-code-first'),make
 const cases=run==='matrix'?matrix:run==='ui'?controls:[...matrix,...controls];
 const records=[],errors=[],network=[],pageWrites=[];
 const emit=(obj)=>console.log(JSON.stringify(obj));
-async function waitDisk(file,expected,page){for(let i=0;i<32;i++){const value=await fs.readFile(file,'utf8');if(value===expected)return {exact:true};await page.waitForTimeout(125);} const resp=await fs.readFile(file,'utf8');let match=0;while(match<Math.min(resp.length,expected.length)&&resp[match]===expected[match])match++;return {exact:false,where:match,wanted:expected.slice(match,match+200),got:resp.slice(match,match+200)};}
+// A transiently visible Markdown file is not the save's acknowledgement.
+// Resolve the intended synthetic doc from the authenticated catalogue, then
+// require the exact successful response before the FIRST disk read. No ENOENT
+// retry, fallback or extra sleep; a missing or unequal saved file still fails.
+async function saveExact(page,origin,file,expected){
+  const catalog=await page.request.get(origin+'/api/catalog')
+  let target
+  try{
+    assert.equal(catalog.status(),200)
+    const matches=(await catalog.json()).docs.filter(d=>d.rootId==='fold-fixture'&&d.path===path.basename(file))
+    assert.equal(matches.length,1,'one exact fold fixture document in live catalog')
+    target='/api/docs/'+encodeURIComponent(matches[0].docId)+'/content'
+  }finally{await catalog.dispose()}
+  const requests=[]
+  const watch=req=>{
+    if(req.method()==='PUT'&&new URL(req.url()).pathname.endsWith('/content'))requests.push(req)
+  }
+  page.on('request',watch)
+  try{
+    const [res]=await Promise.all([
+      page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname===target),
+      page.keyboard.press('Control+s')
+    ])
+    assert.equal(res.status(),200,'successful target save acknowledgement required')
+    const payload=res.request().postDataJSON()
+    assert.equal(payload.text,expected,'the requested original Markdown must match the intended source')
+    assert.ok(typeof payload.requestId==='string'&&payload.requestId.length>0,'explicit save request ID')
+    assert.equal(await res.finished(),null,'the acknowledged response body must finish')
+    const result=await res.json()
+    assert.ok(result.baseRev&&!result.pending,'confirmed disk revision; not pending or uncertain')
+    assert.equal(requests.length,1,'exactly one original-content PUT')
+    assert.equal(new URL(requests[0].url()).pathname,target)
+    assert.equal(requests[0].postDataJSON().requestId,payload.requestId)
+    const physical=await fs.readFile(file)
+    assert.deepEqual(physical,Buffer.from(expected,'utf8'),'first acknowledged disk read must match exact original bytes')
+    emit({saveReceipt:path.basename(file),target,requestId:payload.requestId,status:res.status(),baseRev:result.baseRev,bytes:physical.length,exact:true})
+    return {exact:true}
+  }finally{page.off('request',watch)}
+}
 let browser,service;
 try{
  for(const c of cases)await fs.writeFile(path.join(dir,c.file),c.source);
@@ -49,7 +87,7 @@ try{
  const context=await browser.newContext({viewport:desktop,permissions:['clipboard-read','clipboard-write']});
  await context.route(u=>/^https?:/.test(u.href)&&u.origin!==service.origin,r=>{network.push(r.request().url());return r.abort()});
  const page=await context.newPage();page.setDefaultTimeout(4500);page.on('pageerror',x=>errors.push(x.message));
- page.on('request',r=>{if(r.method()!=='GET'&&/draft|save/.test(r.url()))pageWrites.push([r.method(),new URL(r.url()).pathname]);});
+ page.on('request',r=>{if(r.method()!=='GET'&&/draft|save/.test(r.url())||r.method()==='PUT'&&new URL(r.url()).pathname.endsWith('/content'))pageWrites.push([r.method(),new URL(r.url()).pathname]);});
  await page.goto(service.ticket());const f=page.frameLocator('iframe.lmd-editor');
  const btn=(n)=>f.getByRole('button',{name:n,exact:true});
  const area=f.locator('textarea.vditor-sv'); const plane={
@@ -79,7 +117,7 @@ try{
   },[needle,select]);
  }
  async function operation(name, fn, record){
-  try{const value=await fn();record[name]=value===undefined?true:value;}catch(e){record[name]={fail:e.message.slice(0,360)};}
+  try{const value=await fn();record[name]=value===undefined?true:value;}catch(e){record[name]={fail:e.message.slice(0,360),stack:String(e.stack)};}
   return record[name];
  }
  async function inspect(c,mode,view){
@@ -149,7 +187,7 @@ try{
      .replace(indentBy+codetext,[indentBy+Q,indentBy+codetext,indentBy+Q].join('\n'))
      .replace('折叠外对照：普通引用文本','> 折叠外对照：普通引用文本');
    await operation('wysiwyg_save',async()=>{
-      await page.keyboard.press('Control+s'); const disk=await waitDisk(file,expected,page);
+      const disk=await saveExact(page,service.origin,file,expected);
       await change('sv');const actual=await area.inputValue();
       const part=actual.split('\n').find(x=>x.includes(needle));
       const saved=await fs.readFile(file,'utf8');
@@ -171,8 +209,8 @@ try{
       await page.waitForTimeout(250);await page.keyboard.press('Control+z');
       assert.equal(await area.inputValue(),exact,'Ctrl+Z in source mode');
       assert.equal(await fs.readFile(file,'utf8'),actual,'manual save preserves original before Ctrl+S');
-      await area.focus();await page.keyboard.press('Control+s');
-      assert.equal((await waitDisk(file,exact,page)).exact,true,'saved Markdown is byte-identical to source');
+      await area.focus();
+      assert.equal((await saveExact(page,service.origin,file,exact)).exact,true,'saved Markdown is byte-identical to source');
       await page.reload();await change('sv');await choose(c);
       assert.equal(await area.inputValue(),exact);assert.equal(await quote.count(),1);assert.equal(await code.count(),1);
       return true;

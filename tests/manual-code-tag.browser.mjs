@@ -7,12 +7,13 @@ import net from 'node:net'
 import {chromium} from 'playwright'
 import {createServer} from '../dist/server/server.js'
 import {loadConfig} from '../dist/server/config.js'
+import {fixtureSaveReceipt} from './browser-fixture-save-receipt.mjs'
 
 const project=process.cwd(), stage=process.env.LOCALMD_STAGED_ROOT
 const evidence=process.env.LOCALMD_MANUAL_EVIDENCE
 const fence=String.fromCharCode(96).repeat(3), tag='custom-dsl-9'
 const source='# Top\n\n'+fence+'text\nKEEP THIS BODY\n'+fence+'\n\nTail.\n'
-const failures=[]
+const failures=[],saveProof=[]
 async function geometry(el){
   return el.evaluate(e=>{
     const p=e.closest('.vditor-panel--none'), rect=n=>{const {x,y,width,height}=n.getBoundingClientRect();return {x,y,width,height}}
@@ -20,16 +21,14 @@ async function geometry(el){
     return {panel:rect(p),control:rect(e),frame:innerWidth,hit:e.contains(document.elementFromPoint(x+width/2,y+height/2)),focus:document.activeElement===e}
   })
 }
-async function sameFile(file,expected){
-  for(let i=0;i<80&&await readFile(file,'utf8')!==expected;i++)await new Promise(ok=>setTimeout(ok,60))
-  assert.equal(await readFile(file,'utf8'),expected)
-}
+const publish=()=>process.env.QA_SAVE_EVIDENCE?writeFile(process.env.QA_SAVE_EVIDENCE,JSON.stringify(saveProof,null,2)):Promise.resolve()
 const browser=await chromium.launch(process.env.LOCALMD_BROWSER_EXECUTABLE?{executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE}:{channel:process.env.BROWSER_CHANNEL||'chrome'})
 try{
   if(evidence)await mkdir(evidence,{recursive:true})
   for (const [width,height,touch] of [[1440,900,false],[390,844,true],[320,350,true]]) {
     const dir=await mkdtemp(path.join(tmpdir(),'localmd-manual-tag-'))
-    let ctx,app
+    let ctx,app,receipt
+    const proof={width,height,touch,pass:false,cleanup:{}};saveProof.push(proof)
     try{
       process.chdir(project)
       const cfg=loadConfig('localmd.example.yaml'),notes=path.join(dir,'notes'),file=path.join(notes,'tags.md')
@@ -47,6 +46,8 @@ try{
       const begin=async()=>{await rule.click();await f.getByRole('button',{name:'手动输入标签…'}).click();await manual.waitFor()}
       const shot=label=>evidence?page.screenshot({path:path.join(evidence,width+'-'+label+'.png')}):Promise.resolve()
       await f.locator('.vditor-wysiwyg__preview code').first().click()
+      receipt=await fixtureSaveReceipt(page,app.origin,{rootId:'fixture',docPath:'tags.md',file,proof,sampleMs:process.env.QA_SAVE_EVIDENCE?60:0,timeout:4800})
+      await receipt.stable('initial',source)
       const before=await geometry(rule);await shot('picker')
       await begin()
       const after=await geometry(manual);await shot('manual')
@@ -62,22 +63,25 @@ try{
       await manual.press('Escape')
       assert.ok(await rule.evaluate(e=>document.activeElement===e))
       assert.equal((await rule.innerText()).trim(),'plaintext')
-      await page.keyboard.press('Control+s');assert.equal(await readFile(file,'utf8'),source)
+      await page.keyboard.press('Control+s');await receipt.stable('IME/Escape discard and no-op save',source)
       await begin();await manual.fill(tag);await manual.press('Enter')
       assert.equal((await rule.innerText()).trim(),tag)
       assert.ok(await rule.evaluate(e=>document.activeElement===e))
-      await page.keyboard.press('Control+s')
       const expected=source.replace(fence+'text\n',fence+tag+'\n')
-      await sameFile(file,expected);await page.reload()
+      const enterRev=await receipt.save('Enter then Ctrl+S',source,expected,()=>page.keyboard.press('Control+s'))
+      await page.reload()
       await f.locator('.vditor-wysiwyg__preview code.language-'+tag).click()
+      await receipt.stable('Enter save actual reopen',expected,enterRev)
       await begin();assert.equal(await manual.inputValue(),tag)
-      await manual.fill('save-without-enter');await manual.press('Control+s')
-      await sameFile(file,expected.replace(tag,'save-without-enter'))
+      await manual.fill('save-without-enter')
+      const direct=expected.replace(tag,'save-without-enter')
+      const directRev=await receipt.save('Ctrl+S inside manual input',expected,direct,()=>manual.press('Control+s'))
+      await receipt.stable('manual-input save in same editor',direct,directRev)
       await begin();await manual.fill(tag);await manual.press('Tab')
       // Tab may leave the iframe at a narrow viewport and dismiss its panel.
       // Require the actual edit on disk, not a popover that should be closed.
-      await manual.waitFor({state:'hidden'});await page.keyboard.press('Control+s')
-      await sameFile(file,expected)
+      await manual.waitFor({state:'hidden'})
+      const tabRev=await receipt.save('Tab commit then Ctrl+S',direct,expected,()=>page.keyboard.press('Control+s'))
       if(width===1440){
         await page.getByRole('button',{name:'即时渲染',exact:true}).click()
         await f.locator('.vditor-ir__preview code.language-'+tag).waitFor({state:'attached'})
@@ -87,9 +91,12 @@ try{
         await f.locator('.vditor-wysiwyg__preview code.language-'+tag).click()
         assert.equal((await rule.innerText()).trim(),tag)
       }
-      assert.deepEqual(errors,[]);console.log('PASS manual entry',width+'x'+height)
-    }catch(e){failures.push(width+': '+e.message);console.error(e.stack)}
-    finally{await ctx?.close();await app?.close();process.chdir(project);await rm(dir,{recursive:true,force:true,maxRetries:3})}
+      await page.reload();await f.locator('.vditor-wysiwyg__preview code.language-'+tag).click()
+      assert.equal((await rule.innerText()).trim(),tag)
+      await receipt.stable('Tab save actual reopen',expected,tabRev)
+      assert.deepEqual(errors,[]);proof.pass=true;console.log('PASS manual entry',width+'x'+height)
+    }catch(e){proof.error=String(e.stack||e);failures.push(width+': '+e.message);console.error(e.stack)}
+    finally{receipt?.dispose();await ctx?.close();await app?.close();process.chdir(project);await rm(dir,{recursive:true,force:true,maxRetries:3});proof.cleanup={context:true,service:true,fixture:true};await publish()}
   }
 }finally{await browser.close()}
 assert.deepEqual(failures,[])

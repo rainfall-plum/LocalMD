@@ -34,9 +34,9 @@ add('indent-two-items','- ALPHA\n- BRAVO\n- CHARLIE\n- DELTA','BRAVO',0,['Shift+
 // authored sibling numbering if non-sequential; otherwise match rendered counters.
 export const sourceListCases=[
  ['indent'],['outdent'],['indent-children'],['outdent-children'],['indent-mid-task'],['outdent-sibling-tree'],
- ['ordered-indent-mid'],
- ['ordered-outdent-mid'],
- ['mixed-outdent'],['mixed-ordered-parent'],
+ ['ordered-indent-mid','1. ALPHA\n   1. BRXAVO\n3. CHARLIE'],
+ ['ordered-outdent-mid','1. ALPHA\n2. BRXAVO\n2. CHARLIE'],
+ ['mixed-outdent'],['mixed-ordered-parent','1. PARENT\n2. BRXAVO\n2. END'],
 ]
 // SV is a literal text editor: verify the actual string, not rich list continuation.
 // Its independent indentation behavior is covered by the source/code suite.
@@ -68,7 +68,7 @@ export function rawSource(c) {
  if(c.id==='backspace-join')return c.body.replace('- BRAVO','-BRAVO')
  if(c.id==='delete-join')return c.body.replace('ALPHA\n','ALPHA')
  if(c.id==='task-range-enter')return '- [x] ALPHA\nAVO'
- return c.expect
+ return sourceListCases.find(([id])=>id===c.id)?.[1] ?? c.expect
 }
 add('ordered-indent-mid','1. ALPHA\n2. BRAVO\n3. CHARLIE','BRAVO',2,['Tab','type:X'],'1. ALPHA\n   1. BRXAVO\n2. CHARLIE')
 add('ordered-outdent-mid','1. ALPHA\n   1. BRAVO\n2. CHARLIE','BRAVO',2,['Shift+Tab','type:X'],'1. ALPHA\n2. BRXAVO\n3. CHARLIE')

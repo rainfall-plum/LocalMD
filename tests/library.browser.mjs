@@ -66,9 +66,21 @@ try{
   await openCategory('工作区')
   await pick('启动时','恢复上次工作区')
   await b('生成或更新目录').click()
+  // The accepted TOC command now follows an ordered editor checkpoint.
+  // Wait for the actual one-command notice and exact projected result, not
+  // an arbitrary delay or the mere presence of an old textarea.
+  const expectedToc='# Charlie\n\n<!-- localmd:toc:start -->\n\n- [Charlie](#charlie)\n  - [章节](#章节)\n\n<!-- localmd:toc:end -->\n\n\n## 章节\n\n中文收藏内容\n'
+  await page.getByText('目录已更新，请在分屏中核对后保存。',{exact:true}).waitFor()
+  const editorFrame=page.frames().find(frame=>frame.url().endsWith('/editor.html'))
+  assert.ok(editorFrame,'accepted TOC editor frame')
+  await editorFrame.waitForFunction(expected=>Array.from(document.querySelectorAll('textarea.vditor-sv')).some(el=>el.getClientRects().length&&el.value===expected),expectedToc,{timeout:8500})
   assert.match(await input.inputValue(),/localmd:toc:start/)
+  assert.equal(await input.inputValue(),expectedToc)
+  const savedToc=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.request().postDataJSON().text===expectedToc&&r.status()===200)
   await page.keyboard.press('Control+s')
+  await savedToc
   await page.waitForFunction(()=>!document.querySelector('.tab.current [aria-label="未保存"]'))
+  assert.equal(await readFile(path.join(nested,'Charlie.md'),'utf8'),expectedToc)
   await page.locator('.tab.current').click({button:'right'})
   await item('添加收藏').click()
   await page.locator('.sidebar-favorites').waitFor()

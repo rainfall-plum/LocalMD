@@ -138,8 +138,44 @@ try {
             await page.waitForTimeout(280);
             rec.after = await snap();
             rec.events = await frame().evaluate(() => window.proseEvents);
-            const save = async () => { const done = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/content') && r.ok(), { timeout: 1800 }).catch(() => null); await page.keyboard.press('Control+s'); await done; return fs.readFile(file); };
-            const result = await save(), actual = decode(result);
+            // A successful Ctrl+S is an exact document receipt, not merely a
+            // short wait followed by the previous version on disk. Keep the
+            // existing edit/undo/redo assertions; never swallow a failed save.
+            rec.saves = [];
+            const target = svc.origin + '/api/docs/' + encodeURIComponent(entry.docId) + '/content';
+            const save = async (stage, expected) => {
+                assert.equal(typeof expected, 'string');
+                const began = performance.now(), receipt = {stage, expected, requests: []};
+                rec.saves.push(receipt);
+                const observe = req => {
+                    if (req.method() !== 'PUT' || !new URL(req.url()).pathname.endsWith('/content')) return;
+                    let text;
+                    try { text = req.postDataJSON()?.text; } catch { /* recorded as missing and asserted below */ }
+                    receipt.requests.push({url:req.url(), text, ms:Math.round(performance.now()-began)});
+                };
+                page.on('request', observe);
+                try {
+                    const done = page.waitForResponse(r => r.request().method() === 'PUT' && r.url() === target, {timeout:15000});
+                    const [response] = await Promise.all([done, page.keyboard.press('Control+s')]);
+                    receipt.status = response.status();
+                    receipt.responseMs = Math.round(performance.now()-began);
+                    receipt.payload = response.request().postDataJSON()?.text;
+                    assert.equal(receipt.status, 200, stage + ' content PUT failed');
+                    assert.equal(receipt.payload, expected, stage + ' content PUT payload');
+                    assert.equal(await response.finished(), null, stage + ' response did not complete');
+                    const committed = await response.json();
+                    assert.equal(typeof committed.baseRev, 'string', stage + ' missing commit revision');
+                    receipt.finishedMs = Math.round(performance.now()-began);
+                    assert.equal(receipt.requests.length, 1, stage + ' unexpected content PUT count');
+                    assert.equal(receipt.requests[0].url, target);
+                    const result = await fs.readFile(file);
+                    receipt.diskMs = Math.round(performance.now()-began);
+                    receipt.disk = decode(result);
+                    assert.deepEqual(result, bytes(expected), stage + ' exact disk bytes after completed PUT');
+                    return result;
+                } finally { page.off('request', observe); }
+            };
+            const result = await save('edit',PRE+c.expected+POST), actual = decode(result);
             assert(actual.startsWith(PRE) && actual.endsWith(POST), 'neighbor corruption ' + JSON.stringify(actual));
             assert(bytes(actual).equals(result), 'BOM/CRLF changed');
             rec.actual = actual.slice(PRE.length, -POST.length);
@@ -155,11 +191,12 @@ try {
                 await page.keyboard.press('Control+z');
                 await page.waitForTimeout(270);
                 rec.undoCaret = await snap();
-                rec.undo = decode(await save());
+                rec.undo = decode(await save('undo',PRE+c.body+POST));
                 assert.equal(rec.undo, PRE + c.body + POST);
                 await page.keyboard.press('Control+y');
                 await page.waitForTimeout(270);
-                rec.redo = decode(await save());
+                rec.redoCaret = await snap();
+                rec.redo = decode(await save('redo',actual));
                 assert.equal(rec.redo, actual);
                 if (c.id.startsWith('anchor-mid')) {
                     await page.reload();
