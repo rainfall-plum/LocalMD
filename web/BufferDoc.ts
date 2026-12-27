@@ -1,4 +1,4 @@
-import type { ActiveRenameProof, DraftResult } from '../src/contracts'
+import type { ActiveRenameProof, DraftResult, DraftWrite } from '../src/contracts'
 import { workspace } from './workspace'
 import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload,
   type Draft, type Entry, type Lease, type Mode, type Snapshot } from './api'
@@ -41,6 +41,9 @@ export type HostHistoryReceipt=HostHistoryState & Readonly<{requestId:number;acc
 // never turn an uncertain renewal into a forced takeover or a replayed save.
 const temporarilyUnavailable = (error: unknown) => error instanceof TypeError ||
   (error instanceof ApiError && (error.status >= 500 || error.status === 408 || error.status === 429))
+// A well-formed 4xx response (not timeout/rate-limit) is a refusal before
+// private draft mutation. Never erase an earlier unresolved attempt on it.
+const definitiveDraftRefusal=(error:unknown)=>error instanceof ApiError&&error.status>=400&&error.status<500&&!temporarilyUnavailable(error)
 
 // A small exact-ticket record, not a reference to a closed document's text.
 export type ClosingLeaseTicket={docId:string;tabId:string;token:string}
@@ -96,6 +99,9 @@ export class BufferDoc {
   private recoveryAgain=false
   private recoveryNeedsRetry=false
   private recoveryRecord?:Draft
+  // Freeze the actual submitted recovery version until acknowledged. Losing
+  // a response does not prove the private row was never committed.
+  private recoveryAttempt?:Readonly<DraftWrite & {branch:string}>
   recoverySeq=-1
   recoveryAt=0
   recoveryError=''
@@ -103,13 +109,13 @@ export class BufferDoc {
   // Distinguish a durable recovery receipt from the original's commit.
   get checkpointCovered(){
     if(this.persistenceMode==='draft')return !this.seq||this.draftSeq===this.seq&&!this.draftError
-    if(!this.recoveryDirty)return !this.recoveryRecord&&!this.recoveryFlight
+    if(!this.recoveryDirty)return !this.recoveryRecord&&!this.recoveryAttempt&&!this.recoveryFlight
     return this.recoveryRecord?.branch===this.branch&&this.recoverySeq===this.seq&&
       this.recoveryRecord.text===this.text&&this.recoveryRecord.baseRev===this.disk.baseRev&&!this.recoveryError
   }
   get hasUnpersistedWork(){
     return this.dirty||!!this.conflict||!!this.pendingSave||!!this.saveFlight||
-      this.persistenceMode==='draft'&&!this.checkpointCovered||this.persistenceMode==='direct'&&!!this.recoveryRecord
+      this.persistenceMode==='draft'&&!this.checkpointCovered||this.persistenceMode==='direct'&&!!(this.recoveryRecord||this.recoveryAttempt)
   }
   lazy = false
   jump?:{offset?:number;length?:number;match?:string;anchor?:string;seq:number}
@@ -172,7 +178,7 @@ export class BufferDoc {
   private _branch=crypto.randomUUID() as string
   get branch(){return this._branch}
   set branch(value:string){
-    if(this._branch!==value)this.resetHistoryDomain()
+    if(this._branch!==value){this.resetHistoryDomain();this.restoredActiveCheckpoint=undefined}
     this._branch=value
   }
   seq = 0
@@ -229,6 +235,11 @@ export class BufferDoc {
   private queuedSave = false
   private queuedExplicit = false
   private restoredOrigin?:RestoredOrigin
+  // The equal restore creates a fresh ordinary activity branch. Only an
+  // acknowledged (or exactly re-observed) stored seq can bound its clean
+  // deletion, not an undo seq which never reached the journal. Another
+  // owner may have recovered this same branch while our request was delayed.
+  private restoredActiveCheckpoint?:{branch:string;confirmedSeq:number;unconfirmed?:DraftWrite}
   private ownsRestoredOrigin(origin:RestoredOrigin){
     return this.restoredOrigin===origin&&this.id===origin.docId&&this.branch===origin.activeBranch&&
       this.lease?.token===origin.lease.token&&this.lease?.epoch===origin.lease.epoch&&
@@ -849,7 +860,8 @@ export class BufferDoc {
       this.armRecoveryTimer()
     }else{
       clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
-      if(this.recoveryRecord&&!this.saving)void this.checkpointRecovery()
+      if((this.recoveryRecord||this.recoveryAttempt)&&!this.saving)void this.checkpointRecovery()
+      else if(!this.recoveryRecord&&!this.recoveryAttempt&&!this.recoveryFlight&&this.recoveryError)this.clearRecoveryRecord()
     }
     const trigger=(workspace as typeof workspace & {saveTrigger?:'manual'|'auto'}).saveTrigger??cfg.mode
     if (this.dirty && !this.paused && !this.pendingToc && !this.pendingSave && trigger === 'auto' && this.editable && !this.uploading) {
@@ -864,13 +876,37 @@ export class BufferDoc {
     if(workspace.sessionBoundary)return Promise.resolve(false)
     if (this.composing || this.draftSeq === this.seq || !this.seq) return this.draftQueue
     const { text, branch, disk, seq } = this
+    const protectedActivity=this.restoredActiveCheckpoint?.branch===branch?this.restoredActiveCheckpoint:undefined
     const url = this.url + '/drafts/' + encodeURIComponent(branch)
     this.draftQueue = this.draftQueue.then(async () => {
       if(workspace.sessionBoundary)return false
       try {
         if (disk.text !== text) {
-          const result = await api<DraftResult>(url, 'PUT', { text, editSeq: seq, baseRev: disk.baseRev, baseText: disk.text })
+          const submitted={text,editSeq:seq,baseRev:disk.baseRev,baseText:disk.text}
+          const previous=protectedActivity?.unconfirmed
+          if(protectedActivity)protectedActivity.unconfirmed=submitted
+          let result:DraftResult
+          try{result=await api<DraftResult>(url,'PUT',submitted)}
+          catch(error){if(protectedActivity&&definitiveDraftRefusal(error))protectedActivity.unconfirmed=previous;throw error}
           if (!result.saved || result.editSeq !== seq) throw new Error('草稿版本已变化，请保留当前内容并核对其他草稿。')
+          if(protectedActivity){protectedActivity.confirmedSeq=seq;protectedActivity.unconfirmed=undefined}
+        } else if(protectedActivity){
+          // A lost PUT receipt is not evidence that this row belongs to us.
+          // Accept only the exact original text/base/seq observed in storage;
+          // an absent or different row stays unresolved, never broad-delete.
+          const uncertain=protectedActivity.unconfirmed
+          if(uncertain){
+            const fresh=await readSnapshot(this.url)
+            const observed=fresh.drafts?.find(d=>d.branch===branch)
+            if(!observed||observed.editSeq!==uncertain.editSeq||observed.text!==uncertain.text||
+               observed.baseRev!==uncertain.baseRev||observed.baseText!==uncertain.baseText||observed.kind==='recovery')
+              throw new Error('活动草稿版本尚未确认，请核对已保留的草稿。')
+            protectedActivity.confirmedSeq=uncertain.editSeq
+            protectedActivity.unconfirmed=undefined
+          }
+          // Non-exact DELETE is retryable when a prior DELETE already removed
+          // the row, but the monotonic limit MUST be the known stored seq.
+          if(protectedActivity.confirmedSeq>=0)await api(url,'DELETE',{editSeq:protectedActivity.confirmedSeq})
         } else await api(url, 'DELETE', { editSeq: seq })
         if (branch === this.branch) {
           this.draftError = ''
@@ -892,23 +928,25 @@ export class BufferDoc {
   // Exceptional persistence only. One recovery flight and one latest slot
   // share the pre-existing draft queue so the original's commit cannot race
   // an older recovery-row acknowledgement.
-  checkpointRecovery():Promise<boolean>{
+  checkpointRecovery(cleanSave=false):Promise<boolean>{
     if(this.persistenceMode!=='direct')return this.flush()
     clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
-    if(workspace.sessionBoundary||this.composing||this.saving)return Promise.resolve(false)
+    // Only an explicit pending equal-source cleanup may drain its separate
+    // clean activity branch while saving. No new recovery PUT in that path.
+    if(workspace.sessionBoundary||this.composing||this.saving&&!cleanSave||cleanSave&&this.recoveryDirty)return Promise.resolve(false)
     if(this.recoveryFlight){
       this.recoveryAgain=true
       return this.recoveryFlight
     }
     if(this.checkpointCovered){this.noteRecoveryDeadline();return Promise.resolve(true)}
-    if(!this.recoveryDirty&&!this.recoveryRecord){this.noteRecoveryDeadline();return Promise.resolve(true)}
+    if(!this.recoveryDirty&&!this.recoveryRecord&&!this.recoveryAttempt){this.noteRecoveryDeadline();return Promise.resolve(true)}
     const branch=this.branch,instance=workspace.session.instanceId
     const same=()=>this.persistenceMode==='direct'&&this.branch===branch&&!workspace.sessionBoundary&&workspace.session.instanceId===instance
     const flight=this.draftQueue.then(async()=>{
       let ok=true
       do{
         this.recoveryAgain=false
-        if(!same()||this.composing||this.saving)return false
+        if(!same()||this.composing||this.saving&&!cleanSave||cleanSave&&this.recoveryDirty)return false
         const {text,disk,seq}=this,protect=this.recoveryDirty
         // This submitted snapshot covers the previous window only if the
         // server acknowledges it. Edits during this request establish their
@@ -920,14 +958,36 @@ export class BufferDoc {
           if(protect){
             const old=this.recoveryRecord
             if(old?.branch===branch&&old.editSeq===seq&&old.baseRev===disk.baseRev&&old.text===text&&!this.recoveryError)continue
-            const result=await api<DraftResult>(url,'PUT',{kind:'recovery',text,baseRev:disk.baseRev,baseText:disk.text,editSeq:seq},false,AbortSignal.timeout(6000))
+            const submitted={kind:'recovery' as const,text,baseRev:disk.baseRev,baseText:disk.text,editSeq:seq}
+            const previous=this.recoveryAttempt
+            this.recoveryAttempt={branch,...submitted}
+            let result:DraftResult
+            try{result=await api<DraftResult>(url,'PUT',submitted,false,AbortSignal.timeout(6000))}
+            catch(error){if(same()&&definitiveDraftRefusal(error))this.recoveryAttempt=previous;throw error}
             if(!result.saved||result.editSeq!==seq)throw new Error('恢复副本版本已变化，请核对。')
             if(same()){
-              this.recoveryRecord={branch,text,baseRev:disk.baseRev,baseText:disk.text,editSeq:seq,updatedAt:result.updatedAt,kind:'recovery'} as Draft
+              this.recoveryRecord={branch,...submitted,updatedAt:result.updatedAt}
+              this.recoveryAttempt=undefined
               this.recoverySeq=seq;this.recoveryAt=result.updatedAt
             }
-          }else if(this.recoveryRecord){
-            await api(url,'DELETE',{editSeq:seq},false,AbortSignal.timeout(6000))
+          }else if(this.recoveryRecord||this.recoveryAttempt){
+            const attempt=this.recoveryAttempt
+            if(attempt){
+              const fresh=await readSnapshot(this.url)
+              if(!same())return false
+              const observed=fresh.drafts?.find(d=>d.branch===attempt.branch)
+              if(!observed||observed.kind!=='recovery'||observed.editSeq!==attempt.editSeq||
+                observed.text!==attempt.text||observed.baseRev!==attempt.baseRev||observed.baseText!==attempt.baseText)
+                throw new Error('恢复副本版本尚未确认，请核对已保留的副本。')
+              this.recoveryRecord=observed
+              this.recoveryAttempt=undefined
+              this.recoverySeq=observed.editSeq;this.recoveryAt=observed.updatedAt
+            }
+            // Use the confirmed stored seq, never a later unpersisted undo
+            // seq, even when that undo returned to the exact original bytes.
+            const record=this.recoveryRecord
+            if(!record||record.branch!==branch||!same())return false
+            await api(url,'DELETE',{editSeq:record.editSeq},false,AbortSignal.timeout(6000))
             if(same())this.clearRecoveryRecord()
           }
           if(same()){this.recoveryError='';this.recoveryNeedsRetry=false;this.recoveryRetryAt=0}
@@ -957,7 +1017,7 @@ export class BufferDoc {
     return flight
   }
   private clearRecoveryRecord(){
-    this.recoveryRecord=undefined;this.recoverySeq=-1;this.recoveryAt=0
+    this.recoveryRecord=undefined;this.recoveryAttempt=undefined;this.recoverySeq=-1;this.recoveryAt=0
     this.recoveryError='';this.recoveryNeedsRetry=false;this.recoveryRetryAt=0
     if(!this.recoveryDirty)this.recoveryDueAt=undefined
   }
@@ -1061,7 +1121,10 @@ export class BufferDoc {
     this.draftSeq=newBranch?-1:draft.editSeq
     this.draftAt=newBranch?0:draft.updatedAt
     this.text=draft.text
-    if(equal)this.restoredOrigin={docId:this.id,draft:{...draft},activeBranch:this.branch,lease:this.lease!,instanceId:workspace.session.instanceId}
+    if(equal){
+      this.restoredOrigin={docId:this.id,draft:{...draft},activeBranch:this.branch,lease:this.lease!,instanceId:workspace.session.instanceId}
+      if(this.persistenceMode==='draft')this.restoredActiveCheckpoint={branch:this.branch,confirmedSeq:-1}
+    }
     if(!newBranch)this.drafts=this.drafts.filter(item=>item.branch!==draft.branch)
     this.paused = true
     if (draft.baseRev !== this.disk.baseRev && draft.baseText !== this.disk.text && this.dirty) {
@@ -1233,11 +1296,25 @@ export class BufferDoc {
           if(saved?.pending)saved=await query()
         }
       }else{
-        if(this.persistenceMode==='direct'||ticket.cleanup)await this.draftQueue
-        else await this.flush()
+        if(this.persistenceMode==='direct'){
+          await this.draftQueue
+          if(ticket.cleanup&&!this.checkpointCovered){
+            if(!this.hasRestoredDraftToClean||this.seq!==seq||this.disk.baseRev!==disk.baseRev||
+              !await this.checkpointRecovery(true))return false
+          }
+        }else if(ticket.cleanup){
+          // A restored origin has its own branch, but the user may since have
+          // edited this active branch, checkpointed it and undone back to
+          // the original. Finish that branch's existing clean checkpoint
+          // first. The protected flush's bound is a confirmed stored seq,
+          // not the local undo seq; it cannot delete a newer editor's row.
+          await this.draftQueue
+          if(!this.hasRestoredDraftToClean||this.seq!==seq||this.disk.baseRev!==disk.baseRev)return false
+          if(seq>0&&this.draftSeq!==seq&&!await this.flush())return false
+        }else await this.flush()
         if(workspace.sessionBoundary||this.lease?.token!==lease.token||this.lease?.epoch!==lease.epoch||
            this.branch!==branch||this.leaseUncertain||
-           ticket.cleanup&&(!this.ownsRestoredOrigin(ticket.cleanup)||this.text!==text||this.disk.baseRev!==disk.baseRev||!this.hasRestoredDraftToClean))return false
+           ticket.cleanup&&(!this.ownsRestoredOrigin(ticket.cleanup)||this.seq!==seq||this.text!==text||this.disk.baseRev!==disk.baseRev||!this.hasRestoredDraftToClean))return false
         // Keep this exact ticket until a definitive response. Errors after a
         // physical replacement may be transport errors or server failures.
         this.pendingSave=ticket
@@ -1293,9 +1370,14 @@ export class BufferDoc {
       // actual commit, but do not arm a new automatic write under another grant.
       this.paused = this.lease?.token !== lease.token || this.leaseUncertain
       this.draftError = ''
+      const activeCheckpoint=this.restoredActiveCheckpoint
+      if(activeCheckpoint?.branch===branch){
+        activeCheckpoint.confirmedSeq=Math.max(activeCheckpoint.confirmedSeq,seq)
+        if(activeCheckpoint.unconfirmed&&activeCheckpoint.unconfirmed.editSeq<=seq)activeCheckpoint.unconfirmed=undefined
+      }
       if(this.persistenceMode==='direct'){
         // finish clears this exact branch only through the acknowledged seq.
-        if(!this.recoveryRecord||this.recoveryRecord.editSeq<=seq)this.clearRecoveryRecord()
+        if((!this.recoveryRecord||this.recoveryRecord.editSeq<=seq)&&(!this.recoveryAttempt||this.recoveryAttempt.editSeq<=seq))this.clearRecoveryRecord()
         if(this.seq!==seq){this.seq++;this.schedule()}
       }else if (this.seq === seq) this.draftSeq = seq
       else {
@@ -1353,8 +1435,8 @@ export class BufferDoc {
       if(this.persistenceMode==='direct'){
         this.noteRecoveryDeadline()
         if(!ok&&this.recoveryDirty)void this.checkpointRecovery()
-        else if(this.dirty||this.recoveryRecord)this.schedule()
-      }else if(ticket.cleanup&&this.dirty)this.schedule()
+        else if(this.dirty||this.recoveryRecord||this.recoveryAttempt)this.schedule()
+      }else if(ticket.cleanup&&(this.dirty||!this.checkpointCovered))this.schedule()
     }
     return ok
   }

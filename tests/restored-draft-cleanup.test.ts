@@ -127,4 +127,191 @@ describe('restore equal source, explicitly consume just that durable record',()=
   expect(requests().map(q=>[q[2].branch,q[2].text,!!q[2].unchangedOnly])).toEqual([['selected','A',true],[branch,'B',false]])
   expect(d.text).toBe('B');expect(d.disk.text).toBe('B');expect(d.drafts).toEqual([row('draft','other')])
  })
+
+ const activeCheckpoint=async(d:BufferDoc)=>{
+  d.edit('B');expect(await d.flush()).toBe(true)
+  expect(d.draftSeq).toBe(1);expect(current.drafts).toContainEqual({...row('draft',d.branch,1,'B'),baseText:'A',baseRev:'r1'})
+ }
+ const simulateDraft=(branch:string,url:string,method:string,body:any)=>{
+  if(!url.includes('/drafts/'))return undefined
+  expect(url).toBe('/docs/qa/drafts/'+branch)
+  if(method==='PUT'){
+   current={...current,drafts:[...current.drafts.filter(d=>d.branch!==branch),{...row('draft',branch,body.editSeq,body.text),baseText:body.baseText,baseRev:body.baseRev}]}
+   return {saved:true,editSeq:body.editSeq}
+  }
+  expect(method).toBe('DELETE')
+  if(current.drafts.some(d=>d.branch===branch&&d.editSeq>body.editSeq))throw new ApiError(409,'newer draft','DRAFT_CHANGED')
+  current={...current,drafts:current.drafts.filter(d=>d.branch!==branch||d.editSeq>body.editSeq)}
+  return {deleted:true}
+ }
+ it('undoing a checkpointed active edit before explicit equal cleanup drains the active branch too',async()=>{
+  const selected=row(),d=start(),active=d.branch
+  call.mockImplementation(async(url,method,body)=>url.endsWith('/content')?clean(selected):simulateDraft(active,url,method,body))
+  await activeCheckpoint(d);d.edit('A')
+  expect(d.draftSeq).toBe(1);expect(d.seq).toBe(2);expect(d.hasRestoredDraftToClean).toBe(true)
+  expect(await d.save()).toBe(true);expect(d.checkpointCovered).toBe(true)
+  expect(current.drafts).toEqual([row('draft','other')])
+  expect(call.mock.calls.map(([url,m,b])=>[url,m,b.editSeq])).toEqual([
+   ['/docs/qa/drafts/'+active,'PUT',1],['/docs/qa/drafts/'+active,'DELETE',1],['/docs/qa/content','PUT',3]
+  ])
+  expect(requests()[0]![2]).toMatchObject({branch:'selected',unchangedOnly:true})
+ })
+ it('activity clean-checkpoint failure must not consume the independent restored source',async()=>{
+  const selected=row(),d=start(),active=d.branch;let refused=true
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='DELETE'&&refused)throw new ApiError(503,'temporary failure','BUSY')
+   return simulateDraft(active,url,method,body)
+  })
+  await activeCheckpoint(d);d.edit('A');const before=current.drafts.slice()
+  expect(await d.save()).toBe(false);expect(requests()).toHaveLength(0);expect(current.drafts).toEqual(before)
+  expect(d.hasRestoredDraftToClean).toBe(true);expect(d.draftError).not.toBe('')
+  refused=false;expect(await d.save()).toBe(true);expect(current.drafts).toEqual([row('draft','other')]);expect(d.draftError).toBe('')
+ })
+ it.each([2,4])('activity cleanup never deletes concurrent active seq %i or another branch',async(newSeq)=>{
+  const selected=row(),d=start(),active=d.branch
+  call.mockImplementation(async(url,method,body)=>url.endsWith('/content')?clean(selected):simulateDraft(active,url,method,body))
+  await activeCheckpoint(d);d.edit('A')
+  current={...current,drafts:current.drafts.map(x=>x.branch===active?row('draft',active,newSeq,'newer-active-edit'):x)}
+  expect(await d.save()).toBe(false)
+  expect(current.drafts).toEqual([selected,row('draft','other'),row('draft',active,newSeq,'newer-active-edit')])
+  const deletion=call.mock.calls.find(([url,m])=>url.includes('/drafts/')&&m==='DELETE')
+  expect(deletion?.[2].editSeq).toBe(1)
+  await vi.advanceTimersByTimeAsync(1500)
+  const limits=call.mock.calls.filter(([url,m])=>url.includes('/drafts/')&&m==='DELETE').map(q=>q[2].editSeq)
+  expect(limits.length).toBeGreaterThan(1);expect(new Set(limits)).toEqual(new Set([1]))
+  expect(current.drafts).toContainEqual(row('draft',active,newSeq,'newer-active-edit'))
+  expect(requests()).toHaveLength(0);expect(d.hasRestoredDraftToClean).toBe(true);expect(d.draftError).not.toBe('')
+ })
+ it('typing, checkpointing and returning to clean during origin no-op re-arms the active cleanup',async()=>{
+  const selected=row(),d=start(),active=d.branch,started=deferred<void>(),gate=deferred<void>()
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content')){started.resolve();await gate.promise;return clean(selected)}
+   return simulateDraft(active,url,method,body)
+  })
+  const saving=d.save();await started.promise
+  await activeCheckpoint(d);d.edit('A')
+  gate.resolve();expect(await saving).toBe(true)
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(current.drafts).toEqual([row('draft','other')]);expect(d.checkpointCovered).toBe(true)
+ })
+ it('new input and undo while active DELETE is in flight cannot retire the old origin under the newer seq',async()=>{
+  const selected=row(),d=start(),active=d.branch,started=deferred<void>(),gate=deferred<void>()
+  let held=false
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='DELETE'&&!held){held=true;started.resolve();await gate.promise}
+   return simulateDraft(active,url,method,body)
+  })
+  await activeCheckpoint(d);d.edit('A');const saving=d.save();await started.promise
+  d.edit('C');d.edit('A')
+  gate.resolve();expect(await saving).toBe(false);expect(requests()).toHaveLength(0)
+  expect(current.drafts).toContainEqual(selected);expect(d.seq).toBe(4);expect(d.draftSeq).toBe(2)
+  expect(await d.save()).toBe(true);expect(current.drafts).toEqual([row('draft','other')]);expect(d.checkpointCovered).toBe(true)
+ })
+ it('an uncertain successful activity PUT is reconciled only from the exact stored source',async()=>{
+  const selected=row(),d=start(),active=d.branch
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   const result=simulateDraft(active,url,method,body)
+   if(method==='PUT')throw new TypeError('response lost after commit')
+   return result
+  })
+  d.edit('B');expect(await d.flush()).toBe(false);expect(d.draftSeq).toBe(-1)
+  d.edit('A');expect(await d.save()).toBe(true);expect(current.drafts).toEqual([row('draft','other')])
+  expect(call.mock.calls.find(([,m])=>m==='DELETE')?.[2].editSeq).toBe(1)
+ })
+ it('an unconfirmed activity PUT with a different stored row never licenses deletion',async()=>{
+  const selected=row(),d=start(),active=d.branch
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='PUT'){current={...current,drafts:[...current.drafts,row('draft',active,body.editSeq,'foreign-source')]};throw new TypeError('our write unconfirmed')}
+   return simulateDraft(active,url,method,body)
+  })
+  d.edit('B');expect(await d.flush()).toBe(false);d.edit('A')
+  expect(await d.save()).toBe(false);await vi.advanceTimersByTimeAsync(1500)
+  expect(call.mock.calls.filter(([,m])=>m==='DELETE')).toHaveLength(0);expect(requests()).toHaveLength(0)
+  expect(current.drafts).toContainEqual(row('draft',active,1,'foreign-source'));expect(current.drafts).toContainEqual(selected)
+ })
+ const storeRecovery=(active:string,body:any)=>{
+  current={...current,drafts:[...current.drafts.filter(d=>d.branch!==active),
+   {...row('recovery',active,body.editSeq,body.text),baseRev:body.baseRev,baseText:body.baseText}]}
+  return {saved:true,editSeq:body.editSeq,updatedAt:100}
+ }
+ const removeThrough=(active:string,limit:number)=>{
+  if(current.drafts.some(d=>d.branch===active&&d.editSeq>limit))throw new ApiError(409,'newer recovery','DRAFT_CHANGED')
+  current={...current,drafts:current.drafts.filter(d=>d.branch!==active||d.editSeq>limit)}
+  return {deleted:true}
+ }
+ it('direct recovery committed with lost acknowledgement is exactly observed and removed on undo/save',async()=>{
+  const selected=row('recovery'),d=start('direct',selected),active=d.branch
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='PUT'){storeRecovery(active,body);throw new TypeError('lost response after real recovery commit')}
+   if(method==='DELETE')return removeThrough(active,body.editSeq)
+  })
+  d.edit('B');expect(await d.checkpointRecovery()).toBe(false);expect(d.recoverySeq).toBe(-1)
+  d.edit('A');expect(d.checkpointCovered).toBe(false)
+  expect(await d.save()).toBe(true);expect(d.checkpointCovered).toBe(true);expect(d.recoveryError).toBe('')
+  expect(current.drafts).toEqual([row('draft','other')])
+  expect(call.mock.calls.filter(([,m])=>m==='DELETE').map(q=>q[2].editSeq)).toEqual([1])
+  expect(requests()[0]![2]).toMatchObject({branch:'selected',editSeq:3,unchangedOnly:true})
+ })
+ it.each(['absent','different-kind','different-text','higher-seq'] as const)('unknown recovery %s must not license any clean deletion or source retirement',async(scenario)=>{
+  const selected=row('recovery'),d=start('direct',selected),active=d.branch
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='PUT'){
+    if(scenario!=='absent'){
+     storeRecovery(active,body)
+     current={...current,drafts:current.drafts.map(x=>x.branch!==active?x:scenario==='higher-seq'?{...x,editSeq:body.editSeq+1}:scenario==='different-kind'?{...x,kind:'draft'}:{...x,text:'not ours'})}
+    }
+    throw new TypeError('unconfirmed PUT')
+   }
+   if(method==='DELETE')return removeThrough(active,body.editSeq)
+  })
+  d.edit('B');expect(await d.checkpointRecovery()).toBe(false);d.edit('A')
+  expect(await d.save()).toBe(false);expect(d.checkpointCovered).toBe(false)
+  expect(current.drafts).toContainEqual(selected);expect(requests()).toHaveLength(0)
+  expect(call.mock.calls.filter(([,m])=>m==='DELETE')).toHaveLength(0)
+  if(scenario!=='absent')expect(current.drafts.some(x=>x.branch===active)).toBe(true)
+ })
+ it.each(['draft','direct'] as const)('well-defined private PUT refusal in %s differs from unknown and allows clean source save',async(mode)=>{
+  const selected=row(mode==='direct'?'recovery':'draft'),d=start(mode,selected)
+  call.mockImplementation(async(url,method)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='PUT')throw new ApiError(403,'refused before mutation','FORBIDDEN')
+  })
+  d.edit('B');expect(await d.flush()).toBe(false);d.edit('A')
+  expect(await d.save()).toBe(true);expect(d.checkpointCovered).toBe(true)
+  expect(current.drafts).toEqual([row('draft','other')]);expect(d.recoveryError).toBe('');expect(d.draftError).toBe('')
+  expect(call.mock.calls.filter(([,m])=>m==='DELETE')).toHaveLength(0)
+ })
+ it('an absent, unresolved recovery PUT can be superseded by a subsequent acknowledged edit, never guessed',async()=>{
+  const selected=row('recovery'),d=start('direct',selected),active=d.branch;let unavailable=true
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='PUT'){if(unavailable)throw new TypeError('not acknowledged');return storeRecovery(active,body)}
+   if(method==='DELETE')return removeThrough(active,body.editSeq)
+  })
+  d.edit('B');expect(await d.checkpointRecovery()).toBe(false);d.edit('A')
+  expect(await d.save()).toBe(false);expect(current.drafts).toContainEqual(selected);expect(requests()).toHaveLength(0)
+  unavailable=false;d.edit('C');await d.checkpointRecovery();await d.checkpointRecovery()
+  expect(d.recoverySeq).toBe(3);d.edit('A')
+  expect(await d.save()).toBe(true);expect(current.drafts).toEqual([row('draft','other')])
+  expect(call.mock.calls.filter(([,m])=>m==='DELETE').map(q=>q[2].editSeq)).toEqual([3])
+ })
+ it('known recovery cleanup uses confirmed old seq and preserves a row at the local undo seq',async()=>{
+  const selected=row('recovery'),d=start('direct',selected),active=d.branch
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))return clean(selected)
+   if(method==='PUT')return storeRecovery(active,body)
+   if(method==='DELETE')return removeThrough(active,body.editSeq)
+  })
+  d.edit('B');expect(await d.checkpointRecovery()).toBe(true)
+  current={...current,drafts:current.drafts.map(x=>x.branch===active?{...x,editSeq:2,text:'competing'}:x)}
+  d.edit('A');expect(await d.save()).toBe(false)
+  expect(current.drafts).toContainEqual(selected);expect(current.drafts.some(x=>x.branch===active&&x.editSeq===2)).toBe(true)
+  expect(requests()).toHaveLength(0);expect(call.mock.calls.filter(([,m])=>m==='DELETE').every(q=>q[2].editSeq===1)).toBe(true)
+ })
 })

@@ -175,9 +175,30 @@ describe('S5 host-domain source acceptance, independent of editor projections',(
   expect(d.text).toBe('External');expect(d.historySnapshot().domain).not.toBe(conflictDomain)
   const beforeDraft=d.historySnapshot().domain
   const draft:Draft={branch:d.branch,text:'External',baseText:'External',baseRev:'external',editSeq:3,updatedAt:1}
+  const branchBefore=d.branch
+  d.drafts=[draft]
   d.restore(draft)
-  expect(d.historySnapshot().domain).not.toBe(beforeDraft)
-  expect(d.historySnapshot().seq).toBe(3)
+  const restored=d.historySnapshot().domain
+  expect(restored).not.toBe(beforeDraft)
+  // Equal restoration now creates an independent clean activity branch, not
+  // a writable continuation of the old record. The origin's seq remains its
+  // exact cleanup ticket, never the new history authority's seq.
+  expect(d.branch).not.toBe(branchBefore)
+  expect(d.historySnapshot().seq).toBe(0)
+  expect(d.hasRestoredDraftToClean).toBe(true)
+  expect(d.acceptEditorChange(beforeDraft,'old-editor')).toBe(false)
+  expect(d.acceptHistoryChange({domain:beforeDraft,requestId:9,before:'External',next:'old-history'}))
+    .toMatchObject({accepted:false,reason:'stale-domain',text:'External'})
+  apiCall.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content')&&method==='PUT'){
+    expect(body).toMatchObject({branch:branchBefore,editSeq:3,text:'External',baseRev:'external',unchangedOnly:true})
+    return {baseRev:'external',mtimeNs:'2',unchanged:true}
+   }
+   return {saved:true,editSeq:body?.editSeq}
+  })
+  expect(await d.save()).toBe(true)
+  expect(d.historySnapshot()).toMatchObject({domain:restored,seq:0,text:'External'})
+  expect(d.hasRestoredDraftToClean).toBe(false)
  })
  it('version restore and missing/reappearing doc cut authority even if normalized text is identical',async()=>{
   const d=make(),old=d.historySnapshot().domain
