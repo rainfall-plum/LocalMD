@@ -179,7 +179,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
     {note&&showHost&&<div className="owner-access-bar" aria-label="文档权限"><span>{note}</span><Copy doc={doc}/>{canTakeover&&<button type="button" className="text-button" onClick={takeover}>接管编辑</button>}</div>}
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
-        <Editor docId={doc.id} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href)}
+        <Editor docId={doc.id} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href,doc.id)}
           onFullSearch={()=>tools({action:'search'})} onExitMode={view.exitMode} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           allowMarkdownConversion={doc.allowMarkdownConversion}
           nestedOrderedMarkers={ws.nestedOrderedMarkers} showHeadingActions={ws.showHeadingActions} headingActionsBusy={doc.saving||doc.uploading>0||doc.composing}
