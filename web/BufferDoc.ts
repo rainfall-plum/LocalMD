@@ -62,16 +62,46 @@ export async function releaseClosingTicket(ticket:ClosingLeaseTicket,attempts=2)
   return 'retry'
 }
 
-type EditorCheckpoint={docId:string;imageReferenceBase?:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}
-export function checkpointEditor(docId:string,imageReferenceBase?:string){
+export type PersistenceMode='draft'|'direct'
+export type EditorHold={token:string;kind:'transition'|'save';domain:string;source?:string}
+type EditorCheckpoint={docId:string;imageReferenceBase?:string;hold?:EditorHold;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}
+export function checkpointEditor(docId:string,imageReferenceBase?:string,hold?:EditorHold){
   return new Promise<void>((resolve,reject)=>{
-    const detail:EditorCheckpoint={docId,imageReferenceBase,handled:false,resolve,reject}
+    const detail:EditorCheckpoint={docId,imageReferenceBase,hold,handled:false,resolve,reject}
     window.dispatchEvent(new CustomEvent('localmd:editor-checkpoint',{detail}))
     if(!detail.handled)reject(new Error('编辑器尚未就绪，请稍后重试重命名。'))
   })
 }
 
+export function releaseEditorHold(docId:string,token:string){
+  window.dispatchEvent(new CustomEvent('localmd:editor-hold-release',{detail:{docId,token}}))
+}
+
 export class BufferDoc {
+  editorHold?:string
+  private _persistenceMode:PersistenceMode
+  get persistenceMode(){return this._persistenceMode}
+  private persistenceTimersPaused=false
+  private recoveryTimer?:number
+  private recoveryFlight?:Promise<boolean>
+  private recoveryAgain=false
+  private recoveryNeedsRetry=false
+  private recoveryRecord?:Draft
+  recoverySeq=-1
+  recoveryAt=0
+  recoveryError=''
+  private get recoveryDirty(){return this.dirty||!!this.pendingSave||!!this.conflict}
+  // Distinguish a durable recovery receipt from the original's commit.
+  get checkpointCovered(){
+    if(this.persistenceMode==='draft')return !this.seq||this.draftSeq===this.seq&&!this.draftError
+    if(!this.recoveryDirty)return !this.recoveryRecord&&!this.recoveryFlight
+    return this.recoveryRecord?.branch===this.branch&&this.recoverySeq===this.seq&&
+      this.recoveryRecord.text===this.text&&this.recoveryRecord.baseRev===this.disk.baseRev&&!this.recoveryError
+  }
+  get hasUnpersistedWork(){
+    return this.dirty||!!this.conflict||!!this.pendingSave||!!this.saveFlight||
+      this.persistenceMode==='draft'&&!this.checkpointCovered||this.persistenceMode==='direct'&&!!this.recoveryRecord
+  }
   lazy = false
   jump?:{offset?:number;length?:number;match?:string;anchor?:string;seq:number}
   id: string
@@ -198,7 +228,8 @@ export class BufferDoc {
   private draftQueue = Promise.resolve(true)
   private draftNeedsRetry = false
 
-  constructor(file: Entry, disk: Snapshot, readonly allowMarkdownConversion = false) {
+  constructor(file: Entry, disk: Snapshot, readonly allowMarkdownConversion = false, persistenceMode:PersistenceMode='draft') {
+    this._persistenceMode=persistenceMode
     this.file = file
     this.id = file.docId
     this.disk = disk
@@ -221,9 +252,9 @@ export class BufferDoc {
   // rename, composition or uncertain observation must not advance a cursor.
   // Those temporary gates do not erase an otherwise unchanged authority.
   historySnapshot(ownerAllowed=true):HostHistorySnapshot{
-    const editorEditable=ownerAllowed&&this.editable&&!this.lazy&&!this.currentDisk.truncated&&
+    const editorEditable=ownerAllowed&&this.editable&&!this.editorHold&&!this.lazy&&!this.currentDisk.truncated&&
       !workspace.leasesSuspended&&workspace.active===this&&workspace.tabs.includes(this)
-    const editable=editorEditable&&!workspace.closingBusy(this)&&!this.pendingSave&&!workspace.closeReview&&!workspace.modal&&
+    const editable=editorEditable&&!workspace.closingBusy(this)&&!this.editorHold&&!this.pendingSave&&!workspace.closeReview&&!workspace.modal&&
       !workspace.eventStreamInterrupted&&!workspace.eventSessionExpired&&!this.readError&&
       !this.historyReviewPending&&!this.historyLeaseUncertain&&
       this.verifiedHistoryCheck(this.runningHistoryCheck)&&this.verifiedHistoryCheck(this.pendingHistoryCheck)
@@ -264,7 +295,7 @@ export class BufferDoc {
   // particular, composition and the ordered rename checkpoint still publish
   // legitimate text; only an obsolete domain (or existing permissions) fails.
   acceptEditorChange(domain:string,value:string,ownerAllowed=true){
-    if(!ownerAllowed||domain!==this.historyDomainId||!this.editable||this.lazy||
+    if(!ownerAllowed||this.editorHold||domain!==this.historyDomainId||!this.editable||this.lazy||
       workspace.leasesSuspended||!workspace.tabs.includes(this))return false
     this.edit(value)
     return this.text===value
@@ -304,6 +335,7 @@ export class BufferDoc {
     this.historyOwnRevisions.clear()
     this.historyOwnCatalog=undefined
     this.historyLeaseUncertain=!!this.lease
+    if(this.persistenceMode==='direct'&&this.recoveryDirty&&!this.checkpointCovered)void this.checkpointRecovery()
   }
   onDiskChanged(revision?:string,event?:HistoryDiskEvent){
     if(event&&Number.isSafeInteger(event.seq)){
@@ -462,7 +494,11 @@ export class BufferDoc {
       this.historyLeaseUncertain=false
       if (this.leaseUncertain||historyWasUncertain) { this.leaseUncertain = false; workspace.update() }
       // Only checkpoint this branch. Never replay a file save or history restore.
-      if (this.draftNeedsRetry && !this.composing && this.seq !== this.draftSeq) {
+      if(this.persistenceMode==='direct'&&this.recoveryNeedsRetry&&!this.composing&&!this.checkpointCovered){
+        this.recoveryNeedsRetry=false
+        void this.checkpointRecovery()
+      }
+      if (this.persistenceMode==='draft'&&this.draftNeedsRetry && !this.composing && this.seq !== this.draftSeq) {
         this.draftNeedsRetry = false
         void this.flush()
       }
@@ -529,7 +565,8 @@ export class BufferDoc {
   /** Confirm the most recent editor input and the exact durable draft before
    * changing only the path of this open document. Keep its existing lease. */
   async renameOpen<T>(perform:(proof:ActiveRenameProof)=>Promise<T>){
-    if(!this.editable||this.pendingSave||this.saveFlight||workspace.closingBusy(this)||workspace.closeReview)
+    if(!this.editable||this.pendingSave||this.saveFlight||workspace.closingBusy(this)||workspace.closeReview||
+       this.persistenceMode==='direct'&&(!this.editorHold||this.dirty))
       throw new Error('当前文档正在输入、保存、核对或只读，请完成操作后重命名。')
     this.renaming=true
     this.cancelTimers()
@@ -537,23 +574,24 @@ export class BufferDoc {
     try{
       // The native modal owns input; still accept a queued iframe change until
       // its checkpoint reply arrives on the very same ordered MessagePort.
-      if(workspace.active===this)await checkpointEditor(this.id)
+      if(workspace.active===this&&!this.editorHold)await checkpointEditor(this.id)
       const {seq,branch,disk,text,lease}=this,tabId=this.tabId
       if(!lease||this.composing||!this.editable)throw new Error('文档或编辑权已变化，请重新核对后重命名。')
       const dirty=disk.text!==text
-      if((dirty||seq>0&&this.draftSeq!==seq)&&(!await this.flush()||this.draftSeq!==seq))
+      if(this.persistenceMode==='draft'&&(dirty||seq>0&&this.draftSeq!==seq)&&(!await this.flush()||this.draftSeq!==seq))
         throw new Error('最新草稿尚未可靠保存。已保留编辑标签，请重试。')
       if(this.seq!==seq||this.branch!==branch||this.disk.baseRev!==disk.baseRev||this.text!==text||
           this.lease?.token!==lease.token||this.tabId!==tabId||!this.editable||this.composing||
           !workspace.tabs.includes(this)||this.saving||this.uploading||
-          (dirty&&(this.draftSeq!==seq||this.draftError)))
+          (this.persistenceMode==='draft'&&dirty&&(this.draftSeq!==seq||this.draftError))||
+          (this.persistenceMode==='direct'&&dirty))
         throw new Error('文档内容或编辑权已变化。未重命名，请稍后重试。')
       return await perform({...lease,tabId,branch,editSeq:seq,baseRev:disk.baseRev,dirty})
     } finally {
       this.renaming=false
       if(workspace.tabs.includes(this)){
         if(this.needsCheck)void this.check(false,null)
-        if(this.dirty||this.draftSeq!==this.seq&&this.seq>0)this.schedule()
+        if(this.dirty||this.persistenceMode==='draft'&&this.draftSeq!==this.seq&&this.seq>0)this.schedule()
       }
       workspace.update()
     }
@@ -561,7 +599,8 @@ export class BufferDoc {
 
   /** Keep this buffer mounted until the server has actually moved the original. */
   async saveAndRecycle(move: () => Promise<void>) {
-    if(this.pendingSave||this.saveFlight)throw new Error('原文件保存结果尚未确认，请重新核对后再操作。')
+    if(this.pendingSave||this.saveFlight||this.persistenceMode==='direct'&&(!this.editorHold||this.dirty))
+      throw new Error('原文件保存结果尚未确认，请重新核对后再操作。')
     if (this.conflict) throw new Error('文档有外部修改。请先处理冲突，再移到回收站。')
     if (workspace.closingBusy(this)) throw new Error('文档正在输入、保存或上传。请完成后重试。')
     if (!this.editable) throw new Error('当前标签没有编辑权，无法自动保存。请在持有编辑权的页面操作。')
@@ -569,7 +608,7 @@ export class BufferDoc {
     if (this.dirty && !await this.save())
       throw new Error(this.error || '未能保存原文件，已保留编辑标签。')
     // Undo can leave a pending draft deletion even when the buffer looks clean.
-    if (seq > 0 && this.draftSeq !== seq && !await this.flush())
+    if (this.persistenceMode==='draft'&&seq > 0 && this.draftSeq !== seq && !await this.flush())
       throw new Error('草稿尚未同步，已保留编辑标签。')
     if (this.seq !== seq || this.dirty || !this.editable || this.lease?.token !== token ||
         workspace.closingBusy(this) || !workspace.tabs.includes(this))
@@ -701,7 +740,7 @@ export class BufferDoc {
         checkpoint = true
       }
       if(observation===this.historyObservation)this.historyReviewPending=false
-      if (checkpoint && this.dirty) void this.flush()
+      if(checkpoint&&(this.persistenceMode==='direct'?this.recoveryDirty:this.dirty))void this.flush()
     } catch (error) {
       if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
         if (!this.missing) ++this.leaseGeneration
@@ -736,7 +775,7 @@ export class BufferDoc {
     return {current,finish}
   }
   edit(value: string, pause = false, hostCommand?:'toc'|'imageReference') {
-    if (!this.editable || value === this.text) return
+    if (!this.editable || this.editorHold || value === this.text) return
     const command=hostCommand?{domain:this.historyDomainId,seq:this.seq+1,before:this.text,next:value}:undefined
     this.tocWitness=hostCommand==='toc'?command:undefined
     this.imageReferenceWitness=hostCommand==='imageReference'?command:undefined
@@ -752,19 +791,34 @@ export class BufferDoc {
     clearTimeout(this.draftTimer)
     clearTimeout(this.maxDraftTimer)
     this.maxDraftTimer = undefined
+    clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
   }
+  pausePersistenceTimers(){this.persistenceTimersPaused=true;this.cancelTimers()}
+  resumePersistenceTimers(){this.persistenceTimersPaused=false;this.schedule()}
   schedule() {
     clearTimeout(this.saveTimer)
     clearTimeout(this.draftTimer)
-    if (workspace.sessionBoundary||this.composing||this.renaming) return
+    if (workspace.sessionBoundary||this.composing||this.renaming||this.persistenceTimersPaused) return
     const cfg = workspace.session.save
-    this.draftTimer = window.setTimeout(() => void this.flush(), cfg.draftDelayMs)
-    this.maxDraftTimer ??= window.setTimeout(() => void this.flush(), cfg.draftMaxWaitMs)
-    if (this.dirty && !this.paused && !this.pendingToc && cfg.mode === 'auto' && this.editable && !this.uploading) {
+    if(this.persistenceMode==='draft'){
+      this.draftTimer=window.setTimeout(()=>void this.flush(),cfg.draftDelayMs)
+      this.maxDraftTimer??=window.setTimeout(()=>void this.flush(),cfg.draftMaxWaitMs)
+    }else if(this.recoveryDirty){
+      // A single maximum recovery timer starts at the first unprotected edit,
+      // not after every key. No ordinary draft timers run in direct mode.
+      if(!this.checkpointCovered&&this.recoveryTimer===undefined)
+        this.recoveryTimer=window.setTimeout(()=>{this.recoveryTimer=undefined;void this.checkpointRecovery()},15000)
+    }else{
+      clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
+      if(this.recoveryRecord&&!this.saving)void this.checkpointRecovery()
+    }
+    const trigger=(workspace as typeof workspace & {saveTrigger?:'manual'|'auto'}).saveTrigger??cfg.mode
+    if (this.dirty && !this.paused && !this.pendingToc && !this.pendingSave && trigger === 'auto' && this.editable && !this.uploading) {
       this.saveTimer = window.setTimeout(() => void this.save(undefined,false), cfg.idleMs)
     }
   }
   flush() {
+    if(this.persistenceMode==='direct')return this.checkpointRecovery()
     clearTimeout(this.draftTimer)
     clearTimeout(this.maxDraftTimer)
     this.maxDraftTimer = undefined
@@ -796,6 +850,137 @@ export class BufferDoc {
     })
     return this.draftQueue
   }
+  // Exceptional persistence only. One recovery flight and one latest slot
+  // share the pre-existing draft queue so the original's commit cannot race
+  // an older recovery-row acknowledgement.
+  checkpointRecovery():Promise<boolean>{
+    if(this.persistenceMode!=='direct')return this.flush()
+    clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
+    if(workspace.sessionBoundary||this.composing||this.saving)return Promise.resolve(false)
+    if(this.recoveryFlight){
+      this.recoveryAgain=true
+      return this.recoveryFlight
+    }
+    if(this.checkpointCovered)return Promise.resolve(true)
+    if(!this.recoveryDirty&&!this.recoveryRecord)return Promise.resolve(true)
+    const branch=this.branch,instance=workspace.session.instanceId
+    const same=()=>this.persistenceMode==='direct'&&this.branch===branch&&!workspace.sessionBoundary&&workspace.session.instanceId===instance
+    const flight=this.draftQueue.then(async()=>{
+      let ok=true
+      do{
+        this.recoveryAgain=false
+        if(!same()||this.composing||this.saving)return false
+        const {text,disk,seq}=this,protect=this.recoveryDirty
+        const url=this.url+'/drafts/'+encodeURIComponent(branch)
+        try{
+          if(protect){
+            const old=this.recoveryRecord
+            if(old?.branch===branch&&old.editSeq===seq&&old.baseRev===disk.baseRev&&old.text===text&&!this.recoveryError)continue
+            const result=await api<DraftResult>(url,'PUT',{kind:'recovery',text,baseRev:disk.baseRev,baseText:disk.text,editSeq:seq},false,AbortSignal.timeout(6000))
+            if(!result.saved||result.editSeq!==seq)throw new Error('恢复副本版本已变化，请核对。')
+            if(same()){
+              this.recoveryRecord={branch,text,baseRev:disk.baseRev,baseText:disk.text,editSeq:seq,updatedAt:result.updatedAt,kind:'recovery'} as Draft
+              this.recoverySeq=seq;this.recoveryAt=result.updatedAt
+            }
+          }else if(this.recoveryRecord){
+            await api(url,'DELETE',{editSeq:seq},false,AbortSignal.timeout(6000))
+            if(same())this.clearRecoveryRecord()
+          }
+          if(same()){this.recoveryError='';this.recoveryNeedsRetry=false}
+        }catch(error){
+          ok=false
+          if(same()){
+            this.recoveryError='恢复副本未保存 · '+message(error)
+            this.recoveryNeedsRetry=temporarilyUnavailable(error)||error instanceof DOMException&&error.name==='TimeoutError'
+          }
+        }
+        if(!same())return false
+      }while(ok&&this.recoveryAgain)
+      return ok
+    }).finally(()=>{
+      if(this.recoveryFlight===flight)this.recoveryFlight=undefined
+      this.recoveryAgain=false
+      workspace.update()
+    })
+    this.recoveryFlight=flight
+    this.draftQueue=flight
+    return flight
+  }
+  private clearRecoveryRecord(){
+    this.recoveryRecord=undefined;this.recoverySeq=-1;this.recoveryAt=0
+    this.recoveryError='';this.recoveryNeedsRetry=false
+  }
+  private retainRecoveryRecord(){
+    const old=this.recoveryRecord
+    if(old&&!this.drafts.some(d=>d.branch===old.branch))this.drafts=[old,...this.drafts]
+    this.clearRecoveryRecord()
+  }
+  persistForTransition(){return this.saveLatest()}
+  // Called only after the workspace froze the editor and settled earlier
+  // operations. A retained direct branch is copied to a NEW normal branch,
+  // never retyped or silently deleted from private recovery storage.
+  async setPersistenceMode(mode:PersistenceMode,options?:{retainDirty?:boolean}):Promise<boolean>{
+    if(mode===this.persistenceMode)return true
+    if(this.pendingSave||this.saveFlight||this.saving||this.composing||this.uploading||this.renaming||this.recycling||workspace.sessionBoundary)return false
+    await this.draftQueue
+    if(this.pendingSave||this.saveFlight||this.saving||workspace.sessionBoundary)return false
+    const prior=this.persistenceMode,branch=this.branch,seq=this.seq,text=this.text,disk=this.disk,lease=this.lease
+    const preserve=prior==='direct'&&mode==='draft'&&options?.retainDirty===true
+    if((this.dirty||this.conflict)&&!preserve)return false
+    const newBranch=crypto.randomUUID()
+    const retained=preserve&&(this.dirty||!!this.conflict)
+    const same=()=>this.persistenceMode===prior&&this.branch===branch&&this.seq===seq&&this.text===text&&this.disk===disk&&
+      this.lease?.token===lease?.token&&this.lease?.epoch===lease?.epoch&&!workspace.sessionBoundary&&!this.pendingSave&&!this.saveFlight
+    if(retained){
+      try{
+        const result=await api<DraftResult>(this.url+'/drafts/'+encodeURIComponent(newBranch),'PUT',{
+          text,baseText:disk.text,baseRev:disk.baseRev,editSeq:1
+        },false,AbortSignal.timeout(6000))
+        if(!result.saved||result.editSeq!==1||!same())return false
+        this.draftAt=result.updatedAt
+      }catch(error){this.error=message(error);workspace.update();return false}
+    }else if(!same())return false
+    this.cancelTimers()
+    if(prior==='direct')this.retainRecoveryRecord()
+    this._persistenceMode=mode
+    this.branch=newBranch
+    this.seq=retained?1:0
+    this.draftSeq=retained?1:-1
+    if(!retained)this.draftAt=0
+    this.draftError='';this.draftNeedsRetry=false
+    this.paused=!!retained
+    this.schedule();workspace.update()
+    return true
+  }
+  async discardCurrentBranchForMigration():Promise<boolean>{
+    if(!await this.settleForTransition())return false
+    await this.draftQueue
+    const {seq,branch,text,disk}=this
+    const same=()=>this.seq===seq&&this.branch===branch&&this.text===text&&this.disk===disk&&!this.pendingSave&&!this.saveFlight&&!workspace.sessionBoundary
+    try{
+      const incoming=await readSnapshot(this.url)
+      if(!same())return false
+      const row=incoming.drafts?.find(d=>d.branch===branch)
+      if(row){
+        await api(this.url+'/drafts/'+encodeURIComponent(branch),'DELETE',{editSeq:row.editSeq,exact:true})
+        if(!same())return false
+      }
+      this.drafts=this.drafts.filter(d=>d.branch!==branch)
+      if(this.persistenceMode==='direct'){
+        this.clearRecoveryRecord()
+        if(this.dirty||this.conflict)this.seq++
+      }else{
+        // If a later step of migration fails, this still-open buffer holds
+        // dirty text. Do not claim its deleted checkpoint is persisted. A
+        // new sequence can be checkpointed above the exact DELETE's floor.
+        this.draftSeq=this.dirty||this.conflict?-1:seq
+        if(this.dirty||this.conflict)this.seq++
+        this.draftAt=0;this.draftError=''
+      }
+      workspace.update()
+      return true
+    }catch(error){this.error=message(error);workspace.update();return false}
+  }
   async discard(draft: Draft) {
     await api(this.url + '/drafts/' + encodeURIComponent(draft.branch), 'DELETE', { editSeq: draft.editSeq, exact: true })
     this.drafts = this.drafts.filter(item => item.branch !== draft.branch)
@@ -805,17 +990,22 @@ export class BufferDoc {
     if (!this.editable || this.dirty || this.saving || this.pendingSave || this.saveFlight) return
     // Restoring a previously persisted draft is a new source branch
     // baseline, even if its branch identifier coincides with this buffer.
+    const recovery=(draft as Draft & {kind?:string}).kind==='recovery'
+    const newBranch=this.persistenceMode==='direct'||recovery
     if(this.branch===draft.branch)this.resetHistoryDomain()
-    this.branch = draft.branch
-    this.seq = this.draftSeq = draft.editSeq
-    this.draftAt = draft.updatedAt
-    this.text = draft.text
-    this.drafts = this.drafts.filter(item => item.branch !== draft.branch)
+    if(this.persistenceMode==='direct')this.retainRecoveryRecord()
+    this.branch=newBranch?crypto.randomUUID():draft.branch
+    this.seq=newBranch?1:draft.editSeq
+    this.draftSeq=newBranch?-1:draft.editSeq
+    this.draftAt=newBranch?0:draft.updatedAt
+    this.text=draft.text
+    if(!newBranch)this.drafts=this.drafts.filter(item=>item.branch!==draft.branch)
     this.paused = true
     if (draft.baseRev !== this.disk.baseRev && draft.baseText !== this.disk.text && this.dirty) {
       this.conflict = this.disk
       this.disk = { ...this.disk, text: draft.baseText, baseRev: draft.baseRev }
     }
+    if(newBranch)this.schedule()
     workspace.dialog(this.conflict ? 'conflict' : undefined)
   }
   async resolve(disk: Snapshot, text?: string) {
@@ -831,6 +1021,7 @@ export class BufferDoc {
     this.conflict = undefined
     this.paused = true
     if (text === undefined || text === disk.text) {
+      if(this.persistenceMode==='direct')this.retainRecoveryRecord()
       this.branch = crypto.randomUUID()
       this.seq = 0
       this.draftSeq = -1
@@ -972,7 +1163,8 @@ export class BufferDoc {
           if(saved?.pending)saved=await query()
         }
       }else{
-        await this.flush()
+        if(this.persistenceMode==='direct')await this.draftQueue
+        else await this.flush()
         if(workspace.sessionBoundary||this.lease?.token!==lease.token||this.lease?.epoch!==lease.epoch||
            this.branch!==branch||this.leaseUncertain)return false
         // Keep this exact ticket until a definitive response. Errors after a
@@ -1010,7 +1202,11 @@ export class BufferDoc {
       // actual commit, but do not arm a new automatic write under another grant.
       this.paused = this.lease?.token !== lease.token || this.leaseUncertain
       this.draftError = ''
-      if (this.seq === seq) this.draftSeq = seq
+      if(this.persistenceMode==='direct'){
+        // finish clears this exact branch only through the acknowledged seq.
+        if(!this.recoveryRecord||this.recoveryRecord.editSeq<=seq)this.clearRecoveryRecord()
+        if(this.seq!==seq){this.seq++;this.schedule()}
+      }else if (this.seq === seq) this.draftSeq = seq
       else {
         // A newer draft may have already reached the server on the old baseline.
         this.seq++
@@ -1061,13 +1257,16 @@ export class BufferDoc {
       this.restoring = false
       workspace.update()
       if (this.needsCheck) await this.check(false,null)
-
+      if(this.persistenceMode==='direct'){
+        if(!ok&&this.recoveryDirty)void this.checkpointRecovery()
+        else if(this.dirty||this.recoveryRecord)this.schedule()
+      }
     }
     return ok
   }
 
   async putImage(file: File) {
-    if (this.renaming||!this.lease || !this.editable) throw new Error('当前文档只读或正在重命名')
+    if (this.editorHold||this.renaming||!this.lease || !this.editable) throw new Error('当前文档只读或正在重命名')
     this.uploading++
     clearTimeout(this.saveTimer)
     workspace.update()
