@@ -102,7 +102,10 @@ async function policy(p,mode,{keep,trigger}={}){
  if(!await choice.isChecked()){
   await choice.click()
   const review=modal(p,'切换保存模式')
-  await until(async()=>await review.isVisible()||await choice.isChecked().catch(()=>false),'policy selection did not open review or apply')
+  // Clean workspaces confirm automatically and close Settings. A review
+  // for dirty buffers stays mounted until the user makes a decision.
+  await until(async()=>await review.isVisible()||!await modal(p,'设置').isVisible()||await choice.isChecked().catch(()=>false),'policy selection did not open review or apply')
+  if(await review.isVisible())await until(async()=>!await review.isVisible()||await review.getByRole('button',{name:'确认切换',exact:true}).isEnabled().catch(()=>false),'mode review did not settle')
   if(await review.isVisible()){
    if(keep){
     const options=review.getByRole('radio',{name:keep,exact:true})
