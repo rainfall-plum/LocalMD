@@ -80,7 +80,7 @@ const offline = {
             execAfterRender(v,{enableAddUndoStack:false,enableHint:false,enableInput:false});
         }
 
-    public localInsertMarkdownBlock(md: string, paragraph: HTMLElement, suffix?: string) {
+    public localInsertMarkdownBlock(md: string, paragraph: HTMLElement, suffix?: string, inlinePrefix?: string) {
             const v = this.vditor;
             const mode = v.currentMode;
             if (mode === "sv") return false;
@@ -93,16 +93,28 @@ const offline = {
             const last = inserted[inserted.length - 1];
             const range = document.createRange();
             if(suffix!==undefined){
-                // This optional path is only for a partial plain paragraph.
-                // Validate the detached parse before touching the live DOM:
-                // no list/link/markup, no lost spaces, no shifted line breaks.
-                if(inserted.some(p=>!p.matches("p[data-block]") ||
-                    Array.from(p.childNodes).some(n=>n.nodeType!==3)))return false;
+                // Validate the detached projection before replacing the live P.
+                if(inserted.some(p=>!p.matches("p[data-block]")))return false;
                 const values=inserted.map(p=>(p.textContent||"").replace(/\\n$/, ""));
                 const lastText=last.lastChild;
-                if(values.join("\\n\\n")!==md.replace(/\\n$/, "")||
-                   lastText?.nodeType!==3||!values[values.length-1].endsWith(suffix)||
-                   (lastText.textContent||"").replace(/\\n$/, "").length<suffix.length)return false;
+                const plain=inserted.every(p=>Array.from(p.childNodes).every(n=>n.nodeType===3)) &&
+                    values.join("\\n\\n")===md.replace(/\\n$/, "");
+                if(!plain){
+                    // A text-only clipboard can contain intentional Markdown.
+                    // Limit this path to ordinary plain-text P boundaries,
+                    // inline marks (no lists, links, media, or block changes),
+                    // and a full round-trip of the detached candidate source.
+                    if(inlinePrefix===undefined || inserted.some(p=>Array.from(p.querySelectorAll("*")).some(
+                        e=>!e.matches("strong,em,b,i,s,del,code,span.vditor-ir__marker,span[data-type=strong],span[data-type=em],span[data-type=s],span[data-type=code]"))))
+                        return false;
+                    const firstText=inserted[0].firstChild;
+                    if(inlinePrefix&&(firstText?.nodeType!==3||!(firstText.textContent||"").startsWith(inlinePrefix)))return false;
+                    const projected=mode==="ir"?v.lute.VditorIRDOM2Md(template.innerHTML):v.lute.VditorDOM2Md(template.innerHTML);
+                    if(window.localTaskProjectionUnsafe?.()||projected.replace(/\\n+$/,"")!==md.replace(/\\n+$/,""))return false;
+                }
+                // Keep the unchanged suffix unformatted and put the caret
+                // directly before it; an empty suffix may end at a mark.
+                if(suffix&&(lastText?.nodeType!==3||!(lastText.textContent||"").replace(/\\n$/, "").endsWith(suffix)))return false;
             }
             if(paragraph===pane)pane.replaceChildren(template.content);else paragraph.replaceWith(template.content);
             if (last.matches("p,h1,h2,h3,h4,h5,h6")) {

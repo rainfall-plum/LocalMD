@@ -58,7 +58,7 @@ function wholePastePane(pane:HTMLElement):boolean{
  * changing data. A declined witness falls through to the existing paste path.
  */
 export function planMarkdownParagraphPaste(pane:HTMLElement,content:string,table:string|undefined,hasHTML:boolean,
-    insert:(md:string,paragraph:HTMLElement,suffix?:string)=>boolean):CommandDecision<ClipboardMutation<boolean>>{
+    insert:(md:string,paragraph:HTMLElement,suffix?:string,inlinePrefix?:string)=>boolean):CommandDecision<ClipboardMutation<boolean>>{
   const paragraph=wholePasteParagraph(pane)??(!hasHTML&&wholePastePane(pane)?pane:undefined)
   const partial=!paragraph&&!table?partialPlainPaste(pane,content):undefined
   const whole=paragraph&&(table||!hasHTML||simpleClipboardLines(content))&&!/[\u0000\u200b]/.test(table||content)
@@ -69,6 +69,7 @@ export function planMarkdownParagraphPaste(pane:HTMLElement,content:string,table
   if(whole&&paragraph)return {kind:'mutation',owner:'paragraph',command:'paragraph.pasteBlock',consume:true,
     plan:clipboardMutation(pane,selection,range,()=>insert((table||content).replace(/\r\n?/g,'\n'),paragraph))}
   if(partial)return {kind:'mutation',owner:'paragraph',command:'paragraph.pastePartial',consume:true,
-    plan:clipboardMutation(pane,selection,range,()=>insert(partial.md,partial.paragraph,partial.suffix))}
+    plan:clipboardMutation(pane,selection,range,()=>insert(partial.md,partial.paragraph,partial.suffix,
+      !hasHTML&&partial.md.length<=65536&&simpleClipboardLines(partial.paragraph.textContent||'')?partial.prefix:undefined))}
   return {kind:'delegateNative'}
 }

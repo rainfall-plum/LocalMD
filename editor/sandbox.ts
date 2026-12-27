@@ -1584,9 +1584,9 @@ for (const name of ['paste', 'drop'] as const) {
             return
           }
         }
-        const adapter=editor as Vditor & {localInsertMarkdownBlock(md:string,paragraph:HTMLElement,suffix?:string):boolean}
+        const adapter=editor as Vditor & {localInsertMarkdownBlock(md:string,paragraph:HTMLElement,suffix?:string,inlinePrefix?:string):boolean}
         const decision=planMarkdownParagraphPaste(pane,content,table,data.types.includes('text/html'),
-          (md,paragraph,suffix)=>adapter.localInsertMarkdownBlock(md,paragraph,suffix))
+          (md,paragraph,suffix,inlinePrefix)=>adapter.localInsertMarkdownBlock(md,paragraph,suffix,inlinePrefix))
         if(decision.kind==='mutation'){
           const execution=executeClipboardMutation(decision.plan)
           if(execution.kind==='stale')return

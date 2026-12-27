@@ -91,7 +91,7 @@ export function simpleClipboardLines(s:string):boolean {
  * actual detached Markdown parse must still match every character.
  */
 export function partialPlainPaste(pane:HTMLElement,content:string):
-  {paragraph:HTMLParagraphElement;md:string;suffix:string}|undefined {
+  {paragraph:HTMLParagraphElement;md:string;prefix:string;suffix:string}|undefined {
   if(/[\u0000\u200b\ud800-\udfff]/u.test(content))return
   const sel=pane.ownerDocument.getSelection()
   if(!pane.isContentEditable||!sel||sel.rangeCount!==1)return
@@ -105,5 +105,5 @@ export function partialPlainPaste(pane:HTMLElement,content:string):
   outside.selectNodeContents(p);outside.setStart(r.endContainer,r.endOffset)
   const suffix=outside.toString(),md=prefix+content.replace(/\r\n?/g,'\n')+suffix
   if(!prefix&&!suffix)return
-  return {paragraph:p,md,suffix}
+  return {paragraph:p,md,prefix,suffix}
 }
