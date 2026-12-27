@@ -40,7 +40,12 @@ export function patchLuteRichFidelity(source){
   for (const name of ['DD','LO']) {
     const prefix='prototype.renderLinkRefDef=function '+name+'(a,b){var a,b,c,d,e;c=this;if(b){d=a.FirstChild.ChildByType(41).Tokens;e=H.BytesToStr(d);c.BaseRenderer.WriteString("["+H.BytesToStr(a.Tokens)+"]:");if(!("\\xE2\\x80\\xB8"===e)){c.BaseRenderer.WriteString(" ");}'
     const old=prefix+'c.BaseRenderer.WriteString(e+"\\n");}return 1;};'
-    const next=prefix+'c.BaseRenderer.Write(E.EscapeHTML(d));var title=a.FirstChild.ChildByType(42);if(title!==EB.nil){var esc=H.BytesToStr(title.Tokens).replace(/&(?=(?:#\\d+|#x[\\da-f]+|[a-z][\\da-z]+);)/gi,"&amp;").replace(/\\\\/g,"\\\\\\\\").replace(/"/g,\'\\\\"\');c.BaseRenderer.WriteString(\' "\');c.BaseRenderer.Write(E.EscapeHTML(new CY($stringToBytes(esc))));c.BaseRenderer.WriteString(\'"\');}c.BaseRenderer.WriteString("\\n");}return 1;};'
+    // The live Vditor parse modes deliberately keep the authored Markdown
+    // escapes in NodeLinkTitle.Tokens. Escaping those tokens again made each
+    // Spin double literal backslashes and grow entity prefixes. Only the
+    // ordinary parser exposes decoded text. For raw tokens, escape just a
+    // bare double quote (e.g. a title originally delimited by apostrophes).
+    const next=prefix+String.raw`c.BaseRenderer.Write(E.EscapeHTML(d));var title=a.FirstChild.ChildByType(42);if(title!==EB.nil){var esc=H.BytesToStr(title.Tokens);if(c.BaseRenderer.Options.VditorWYSIWYG||c.BaseRenderer.Options.VditorIR){var lmdBackslashes=0,lmdTitle="";for(var k=0;k<esc.length;k++){var ch=esc[k];if(ch==='"'&&!(lmdBackslashes%2))lmdTitle+="\\";lmdTitle+=ch;lmdBackslashes=ch==="\\"?lmdBackslashes+1:0;}esc=lmdTitle;}else{esc=esc.replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);)/gi,"&amp;").replace(/\\/g,"\\\\").replace(/"/g,'\\"');}c.BaseRenderer.WriteString(' "');c.BaseRenderer.Write(E.EscapeHTML(new CY($stringToBytes(esc))));c.BaseRenderer.WriteString('"');}c.BaseRenderer.WriteString("\n");}return 1;};`
     replace(old,next)
   }
   // Only a true Markdown HardBreak gets this provenance marker. Ordinary

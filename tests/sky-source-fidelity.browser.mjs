@@ -24,6 +24,18 @@ for(const mode of ['wysiwyg','ir']){
  specs.push({mode,name:'paragraph-'+mode,base:plain,target:'p',needle:'Tail',patch:'Tail-TEST'})
 }
 specs.push({mode:'wysiwyg',name:'typed',base:direct,target:'p',needle:'Hard A',patch:'Hard A'+br+'Hard B',typed:true,direct:true})
+const multiRefs=refs.replace('"QA title"',String.fromCharCode(34)+'QA \\"title\\" 中文 😀 &amp;lt;b&amp;gt;'+String.fromCharCode(34)).trimEnd()+'\n[unused]: /unused "also keep"\n'
+const multiline=refs.replace('QA title','multi\nline')
+const ul=list.replace('1. First\n2. Tail','- First\n- Tail')
+const nested='## Title\n\n- Parent\n  - Nested A'+br+'    Nested B\n  - Child\n\nTail\n'
+const quote='## Title\n\n> Quote A'+br+'> Quote B\n\n- First\n- Tail\n'
+const emphasis='## Title\n\n**Hard A'+br+'Hard B**\n\n- First\n- Tail\n'
+const literal='## Title\n\nLiteral \\ slash and '+String.fromCharCode(96)+'x\\y'+String.fromCharCode(96)+'\n\n- First\n- Tail\n'
+for(const mode of ['wysiwyg','ir']){
+ for(const [key,base,target,needle] of [['ref-special',multiRefs,'h1','Title'],['ref-multiline',multiline,'h1','Title'],['ul',ul,'li','Tail'],['nested',nested,'p','Tail'],['quote',quote,'li','Tail'],['emphasis',emphasis,'li','Tail'],['literal',literal,'li','Tail']]){
+  specs.push({mode,name:key+'-'+mode,base,target,needle,patch:needle+'-TEST',direct:mode==='ir'})
+ }
+}
 try{
  await mkdir(notes);for(const s of specs)await writeFile(path.join(notes,s.name+'.md'),bytes(s.base))
  const cfg=loadConfig('localmd.example.yaml');cfg.roots=[{id:'sky',path:notes,access:'edit'}]

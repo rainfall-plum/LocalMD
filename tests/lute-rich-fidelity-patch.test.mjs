@@ -59,3 +59,22 @@ test('image label escapes/quotes/caret markup and physical hard/soft break ident
  expect(after[8].ir).toContain('data-lmd-hard-break="1"')
  for(let i of [7,9,10,11])for(const mode of ['wys','ir'])expect(after[i][mode]).toBe(before[i][mode])
 },12000)
+
+// Live rich-editor parse flags retain raw source escapes, unlike the
+// default Lute parser. Repeated spins must be idempotent even when titles
+// include literal quote marks, slashes or entities.
+test('reference definition titles retain their AST across repeated rich spins',()=>{
+ const titles=[
+  '"QA title"',
+  '"reference 中文 😀"',
+  '"QA '+slash+'"title'+slash+'" &amp;lt;b&amp;gt;"',
+  '"literal '+slash+slash+' path"',
+  "'a \"\"b\"'",
+  '(quoted "x")',
+  '"multi\nline"', '""',
+ ]
+ const helper=String.raw`const Module=require('node:module'),fs=require('node:fs'),assert=require('node:assert/strict');const msg=JSON.parse(fs.readFileSync(0,'utf8'));const mod=new Module(msg.file);mod.filename=msg.file;mod._compile(msg.source,msg.file);const oracle=Lute.New();let count=0;for(const title of msg.titles)for(const mode of ['DOM','IRDOM'])for(const live of [false,true]){const s='# Title\n\n[Ref][qa]\n\n[qa]: https://example.com '+title+'\n[unused]: /unused "keep"\n',l=Lute.New();l.SetVditorWYSIWYG(live&&mode==='DOM');l.SetVditorIR(live&&mode==='IRDOM');let dom=l['Md2Vditor'+mode](s);for(let i=0;i<10;i++){const md=l['Vditor'+mode+'2Md'](dom);assert.equal(oracle.RenderJSON(md),oracle.RenderJSON(s),JSON.stringify({title,mode,live,i,md}));dom=l['SpinVditor'+mode](dom);count++}}console.log(count)`
+ const result=spawnSync(process.execPath,['-e',helper],{input:JSON.stringify({file:vendor,source:patchLuteRichFidelity(base),titles}),encoding:'utf8',maxBuffer:8*1024*1024,windowsHide:true})
+ expect(result.status,result.stderr).toBe(0)
+ expect(Number(result.stdout.trim())).toBe(titles.length*2*2*10)
+},15000)
