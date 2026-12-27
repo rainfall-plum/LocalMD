@@ -90,6 +90,20 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, noti
       group.className='lmd-table-dimensions'
       rows.before(group)
       group.append(rows,columns)
+      // Upstream initializes these inputs when opening the panel, but its
+      // own row/column commands mutate the table without reopening it.
+      // Run after the original synchronous button handler; no DOM observer,
+      // polling, selection reset, synthetic input, or extra history entry.
+      if(target instanceof HTMLTableElement){
+        const fields=group.querySelectorAll<HTMLInputElement>('input')
+        const sync=()=>{
+          if(!target.isConnected||!target.rows[0])return
+          fields[0].value=String(target.rows.length)
+          fields[1].value=String(target.rows[0].cells.length)
+        }
+        for(const button of panel.querySelectorAll('button:is([data-type=insertRow],[data-type=deleteRow],[data-type=insertColumn],[data-type=deleteColumn])'))
+          button.addEventListener('click',sync)
+      }
     }
   }
   const actions=panel.querySelectorAll<HTMLElement>(':scope > button.vditor-icon')

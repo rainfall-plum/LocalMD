@@ -20,7 +20,7 @@ import {resolveRichContext} from './edit-context-rich'
 import {protectListQuote,markCopiedListQuote,retainCopiedListQuote} from './list-literal-quote'
 import {serializeIrTasks} from './ir-task-spacing'
 import {emptyTaskSourceAttr,projectEmptyTasks,serializeEmptyTasks,spinEmptyTasks,singleExplicitEmptyTask,trimEmptyTaskClipboard,captureEmptyTaskClear,nativeTaskIsCleared,type EmptyTaskClearWitness} from './empty-task-preservation'
-import {serializeIrTableCode} from './ir-table-code'
+import {serializeTablePipes} from './table-pipes'
 import {rememberTables,restoreTableStyles,snapshotTableHistory,restoreTableHistory,type TableStyles} from './table-source'
 import Vditor from 'vditor'
 import { commitCodeLanguageDraft, grammarFor } from './code-languages'
@@ -295,7 +295,7 @@ function convertWys(markup:string,serialize:(s:string)=>string,normalizeBlank=fa
     if(!witness)do{witness='LMDIMAGEHEADING'+crypto.randomUUID().replaceAll('-','')}while(markup.includes(witness))
     h.append(witness)
   })
-  const value=serialize(prepareRichFidelity(prepared,true))
+  const value=serializeTablePipes(prepareRichFidelity(prepared,true),serialize,false)
   return witness?value.replaceAll(witness,''):value
 }
 DOMPurify.addHook('afterSanitizeAttributes', node => {
@@ -381,12 +381,12 @@ bridge.localLute = lute => {
     return result.value
   }
   const irSpin=lute.SpinVditorIRDOM.bind(lute)
-  lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(serializeIrTableCode(prepareRichFidelity(restore(m),false),h=>irSpin(h,...args))))
+  lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(serializeTablePipes(prepareRichFidelity(restore(m),false),h=>irSpin(h,...args),true)))
   const wysSpin=lute.SpinVditorDOM.bind(lute),wysToMd=lute.VditorDOM2Md.bind(lute)
   lute.SpinVditorDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(convertWys(m,h=>wysSpin(h,...args))))
   lute.VditorDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>convertWys(m,h=>wysToMd(h,...args),true))
   const irToMd=lute.VditorIRDOM2Md.bind(lute)
-  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>serializeIrTasks(prepareRichFidelity(stripPendingInline(restore(m)),false),h=>serializeIrTableCode(h,j=>irToMd(j,...args))))
+  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>serializeIrTasks(prepareRichFidelity(stripPendingInline(restore(m)),false),h=>serializeTablePipes(h,j=>irToMd(j,...args),true)))
   return lute
 }
 

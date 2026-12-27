@@ -31,6 +31,18 @@ export function patchLuteRichFidelity(source){
   // label from its actual text leaves (not just the first NodeLinkText).
   replace('n=a.ChildByType(40);if(!(EB.nil===n)&&0<n.Tokens.$length){o=A.ReplaceAll(n.Tokens,D.CaretTokens,CY.nil);m=$append(m,new CZ(["alt",($bytesToString(o))]));}c.BaseRenderer.Tag("img",m,true);',
     'var lmdAlt="",lmdStack=[a.FirstChild];while(lmdStack.length){var lmdNode=lmdStack.pop();if(lmdNode===EB.nil)continue;if(lmdNode.Next!==EB.nil)lmdStack.push(lmdNode.Next);if(lmdNode.FirstChild!==EB.nil)lmdStack.push(lmdNode.FirstChild);if([16,40,29,401,44,433,434,543,412].includes(lmdNode.Type))lmdAlt+=$bytesToString(A.ReplaceAll(lmdNode.Tokens,D.CaretTokens,CY.nil));}if(lmdAlt)m=$append(m,new CZ(["alt",$bytesToString(E.EscapeHTML(new CY($stringToBytes(lmdAlt))))]));var lmdTitle=i.ChildByType(42);if(lmdTitle!==EB.nil)m=$append(m,new CZ(["title",$bytesToString(E.EscapeHTML(A.ReplaceAll(lmdTitle.Tokens,D.CaretTokens,CY.nil)))]));c.BaseRenderer.Tag("img",m,true);')
+  // WYS and IR rendered only NodeLinkDest from a reference definition, so an
+  // unrelated rich edit silently erased NodeLinkTitle. Keep the actual AST
+  // title in the editable definition text (not a cache of the opening file).
+  // Quote/escape the Markdown content, *then* escape it as HTML text. Go
+  // strings in the generated Lute bundle contain UTF-8 bytes; these ASCII
+  // substitutions deliberately leave non-ASCII bytes untouched.
+  for (const name of ['DD','LO']) {
+    const prefix='prototype.renderLinkRefDef=function '+name+'(a,b){var a,b,c,d,e;c=this;if(b){d=a.FirstChild.ChildByType(41).Tokens;e=H.BytesToStr(d);c.BaseRenderer.WriteString("["+H.BytesToStr(a.Tokens)+"]:");if(!("\\xE2\\x80\\xB8"===e)){c.BaseRenderer.WriteString(" ");}'
+    const old=prefix+'c.BaseRenderer.WriteString(e+"\\n");}return 1;};'
+    const next=prefix+'c.BaseRenderer.Write(E.EscapeHTML(d));var title=a.FirstChild.ChildByType(42);if(title!==EB.nil){var esc=H.BytesToStr(title.Tokens).replace(/&(?=(?:#\\d+|#x[\\da-f]+|[a-z][\\da-z]+);)/gi,"&amp;").replace(/\\\\/g,"\\\\\\\\").replace(/"/g,\'\\\\"\');c.BaseRenderer.WriteString(\' "\');c.BaseRenderer.Write(E.EscapeHTML(new CY($stringToBytes(esc))));c.BaseRenderer.WriteString(\'"\');}c.BaseRenderer.WriteString("\\n");}return 1;};'
+    replace(old,next)
+  }
   // Only a true Markdown HardBreak gets this provenance marker. Ordinary
   // soft newlines and native caret placeholder BRs do not.
   for(const name of ['GY','PH']){

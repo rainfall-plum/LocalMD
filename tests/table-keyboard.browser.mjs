@@ -26,7 +26,7 @@ const afterTable='\n\nAFTER_MARKER\n\n'+neighboring+'\n\n## endmark\n\nEND_MARKE
 const body=(id,table=id==='ir-escapes'?escapeTable:canonical)=>beforeTable(id)+table+afterTable
 const bytes=text=>Buffer.from('\ufeff'+text.replaceAll('\n','\r\n'))
 const digest=buffer=>createHash('sha256').update(buffer).digest('hex')
-const cases=['wys-nav','ir-nav','wys-complex','ir-complex','wys-structure','ir-structure','wys-enter','ir-enter','ir-escapes','split-source'].map(id=>({id,file:path.join(notes,id+'.md')}))
+const cases=['wys-nav','ir-nav','wys-complex','ir-complex','wys-structure','ir-structure','wys-enter','ir-enter','ir-escapes','split-source','wys-pipe','ir-pipe','wys-dimensions'].map(id=>({id,file:path.join(notes,id+'.md')}))
 const nname='NonTarget.md',npath=path.join(notes,nname),neighbors=bytes('# untouched\n\nORIGINAL\n')
 const cfg=loadConfig(path.join(build,'localmd.example.yaml'))
 cfg.roots=[{id:'fixture',path:notes,access:'edit'}]; cfg.storage.stateDir=path.join(fixture,'state'); cfg.storage.imageDir=path.join(fixture,'images')
@@ -97,7 +97,33 @@ try{
     await target().waitFor();assert.deepEqual(await shape(),Array(c.id==='ir-escapes'?7:4).fill(3));assert.equal(await pane.locator('table').count(),2)
     step('table geometry 4 rows × 3 cells',await shape())
    }
-   if(test==='nav'){
+   if(test==='pipe'){
+    const before=await snapshot()
+    await select(1,2);await p.keyboard.press('End');await p.keyboard.type('p');await stable()
+    await p.keyboard.press('Shift+Backslash')
+    assert.equal(await selected(),'1:2','pipe must not move the caret')
+    await p.keyboard.type('q');await stable()
+    assert.equal(await selected(),'1:2');const after=await snapshot()
+    assert.deepEqual(after.map((r,i)=>i===1?[...r.slice(0,2),before[1][2]]:r),before)
+    assert.equal(after[1][2].replace('\\|','|'),'41p|q')
+    await p.keyboard.press('Control+z');await stable()
+    assert.equal((await snapshot())[1][2],'41p','undo typed pipe and suffix in the original cell')
+    await p.keyboard.press('Control+y');await stable();assert.deepEqual(await snapshot(),after)
+    await endCase(text=>{assert.match(text,/\|\s*41p\\\|q\s*\|/);assert.match(text,/code \\\| literal/)})
+   }else if(test==='dimensions'){
+    await select(1,2)
+    const panel=f.locator('.vditor-panel--none[data-lmd-title="表格设置"]:visible'),inputs=panel.locator('.lmd-table-dimensions input')
+    await inputs.first().waitFor()
+    let rowCount=4,colCount=3
+    for(const action of ['上方插入','下方插入','左边插入','右边插入']){
+     await panel.getByRole('button',{name:new RegExp(action)}).click()
+     const dims=(await shape()),counts=await inputs.evaluateAll(es=>es.map(e=>Number(e.value)))
+     if(action==='上方插入'||action==='下方插入')rowCount++;else colCount++
+     assert.deepEqual(dims,Array(rowCount).fill(colCount),'actual geometry after '+action)
+     assert.deepEqual(counts,[rowCount,colCount],'immediate counts after '+action)
+    }
+    await endCase(text=>{assert.match(text,/41/);assert.match(text,/code \\\| literal/)})
+   }else if(test==='nav'){
     await select(0,0);await key('Tab',0,1);await key('Tab',0,2);await key('Tab',1,0)
     await key('Shift+Tab',0,2);await key('Tab',1,0);await key('Tab',1,1);await key('Tab',1,2)
     await key('Tab',2,0);await key('Shift+Tab',1,2)

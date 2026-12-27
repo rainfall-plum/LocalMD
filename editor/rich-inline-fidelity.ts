@@ -74,7 +74,12 @@ export function prepareRichFidelity(markup:string,wys:boolean){
   // placeholder. Lute consumes the preceding slash and projects a marked
   // BR again. It doesn't leak a visible slash into the rich editing surface.
   for(const br of t.content.querySelectorAll('br['+hardBreakAttr+'="1"]')){
-    br.removeAttribute(hardBreakAttr);br.before(slash)
+    // A BR immediately before a sibling list is classified as a caret
+    // placeholder by both rich DOM parsers, even if it is halfway through
+    // a paragraph. Pass the proven break as Markdown text in this detached
+    // copy. Leave table cells to their dedicated inline-HTML BR handler.
+    if(!br.closest('td,th'))br.replaceWith(slash+'\n')
+    else{br.removeAttribute(hardBreakAttr);br.before(slash)}
   }
   return t.innerHTML
 }
