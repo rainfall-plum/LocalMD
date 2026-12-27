@@ -1,6 +1,6 @@
 // Save policy acceptance, real Windows Chrome and NTFS synthetic files only.
 // Usage after the integrated build:
-//   node tests/direct-save-policy.browser.mjs [baseline|manual|auto|external|identity|lease|fault|migration]
+//   node tests/direct-save-policy.browser.mjs [baseline|receipt-success|receipt-defense|smoke|manual|auto|external|identity|lease|fault|migration|inflight|large-draft|large-direct]
 // All cases use actual UI/HTTP; explicit route failures are labeled fault injection.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -10,19 +10,21 @@ import net from 'node:net'
 import {createHash} from 'node:crypto'
 import {chromium} from 'playwright'
 import {createServer} from '../dist/server/server.js'
-import {fixtureConfig,confirmClosed} from './frontend-release-evidence.mjs'
+import {fixtureConfig} from './frontend-release-evidence.mjs'
 
 assert.equal(process.platform,'win32','requires real Windows NTFS and Chrome')
 const root=await fs.realpath(os.tmpdir()),tmp=await fs.mkdtemp(path.join(root,'LocalMD-direct-save-qa-')),notes=path.join(tmp,'notes')
-const names=['base','receipt-success','receipt-defense','smoke','manual','auto','external','identity','lease','lease-next','fault','fault-next','migration-a','migration-b']
+const names=['base','receipt-success','receipt-defense','smoke','manual','auto','external','identity','lease','lease-next','fault','fault-next','migration-a','migration-b','inflight','large-draft','large-direct']
 const originals=Object.fromEntries(names.map(n=>[n,'# '+n+'\n\nORIGINAL '+n+' A\n']))
+const longText='# Large actual file\n\n'+('A representative Markdown line with ordinary words and 0123456789 '.repeat(2)+'\n').repeat(2050)+'\n'
+originals['large-draft']=originals['large-direct']=longText
 const file=n=>path.join(notes,n+'.md')
 const bytes=text=>Buffer.from('\ufeff'+text.replaceAll('\n','\r\n'))
 const digest=b=>createHash('sha256').update(b).digest('hex')
 const sample=async n=>{const b=await fs.readFile(file(n)),s=await fs.stat(file(n),{bigint:true});return {hash:digest(b),mtimeNs:String(s.mtimeNs),bytes:b.length,ino:String(s.ino),birthtimeNs:String(s.birthtimeNs)}}
 const report={chrome:'',groups:[],http:[],pageErrors:[],external:[],cleanup:{},injections:[]},gates=[]
 const pairs=new WeakMap()
-const plans=['baseline','receipt-success','receipt-defense','smoke','manual','auto','external','identity','lease','fault','migration']
+const plans=['baseline','receipt-success','receipt-defense','smoke','manual','auto','external','identity','lease','fault','migration','inflight','large-draft','large-direct']
 const args=process.argv.slice(2),run=args.length?args:plans
 assert(run.every(g=>plans.includes(g)),'unknown acceptance group')
 let svc,browser,context,port
@@ -285,7 +287,7 @@ try{
     group('independent window policy and true lease handoff',{commit:commit[0].body.requestId,peerOrdinaryReacquire:true})
     return
    }
-   await policy(p,'direct',{trigger:scenario==='auto'?'auto':'manual'})
+   await policy(p,scenario==='large-draft'?'draft':'direct',{trigger:scenario==='auto'||scenario.startsWith('large-')?'auto':'manual'})
    const n=scenario,id=await open(p,n),before=await sample(n),mark=report.http.length
    if(scenario==='smoke'){
     const next=await append(p,'QUICK DIRECT SMOKE')
@@ -295,6 +297,59 @@ try{
     assert.equal(writes(id,mark).length,1);assert.equal(drafts(id,mark).length,0)
     assert.equal((await snapshot(p,id)).drafts.length,0)
     group('quick direct manual explicit disk save without normal draft or recovery',saved)
+   }else if(scenario==='inflight'){
+    const first=await append(p,'FIRST SAVED BATCH')
+    const held=gate(),got=gate()
+    let routeError,firstId
+    await p.route(u=>u.pathname===op(id),async route=>{
+     if(route.request().method()!=='PUT')return route.continue()
+     let response
+     try{
+      const body=route.request().postDataJSON();firstId=body.requestId;assert.equal(body.text,first)
+      response=await route.fetch();assert.equal(response.status(),200)
+      await assertPhysical(n,first)
+      got.release();await held.promise;await route.fulfill({response})
+     }catch(e){routeError=e;got.release();await route.abort().catch(()=>{})}finally{await response?.dispose()}
+    },{times:1})
+    await area(p).focus();await p.keyboard.press('Control+s')
+    await Promise.race([got.promise,sleep(12000).then(()=>{throw Error('first physical write not committed')})])
+    if(routeError)throw routeError
+    const second=await append(p,' LATEST WHILE ACK HELD')
+    assert.notEqual(first,second)
+    await p.keyboard.press('Control+s');await p.keyboard.press('Control+s');await sleep(350)
+    assert.equal(writes(id,mark).length,1,'second write dispatched concurrently with held acknowledgement')
+    await assertPhysical(n,first)
+    held.release()
+    await until(async()=>Buffer.compare(await fs.readFile(file(n)),bytes(second))===0&&/已写入原文件/.test(await state(p).innerText()),'latest queued save did not settle')
+    await sleep(700);if(routeError)throw routeError
+    const saves=writes(id,mark);assert.equal(saves.length,2);assert.equal(saves[0].body.requestId,firstId)
+    assert.notEqual(saves[1].body.requestId,firstId);assert.equal(saves[1].body.text,second)
+    assert(saves[1].time>=saves[0].responseAt,'latest submission preceded first receipt')
+    assert.equal(drafts(id,mark).length,0)
+    const versions=await history(p,id),texts=await Promise.all(versions.map(v=>historyText(p,id,v.version)))
+    assert(texts.includes(originals[n])&&texts.includes(first),'both overwritten versions should be preserved')
+    group('real first physical write while reply held; two rapid Ctrl+S calls commit only latest once',{firstId,secondId:saves[1].body.requestId,saves:2,versions:versions.length})
+   }else if(scenario==='large-draft'||scenario==='large-direct'){
+    const firstInput=Date.now()
+    await area(p).click();await p.keyboard.press('Control+End')
+    await area(p).evaluate(e=>{
+     window.localmdQaFrames=[]
+     e.addEventListener('input',()=>{const started=performance.now();requestAnimationFrame(()=>window.localmdQaFrames.push(performance.now()-started))})
+    })
+    await p.keyboard.type('1234567890ABCDEFGHIJ',{delay:35})
+    const lastInput=Date.now(),next=await area(p).inputValue()
+    assert.equal(next,originals[n]+'1234567890ABCDEFGHIJ')
+    await until(async()=>Buffer.compare(await fs.readFile(file(n)),bytes(next))===0&&/已写入原文件/.test(await state(p).innerText()),'large file exact auto commit absent',25000)
+    const final=Date.now();await sleep(800)
+    const submits=writes(id,mark),privateWrites=drafts(id,mark)
+    assert(submits.length>=1&&submits.at(-1).body.text===next)
+    if(scenario==='large-direct')assert.equal(privateWrites.length,0,'normal direct long auto edit should not use ordinary drafts')
+    else assert(privateWrites.length>0&&privateWrites.every(r=>kind(r)==='draft'),'ordinary draft policy should checkpoint during idle')
+    const frames=(await area(p).evaluate(()=>window.localmdQaFrames)).sort((a,b)=>a-b)
+    assert(frames.length>=20,'all trusted native input events must reach an animation frame')
+    const p95=frames[Math.ceil(frames.length*.95)-1]
+    const hist=await history(p,id);assert(hist.length);assert.equal(await historyText(p,id,hist[0].version),originals[n])
+    group('large source input-to-next-frame measurement and durable idle write '+scenario,{physicalBytes:bytes(next).length,keystrokes:20,frameSamples:frames.length,inputToNextFrameP95Ms:p95,typeWallMs:lastInput-firstInput,lastToAckMs:final-lastInput,originalPuts:submits.length,privatePuts:privateWrites.length,versions:hist.length})
    }else if(scenario==='manual'){
     const next=await append(p,'LONG UNSAVED'),inputDone=Date.now()
     await sleep(1400);assert.equal(drafts(id,mark).length,0,'direct manual ordinary hot path wrote private data');assert.equal(writes(id,mark).length,0);assert.deepEqual(await sample(n),before)
