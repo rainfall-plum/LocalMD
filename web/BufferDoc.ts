@@ -3,7 +3,19 @@ import { workspace } from './workspace'
 import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload,
   type Draft, type Entry, type Lease, type Mode, type Snapshot } from './api'
 
-type Saving = { baseRev: string; mtimeNs: string; unchanged?: boolean; pending?: boolean }
+type Saving = { baseRev?: string; mtimeNs?: string; unchanged?: boolean; pending?: boolean; conflict?: boolean }
+type RestoreRequest={version:string;text:string}
+type SaveTicket={requestId:string;text:string;disk:Snapshot;seq:number;lease:Lease;branch:string;restore?:RestoreRequest;instanceId:string}
+type SaveReceipt={baseRev:string;mtimeNs:string;unchanged?:boolean}
+class UnconfirmedSave extends Error {
+  constructor(){super('原文件保存结果尚未确认，请保留当前文字，重新核对后再保存。')}
+}
+function confirmedSave(value:Saving):SaveReceipt {
+  if(value?.conflict===true)throw new ApiError(409,'替换时检测到外部修改，已保留版本，请查看历史','CONFLICT')
+  if(!value||value.pending||typeof value.baseRev!=='string'||!value.baseRev||
+    typeof value.mtimeNs!=='string'||!value.mtimeNs)throw new UnconfirmedSave()
+  return {baseRev:value.baseRev,mtimeNs:value.mtimeNs,unchanged:value.unchanged}
+}
 type LeaseRequest = { generation: number; minimumEpoch: number; tabId: string; grant?: Lease }
 type LeaseWait = 'none' | 'occupied' | 'retry' | 'blocked'
 type HistoryDiskEvent={instanceId:string;seq:number;continuous?:boolean}
@@ -176,6 +188,9 @@ export class BufferDoc {
   private leaseCheckAt = 0
   leaseMessage = ''
   private queuedSave = false
+  private saveFlight?:Promise<boolean>
+  private pendingSave?:SaveTicket
+  get saveOutcomeUnknown(){return !!this.pendingSave&&!this.saving}
   private draftTimer?: number
   private maxDraftTimer?: number
   private saveTimer?: number
@@ -207,7 +222,7 @@ export class BufferDoc {
   historySnapshot(ownerAllowed=true):HostHistorySnapshot{
     const editorEditable=ownerAllowed&&this.editable&&!this.lazy&&!this.currentDisk.truncated&&
       !workspace.leasesSuspended&&workspace.active===this&&workspace.tabs.includes(this)
-    const editable=editorEditable&&!workspace.closingBusy(this)&&!workspace.closeReview&&!workspace.modal&&
+    const editable=editorEditable&&!workspace.closingBusy(this)&&!this.pendingSave&&!workspace.closeReview&&!workspace.modal&&
       !workspace.eventStreamInterrupted&&!workspace.eventSessionExpired&&!this.readError&&
       !this.historyReviewPending&&!this.historyLeaseUncertain&&
       this.verifiedHistoryCheck(this.runningHistoryCheck)&&this.verifiedHistoryCheck(this.pendingHistoryCheck)
@@ -513,7 +528,7 @@ export class BufferDoc {
   /** Confirm the most recent editor input and the exact durable draft before
    * changing only the path of this open document. Keep its existing lease. */
   async renameOpen<T>(perform:(proof:ActiveRenameProof)=>Promise<T>){
-    if(!this.editable||workspace.closingBusy(this)||workspace.closeReview)
+    if(!this.editable||this.pendingSave||this.saveFlight||workspace.closingBusy(this)||workspace.closeReview)
       throw new Error('当前文档正在输入、保存、核对或只读，请完成操作后重命名。')
     this.renaming=true
     this.cancelTimers()
@@ -545,6 +560,7 @@ export class BufferDoc {
 
   /** Keep this buffer mounted until the server has actually moved the original. */
   async saveAndRecycle(move: () => Promise<void>) {
+    if(this.pendingSave||this.saveFlight)throw new Error('原文件保存结果尚未确认，请重新核对后再操作。')
     if (this.conflict) throw new Error('文档有外部修改。请先处理冲突，再移到回收站。')
     if (workspace.closingBusy(this)) throw new Error('文档正在输入、保存或上传。请完成后重试。')
     if (!this.editable) throw new Error('当前标签没有编辑权，无法自动保存。请在持有编辑权的页面操作。')
@@ -639,6 +655,16 @@ export class BufferDoc {
       if (lostAccess) this.release()
       if ((wasMissing || current.access === 'read') && incoming.access === 'edit' && !this.lease) this.pendingOrdinaryLease = true
       let checkpoint = lostAccess
+      if(this.pendingSave){
+        // The old baseline and current editor text stay pinned until the
+        // operation receipt resolves. A GET alone cannot prove which write
+        // occurred, especially when two versions converge to the same text.
+        if(incoming.baseRev!==baseline.baseRev&&incoming.text!==this.pendingSave.text&&
+          incoming.text!==baseline.text)this.conflict=incoming
+        this.historyReviewPending=true
+        if(lostAccess&&this.dirty)void this.flush()
+        return
+      }
       if (this.conflict && workspace.active === this && workspace.modal === 'conflict') {
         // The dialog owns a live, user-editable merge buffer. Disk reversion to
         // the base, or convergence with the local editor, is still a new
@@ -720,7 +746,7 @@ export class BufferDoc {
     this.draftTimer = window.setTimeout(() => void this.flush(), cfg.draftDelayMs)
     this.maxDraftTimer ??= window.setTimeout(() => void this.flush(), cfg.draftMaxWaitMs)
     if (this.dirty && !this.paused && !this.pendingToc && cfg.mode === 'auto' && this.editable && !this.uploading) {
-      this.saveTimer = window.setTimeout(() => void this.save(), cfg.idleMs)
+      this.saveTimer = window.setTimeout(() => void this.save(undefined,false), cfg.idleMs)
     }
   }
   flush() {
@@ -761,7 +787,7 @@ export class BufferDoc {
     workspace.update()
   }
   restore(draft: Draft) {
-    if (!this.editable || this.dirty || this.saving) return
+    if (!this.editable || this.dirty || this.saving || this.pendingSave || this.saveFlight) return
     // Restoring a previously persisted draft is a new source branch
     // baseline, even if its branch identifier coincides with this buffer.
     if(this.branch===draft.branch)this.resetHistoryDomain()
@@ -778,7 +804,7 @@ export class BufferDoc {
     workspace.dialog(this.conflict ? 'conflict' : undefined)
   }
   async resolve(disk: Snapshot, text?: string) {
-    if (this.conflict?.baseRev !== disk.baseRev || !this.writable) {
+    if (this.pendingSave||this.saveFlight||this.conflict?.baseRev !== disk.baseRev || !this.writable) {
       workspace.notify('磁盘版本或编辑权限已变化，请重新核对。', true)
       return
     }
@@ -802,7 +828,63 @@ export class BufferDoc {
       await this.save()
     }
   }
-  async save(restore?: { version: string; text: string }) {
+  // Ordinary writes share a single flight and one coalesced trailing request.
+  // Callers waiting while a PUT is in flight observe its actual receipt, not
+  // the previous "queued, return false" placeholder.
+  save(restore?:RestoreRequest,explicit=true):Promise<boolean>{
+    if(this.saveFlight){
+      if(restore)return Promise.resolve(false)
+      this.queuedSave=true
+      return this.saveFlight
+    }
+    const flight=Promise.resolve().then(async()=>{
+      let ok=await this.saveOne(restore,false,explicit)
+      while(ok&&this.queuedSave){
+        this.queuedSave=false
+        if(!this.dirty&&!this.pendingSave)break
+        ok=await this.saveOne()
+      }
+      return ok
+    }).finally(()=>{
+      if(this.saveFlight===flight)this.saveFlight=undefined
+      this.queuedSave=false
+      workspace.update()
+    })
+    this.saveFlight=flight
+    return flight
+  }
+  // A transition can demand confirmation of every input before leaving,
+  // rather than treating a successful older snapshot as the latest one.
+  async saveLatest():Promise<boolean>{
+    const branch=this.branch,lease=this.lease
+    const requiredWrite=this.dirty||!!this.pendingSave||!!this.saveFlight
+    while(this.saveFlight||this.pendingSave||this.dirty){
+      if(this.branch!==branch||workspace.sessionBoundary||this.conflict)return false
+      if(!await this.save(undefined,false))return false
+      if(requiredWrite&&(this.lease?.token!==lease?.token||this.lease?.epoch!==lease?.epoch||this.leaseUncertain))return false
+    }
+    return this.branch===branch&&!this.conflict&&!this.missing&&!workspace.sessionBoundary&&!this.pendingSave&&!this.dirty
+  }
+  // Do not make any new submission merely to settle a previous request.
+  async settleForTransition():Promise<boolean>{
+    if(this.saveFlight){await this.saveFlight}
+    if(this.saveFlight)return false
+    if(this.pendingSave&&!workspace.sessionBoundary){
+      const flight=Promise.resolve().then(()=>this.saveOne(undefined,true)).finally(()=>{
+        if(this.saveFlight===flight)this.saveFlight=undefined
+        workspace.update()
+      })
+      this.saveFlight=flight
+      if(!await flight)return false
+    }
+    if(this.checking)await this.checking
+    return !this.saveFlight&&!this.pendingSave&&!this.saving
+  }
+  onSaveResolved(requestId:string){
+    if(this.pendingSave?.requestId===requestId&&!this.saveFlight&&!workspace.sessionBoundary)
+      void this.settleForTransition()
+  }
+  private async saveOne(restore?:RestoreRequest,settleOnly=false,explicit=false) {
     if(workspace.sessionBoundary){workspace.notify('会话需要重新连接，当前文字仍保留，未写入原件。',true);return false}
     // A real manual save during a host TOC action belongs to that exact
     // action and document. Do not consume it as an 'already latest' no-op
@@ -814,12 +896,21 @@ export class BufferDoc {
       if(!accepted||this.pendingToc||pending.domain!==this.historyDomainId||workspace.active!==this||
           !workspace.tabs.includes(this)||workspace.leasesSuspended)return false
     }
-    if(this.renaming)return false
-    if (this.saving) { if (!restore) this.queuedSave = true; return false }
-    if (this.conflict) { if (workspace.active === this) workspace.dialog('conflict'); return false }
-    if (!this.lease || !this.editable || this.composing || this.uploading) return false
-    if (restore && this.dirty) return false
-    if (!restore && !this.dirty) { workspace.notify('原文件已是最新版本'); return true }
+    if(this.renaming||this.saving)return false
+    const outstanding=this.pendingSave
+    if(outstanding&&(restore||outstanding.instanceId!==workspace.session.instanceId||outstanding.branch!==this.branch))return false
+    if(!outstanding){
+      if(settleOnly)return true
+      if(this.conflict){if(workspace.active===this)workspace.dialog('conflict');return false}
+      if(!this.lease||!this.editable||this.composing||this.uploading)return false
+      if(restore&&this.dirty)return false
+      if(!restore&&!this.dirty){workspace.notify('原文件已是最新版本');return true}
+    }else if(this.composing||this.uploading)return false
+    const ticket:SaveTicket=outstanding??{
+      text:this.text,disk:this.disk,seq:this.seq,lease:this.lease!,branch:this.branch,restore,
+      requestId:crypto.randomUUID(),instanceId:workspace.session.instanceId
+    }
+    restore=ticket.restore
     this.saving = true
     this.restoring = !!restore
     const priorHistoryDomain=this.historyDomainId,priorReview=this.historyReviewPending,priorFile=this.file
@@ -827,38 +918,73 @@ export class BufferDoc {
     this.historySaveEvents=historyEvents
     this.error = ''
     this.cancelTimers()
-    const { text, disk, seq, lease, branch } = this
-    const requestId = crypto.randomUUID()
+    const {text,disk,seq,lease,branch,requestId}=ticket
     workspace.update()
     let ok = false
     try {
-      await this.flush()
-      if (workspace.sessionBoundary||this.lease?.token !== lease.token || this.leaseUncertain) return false
-      let saved: Saving
-      try {
-        saved = await api<Saving>(this.url + (restore ? '/restore' : '/content'), restore ? 'POST' : 'PUT', {
-          ...lease, ...(restore ? { version: restore.version } : { text }),
-          editSeq: seq, branch, baseRev: disk.baseRev, requestId,
-        })
-      } catch (error) {
-        // A dropped response can follow a successful write. Never replay it under a new key.
-        if (error instanceof ApiError && error.code !== 'PENDING') throw error
+      const query=()=>api<Saving>('/operations/'+requestId)
+      const submit=()=>api<Saving>(this.url+(restore?'/restore':'/content'),restore?'POST':'PUT',{
+        ...lease,...(restore?{version:restore.version}:{text}),editSeq:seq,branch,
+        baseRev:disk.baseRev,requestId
+      })
+      let saved:Saving
+      if(outstanding){
         this.queueCheck(unknownHistoryCheck)
-        saved = await api<Saving>('/operations/' + requestId).catch(() => { throw error })
+        try{saved=await query()}
+        catch(error){
+          // Only an explicit user retry of an operation that the server says
+          // is absent can re-submit. Re-read the exact current disk/authority;
+          // the same id, text and fingerprint are mandatory. An automatic or
+          // navigation drain never blindly replays an unconfirmed write.
+          if(!explicit||restore||!(error instanceof ApiError)||error.status!==404||error.code!=='UNKNOWN_OPERATION')throw error
+          const same=()=>!workspace.sessionBoundary&&workspace.session.instanceId===ticket.instanceId&&
+            this.branch===branch&&this.disk.baseRev===disk.baseRev&&this.editable&&!this.conflict&&
+            this.lease?.token===lease.token&&this.lease?.epoch===lease.epoch&&!this.leaseUncertain
+          if(!same())throw new UnconfirmedSave()
+          const fresh=await readSnapshot(this.url)
+          if(!same()||fresh.access!=='edit'||fresh.truncated||fresh.baseRev!==disk.baseRev||fresh.text!==disk.text)
+            throw new UnconfirmedSave()
+          try{saved=await submit()}catch(retryError){
+            if(!temporarilyUnavailable(retryError)&&!(retryError instanceof ApiError&&retryError.code==='PENDING'))throw retryError
+            saved=await query()
+          }
+          if(saved?.pending)saved=await query()
+        }
+      }else{
+        await this.flush()
+        if(workspace.sessionBoundary||this.lease?.token!==lease.token||this.lease?.epoch!==lease.epoch||
+           this.branch!==branch||this.leaseUncertain)return false
+        // Keep this exact ticket until a definitive response. Errors after a
+        // physical replacement may be transport errors or server failures.
+        this.pendingSave=ticket
+        try{
+          saved=await submit()
+        }catch(error){
+          const ambiguous=temporarilyUnavailable(error)||error instanceof ApiError&&error.code==='PENDING'
+          if(!ambiguous){
+            // A well-defined refusal of the original request is conclusive.
+            this.pendingSave=undefined
+            throw error
+          }
+          this.queueCheck(unknownHistoryCheck)
+          saved=await query()
+        }
+        if(saved?.pending){
+          this.queueCheck(unknownHistoryCheck)
+          saved=await query()
+        }
       }
-      if (saved.pending) {
-        this.queueCheck(unknownHistoryCheck)
-        saved = await api<Saving>('/operations/' + requestId)
-      }
-      if (!saved.baseRev || saved.pending) throw new Error('写入结果待确认，请重新核对磁盘文件。')
+      const receipt=confirmedSave(saved)
+      this.pendingSave=undefined
+      if(this.branch!==branch||workspace.sessionBoundary)return false
       const savedText = restore?.text ?? text
-      const externalDuringSave=historyEvents.unknown||[...historyEvents.revisions].some(rev=>rev!==saved.baseRev)
+      const externalDuringSave=historyEvents.unknown||[...historyEvents.revisions].some(rev=>rev!==receipt.baseRev)
       if(restore||externalDuringSave)this.resetHistoryDomain()
       if (restore) this.text = savedText
-      this.acceptDisk({ ...disk, text: savedText, baseRev: saved.baseRev })
-      if(!restore&&!externalDuringSave&&!saved.unchanged&&!historyEvents.revisions.has(saved.baseRev)&&!workspace.eventStreamInterrupted&&!this.historyLeaseUncertain)
-        this.rememberOwnHistoryRevision(saved.baseRev)
-      if (!saved.unchanged) this.receipt = { rev: saved.baseRev, text: savedText, time: Date.now() }
+      this.acceptDisk({ ...disk, text: savedText, baseRev: receipt.baseRev })
+      if(!restore&&!externalDuringSave&&!receipt.unchanged&&!historyEvents.revisions.has(receipt.baseRev)&&!workspace.eventStreamInterrupted&&!this.historyLeaseUncertain)
+        this.rememberOwnHistoryRevision(receipt.baseRev)
+      if (!receipt.unchanged) this.receipt = { rev: receipt.baseRev, text: savedText, time: Date.now() }
       // A prior write can be acknowledged after its lease was lost. Record the
       // actual commit, but do not arm a new automatic write under another grant.
       this.paused = this.lease?.token !== lease.token || this.leaseUncertain
@@ -877,21 +1003,28 @@ export class BufferDoc {
       if(exactOwn){
         // No preexisting review or uncertain event is cleared. A single early
         // same-revision event has now received its exact HTTP acknowledgement.
-        if(!priorReview&&historyEvents.revisions.size===1&&historyEvents.revisions.has(saved.baseRev))this.historyReviewPending=false
-        this.historyOwnCatalog={domain:priorHistoryDomain,rev:saved.baseRev,mtimeNs:saved.mtimeNs,
-          rootId:this.file.rootId,path:this.file.path,access:this.file.access,until:Date.now()+30000,event:historyEvents.events.get(saved.baseRev)}
+        if(!priorReview&&historyEvents.revisions.size===1&&historyEvents.revisions.has(receipt.baseRev))this.historyReviewPending=false
+        this.historyOwnCatalog={domain:priorHistoryDomain,rev:receipt.baseRev,mtimeNs:receipt.mtimeNs,
+          rootId:this.file.rootId,path:this.file.path,access:this.file.access,until:Date.now()+30000,event:historyEvents.events.get(receipt.baseRev)}
       }
-      this.queueCheck(exactOwn?this.knownRevision(saved.baseRev):unknownHistoryCheck)
+      this.queueCheck(exactOwn?this.knownRevision(receipt.baseRev):unknownHistoryCheck)
       if(!workspace.online)workspace.scheduleCatalog()
       ok = true
     } catch (error) {
+      // A conflict receipt is not an acknowledged save, including a
+      // recovered conflict:true reply. Other lookup failures remain unknown.
+      if(error instanceof ApiError&&error.status===409&&error.code==='CONFLICT')this.pendingSave=undefined
+      if(this.pendingSave){
+        this.error=new UnconfirmedSave().message
+        this.queueCheck(unknownHistoryCheck)
+      }
       if (error instanceof ApiError && error.status === 409) {
         this.queueCheck(unknownHistoryCheck)
         workspace.notify(message(error), true)
       }
       else {
         if (error instanceof ApiError && error.status === 423) void this.renew()
-        this.error = message(error)
+        if(!this.pendingSave)this.error = message(error)
       }
       this.paused = true
     } finally {
@@ -902,10 +1035,7 @@ export class BufferDoc {
       this.restoring = false
       workspace.update()
       if (this.needsCheck) await this.check(false,null)
-      if (this.queuedSave) {
-        this.queuedSave = false
-        if (ok && this.dirty && this.lease?.token === lease.token && !this.leaseUncertain) void this.save()
-      }
+
     }
     return ok
   }
