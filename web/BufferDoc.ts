@@ -360,7 +360,14 @@ export class BufferDoc {
 
   // Only the visible active waiter checks again. Coalesce focus/visibility/SSE;
   // occupied files get at most one idle check per TTL, without asking to take over.
+  pauseForSessionBoundary(){
+    // Preserve the host text and any composition still finishing. Do not
+    // reset the live editor or retry saves/drafts under a different session.
+    this.paused=true
+    this.cancelTimers()
+  }
   syncLease(foreground = false) {
+    if(workspace.sessionBoundary)return
     if (this.lease) { void this.renew(); return }
     if (!this.canRequestLease || this.saving || this.composing || workspace.leasesSuspended || workspace.active !== this || document.hidden ||
         (this.leaseWait === 'occupied' && workspace.modal === 'takeover') ||
@@ -370,7 +377,7 @@ export class BufferDoc {
   }
 
   async acquire(takeover = false) {
-    if (workspace.leasesSuspended || this.acquiring || this.recycling || this.missing || this.currentDisk.access !== 'edit') return
+    if (workspace.sessionBoundary || workspace.leasesSuspended || this.acquiring || this.recycling || this.missing || this.currentDisk.access !== 'edit') return
     if (this.lease || this.renaming || (takeover && !this.canTakeover)) return
     if (this.saving || this.composing) {
       if (!takeover) this.waiting('retry', '当前操作结束后将重新核对编辑权。')
@@ -427,7 +434,7 @@ export class BufferDoc {
     }
   }
   async renew() {
-    if (!this.lease || this.renewing || this.recycling) return
+    if (workspace.sessionBoundary || !this.lease || this.renewing || this.recycling) return
     this.renewing = true
     const ticket = this.lease
     try {
@@ -705,7 +712,7 @@ export class BufferDoc {
   schedule() {
     clearTimeout(this.saveTimer)
     clearTimeout(this.draftTimer)
-    if (this.composing||this.renaming) return
+    if (workspace.sessionBoundary||this.composing||this.renaming) return
     const cfg = workspace.session.save
     this.draftTimer = window.setTimeout(() => void this.flush(), cfg.draftDelayMs)
     this.maxDraftTimer ??= window.setTimeout(() => void this.flush(), cfg.draftMaxWaitMs)
@@ -717,10 +724,12 @@ export class BufferDoc {
     clearTimeout(this.draftTimer)
     clearTimeout(this.maxDraftTimer)
     this.maxDraftTimer = undefined
+    if(workspace.sessionBoundary)return Promise.resolve(false)
     if (this.composing || this.draftSeq === this.seq || !this.seq) return this.draftQueue
     const { text, branch, disk, seq } = this
     const url = this.url + '/drafts/' + encodeURIComponent(branch)
     this.draftQueue = this.draftQueue.then(async () => {
+      if(workspace.sessionBoundary)return false
       try {
         if (disk.text !== text) {
           const result = await api<DraftResult>(url, 'PUT', { text, editSeq: seq, baseRev: disk.baseRev, baseText: disk.text })
@@ -791,6 +800,7 @@ export class BufferDoc {
     }
   }
   async save(restore?: { version: string; text: string }) {
+    if(workspace.sessionBoundary){workspace.notify('会话需要重新连接，当前文字仍保留，未写入原件。',true);return false}
     // A real manual save during a host TOC action belongs to that exact
     // action and document. Do not consume it as an 'already latest' no-op
     // or persist only the older dirty text while the checkpoint is pending.
@@ -820,7 +830,7 @@ export class BufferDoc {
     let ok = false
     try {
       await this.flush()
-      if (this.lease?.token !== lease.token || this.leaseUncertain) return false
+      if (workspace.sessionBoundary||this.lease?.token !== lease.token || this.leaseUncertain) return false
       let saved: Saving
       try {
         saved = await api<Saving>(this.url + (restore ? '/restore' : '/content'), restore ? 'POST' : 'PUT', {

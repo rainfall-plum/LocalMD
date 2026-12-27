@@ -411,7 +411,8 @@ function App(){
           <LayoutMenu doc={doc} full={full} outline={outline} reading={reading} toggleFull={()=>updateWidthPreference(!full)} toggleOutline={()=>setOutline(!outline)} toggleReading={toggleReading}/>
         </div>
       </header>
-      {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span></div>}
+      {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : ws.eventReconnectRequired ? '服务已重新启动或浏览器会话已更新，可安全重新连接。请先保留本页未保存的文字。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span>
+        {ws.sessionBoundary&&<button type="button" className="plain" disabled={ws.reconnectingSession} onClick={()=>void ws.reconnectAuthorizedPage()}>重新连接</button>}</div>}
       {!!ws.catalog.pathConflicts?.length&&<PathConflictNotice rows={ws.catalog.pathConflicts}/>}
       {!focusMode&&<Tabs/>}
       {ws.directory?<FolderView key={directoryKey} folder={ws.currentFolder} full={full} percent={documentWidthPercent} onContentWidth={measureDirectoryWidth}/>:doc?<DocumentView doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}

@@ -148,15 +148,19 @@ try{
   assert.equal(eventCalls,3,'exactly one recovery stream after two failed handshakes');metrics.newFilesObserved=1
   await page.unroute('**/api/events')
   metrics.points.push('503 during event stream handshake → real reconnect → newly added file toast')
-  // Real dropped EventSource: graceful server close, observed alert, new process,
-  // new genuine startup URL and read-through. No POST replay or credential reuse.
+  // Real dropped EventSource: graceful server close, observed alert and new
+  // process. The same session cookie restores its bounded private grant; the
+  // old page must explicitly reconnect without consuming the new ticket.
   await stop();const warning=page.getByRole('status').filter({hasText:'文件变更监听暂时中断'});await warning.waitFor()
   await waitHome();await snap('offline-retained')
   await writeFile(path.join(branches[0],'missing.png'),await bytes(20,20))
-  start();const fresh=await ticket();metrics.restarts++
-  await page.getByRole('status').filter({hasText:'先保留本页未保存的文字'}).waitFor({timeout:25000});await waitHome()
-  await page.reload({waitUntil:'domcontentloaded'});await page.getByRole('alert').filter({hasText:/启动脚本|会话/}).waitFor()
-  await page.goto('about:blank');await enter(fresh)
+  start();await ticket();metrics.restarts++
+  await page.getByRole('status').filter({hasText:'服务已重新启动或浏览器会话已更新'}).waitFor({timeout:25000});await waitHome()
+  await page.getByRole('button',{name:'重新连接',exact:true}).click()
+  await page.locator('.watch-warning').waitFor({state:'hidden'})
+  // Respect the current document link; verify the newly observed document by
+  // actual search rather than require a different default after reconnect.
+  await page.keyboard.press('Control+k');const watchedSearch=page.getByRole('combobox',{name:'搜索文件'});await watchedSearch.fill('监听恢复文档');await watchedSearch.press('Enter')
   const newest=frame.locator('h1:visible').filter({hasText:'监听恢复文档'}).first();await newest.waitFor()
   await page.reload({waitUntil:'domcontentloaded'});await newest.waitFor()
   await page.keyboard.press('Control+k');const search=page.getByRole('combobox',{name:'搜索文件'});await search.fill('资源说明');await search.press('Enter');await waitHome()
@@ -165,7 +169,7 @@ try{
   assert.equal(await dialog.locator('img').evaluate(async im=>{await im.decode();return im.naturalWidth}),20)
   await page.keyboard.press('Escape');await page.keyboard.press('Escape')
   assert.equal(hash(await readFile(home)),hash(source));assert.deepEqual(failures,[]);assert.deepEqual(external,[])
-  metrics.points.push('actual stop/offline banner, real restart/expired session, new launcher ticket, reload, missing image recovered')
+  metrics.points.push('actual stop/offline banner, real restart/private grant, protected reconnect without new launcher ticket, reload and missing image recovered')
   if(evidence)await writeFile(path.join(evidence,'summary.json'),JSON.stringify(metrics,null,2))
   console.log(JSON.stringify(metrics))
 }finally{

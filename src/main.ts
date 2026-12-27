@@ -6,6 +6,7 @@ import {mkdirSync,existsSync,readFileSync,writeFileSync,renameSync,rmSync} from 
 import {setTimeout as pause} from 'node:timers/promises'
 import path from 'node:path'
 import {createServer} from './server.js'
+import {openWindowsBrowserGrants} from './browser-grants.js'
 import {loadConfig} from './config.js'
 import {secret} from './leases.js'
 import {controlRequest,readControlFrame,waitForProcessExit,waitForLegacyPortClose} from './local-control.js'
@@ -156,7 +157,15 @@ async function main(){
     for(const dir of [cfg.storage.stateDir,cfg.storage.imageDir]){
       if(!existsSync(dir))try{privateDir(dir)}catch{console.warn('无法初始化私有目录，请检查配置和权限。')}
     }
-    server=await createServer(cfg,log,path.join(controlDir,'logs'))
+    // Each Windows user, exact config/profile, loopback origin and configured
+    // document/storage policy has its own bounded browser authorization.
+    // If ACLs or the store cannot be verified, preserve launcher-only auth.
+    const browserGrants=openWindowsBrowserGrants(controlDir,JSON.stringify({
+      config:configFile.toLowerCase(),origin:'http://127.0.0.1:'+cfg.server.port,
+      roots:cfg.roots.map(r=>({id:r.id,path:r.path.toLowerCase(),access:r.access})),
+      state:cfg.storage.stateDir.toLowerCase(),images:cfg.storage.imageDir.toLowerCase()
+    }))
+    server=await createServer(cfg,log,path.join(controlDir,'logs'),browserGrants)
     await server.app.listen({port:cfg.server.port,host:'127.0.0.1'})
     phase='ready'
     if(shutdownRequested){requestShutdown();return}

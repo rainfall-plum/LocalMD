@@ -1,6 +1,7 @@
 import { registerLibrary } from './library.js'
 import Fastify from 'fastify'
 import cookie from '@fastify/cookie'
+import type {BrowserGrants} from './browser-grants.js'
 import serve from '@fastify/static'
 import type {ServerResponse} from 'node:http'
 import {readFileSync} from 'node:fs'
@@ -18,7 +19,7 @@ const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:ke
 const readBody=z.object({text:z.string(),baseText:z.string(),baseRev:key,editSeq:z.number().int().nonnegative()})
 const common="default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
 const mainPolicy=common+"script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; worker-src 'self'"
-export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string){
+export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,browserGrants?:BrowserGrants){
   const addr='127.0.0.1:'+cfg.server.port, origin='http://'+addr, cookieName='localmd_'+cfg.server.port
   const app=Fastify({bodyLimit:Math.max(6*cfg.ui.maxFileMiB*2+1,cfg.storage.maxImageMiB)*1048576,logger:false})
   const web=path.resolve('dist/web')
@@ -26,16 +27,16 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string)
   if(!/^sha256-[A-Za-z0-9+/=]+$/.test(script))throw Error('编辑器哈希不完整，请重新构建')
   const framePolicy=common+"script-src '"+script+"'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src 'none'; frame-ancestors 'self'"
   const sessions=new Map<string,string>(), tickets=new Map<string,number>()
-  const streams=new Set<ServerResponse>(),events:string[]=[]
+  const streams=new Map<ServerResponse,string>(),events:string[]=[]
   const instanceId=secret()
   let seq=0
   function broadcast(type:string,data:object={}){
     const msg='id: '+(++seq)+'\ndata: '+JSON.stringify({...data,type,instanceId,seq})+'\n\n'
     events.push(msg)
     if(events.length>1000)events.shift()
-    for(const stream of streams)if(!stream.write(msg))stream.end()
+    for(const stream of streams.keys())if(!stream.write(msg))stream.end()
   }
-  const heartbeat=setInterval(()=>{for(const s of streams)s.write(': ping\n\n')},15000).unref()
+  const heartbeat=setInterval(()=>{for(const s of streams.keys())s.write(': ping\n\n')},15000).unref()
   const files=new Storage(cfg,broadcast,log), locks=new Leases(cfg.lease.ttlSeconds*1000,broadcast),uml=new Diagrams(cfg)
   const lan=new LanAccess(cfg,files,()=>{
     const {enabled,error}=lan.state()
@@ -77,15 +78,39 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string)
       const expires=tickets.get(ticket)
       tickets.delete(ticket)
       if(!expires || expires<Date.now())fail(401,'EXPIRED','启动链接已失效，请重新运行启动脚本')
-      if(!sessions.has(sid)){sid=secret();sessions.set(sid,secret())}
+      if(!sessions.has(sid)){
+        // A valid remembered browser may retain its SID; an unknown/expired
+        // cookie is never accepted or fixed by the client inventing it.
+        if(!browserGrants?.restore(sid))sid=secret()
+        sessions.set(sid,secret())
+      }
+      browserGrants?.remember(sid)
+      // Still a browser-session cookie (no Max-Age/Expires).
       res.setCookie(cookieName,sid,{httpOnly:true,sameSite:'strict',path:'/'})
+    }else if(!sessions.has(sid)&&browserGrants?.restore(sid)){
+      // Only the same already-authorized browser may restore on a new boot.
+      // A new process gets new CSRF and leases; concurrent tabs never rotate
+      // the active CSRF again while resuming this same process.
+      sessions.set(sid,secret())
     }
     if(!sessions.has(sid))fail(401,'AUTH','请通过启动脚本打开')
     // Only expose the effective, non-sensitive policy values shown in Settings.
     // Filenames/patterns, local storage paths and tool commands are not needed.
-    return {csrf:sessions.get(sid),ui:cfg.ui,save:cfg.save,lease:cfg.lease,
+    return {csrf:sessions.get(sid),instanceId,ui:cfg.ui,save:cfg.save,lease:cfg.lease,
       policy:{recursive:cfg.scan.recursive,extensions:cfg.scan.extensions,excludedFiles:cfg.scan.excludeFiles?.length ?? 0,
         excludedDirs:cfg.scan.excludeDirs.length,history:cfg.history}}
+  })
+  // Explicit owner-only revocation (not exempt from Origin or CSRF).
+  // Never report persistent revocation if the verified store cannot update.
+  app.post('/api/session/revoke',async(req,res)=>{
+    const {all}=z.strictObject({all:z.boolean().default(false)}).parse(req.body??{})
+    const sid=req.cookies[cookieName]!
+    if((all&&!browserGrants)||(browserGrants&&!browserGrants.revoke(all?undefined:sid)))
+      fail(503,'AUTH_STORE','无法确认已撤销持久浏览器授权，请先检查本机授权存储。')
+    if(all)sessions.clear();else sessions.delete(sid)
+    for(const [stream,owner] of streams)if(all||owner===sid)stream.end()
+    res.clearCookie(cookieName,{httpOnly:true,sameSite:'strict',path:'/'})
+    return {revoked:true}
   })
   app.get('/api/events',async(req,res)=>{
     const stream=res.raw
@@ -96,7 +121,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string)
     if(Number.isSafeInteger(from)&&from>=seq-events.length&&from<=seq){
       for(const msg of events.slice(events.length-(seq-from)))stream.write(msg)
     }else stream.write('id: '+seq+'\ndata: '+JSON.stringify({type:'root.status',seq,instanceId})+'\n\n')
-    streams.add(stream);stream.on('close',()=>streams.delete(stream))
+    streams.set(stream,req.cookies[cookieName]!);stream.on('close',()=>streams.delete(stream))
   })
   app.get('/api/catalog',async()=>({...await files.catalog(),instanceId,eventSeq:seq}))
   app.get<{Params:{id:string}}>('/api/operations/:id',async req=>files.operation(req.params.id))
@@ -184,7 +209,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string)
     },
     async close(){
       clearInterval(heartbeat)
-      for(const s of streams)s.end()
+      for(const s of streams.keys())s.end()
       await app.close()
       await files.close()
     }

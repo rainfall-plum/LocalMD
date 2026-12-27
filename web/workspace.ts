@@ -4,7 +4,7 @@ import { LibraryState, remember, resume, startup } from './libraryState'
 import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
 import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
-import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, type Catalog, type Entry, type Mode, type Session } from './api'
+import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, probeSession, type Catalog, type Entry, type Mode, type Session } from './api'
 import { BufferDoc, checkpointEditor, closingLeaseMessage, releaseClosingTicket, type ClosingLeaseResult, type ClosingLeaseTicket } from './BufferDoc'
 import type { ActiveRenameProof } from '../src/contracts'
 import {isNestedOrderedMarkers,type NestedOrderedMarkers} from '../shared/listMarkerStyle'
@@ -164,6 +164,9 @@ class Workspace {
   online = false
   eventStreamInterrupted = false
   eventSessionExpired = false
+  eventReconnectRequired = false
+  reconnectingSession = false
+  get sessionBoundary(){return this.eventSessionExpired||this.eventReconnectRequired}
   fatal = ''
   tabs: BufferDoc[] = []
   active?: BufferDoc
@@ -305,9 +308,10 @@ class Workspace {
       history.replaceState({...history.state,localmdDirectoryStep:this.directoryStep},'')
       await this.library.load().catch(e=>this.notify(message(e),true))
       watchEvents({
+        sameSession: next=>!!next.instanceId&&next.instanceId===this.session.instanceId&&next.csrf===this.session.csrf,
         connected: () => {
           this.online = true
-          this.eventStreamInterrupted = this.eventSessionExpired = false
+          this.eventStreamInterrupted = this.eventSessionExpired = this.eventReconnectRequired = false
           if (!this.loading) {
             this.library.sync()
             this.resync()
@@ -315,11 +319,15 @@ class Workspace {
           }
           this.update()
         },
-        interrupted: expired => {
+        interrupted: (expired,changed=false) => {
           this.online = false
           this.eventStreamInterrupted = true
           this.eventSessionExpired = expired
-          for(const doc of this.tabs)doc.onHistoryStreamInterrupted()
+          this.eventReconnectRequired = changed
+          for(const doc of this.tabs){
+            doc.onHistoryStreamInterrupted()
+            if(this.sessionBoundary)doc.pauseForSessionBoundary()
+          }
           this.update()
         },
         message: event => {
@@ -374,7 +382,7 @@ class Workspace {
         for (const doc of this.tabs) doc.syncLease()
       }, this.session.lease.heartbeatSeconds * 1000)
       window.setInterval(() => {
-        if (!document.hidden) void this.active?.check()
+        if (!document.hidden&&!this.sessionBoundary) void this.active?.check()
       }, 12000)
       window.addEventListener('focus', () => this.resync())
       document.addEventListener('visibilitychange', () => {
@@ -382,7 +390,8 @@ class Workspace {
         else this.resync()
       })
       window.addEventListener('beforeunload', event => {
-        if (this.tabs.some(d => d.saving || (d.dirty && d.draftSeq !== d.seq))) {
+        if (this.tabs.some(d => d.saving || (d.dirty && d.draftSeq !== d.seq)) ||
+            this.sessionBoundary&&this.hasUnfinishedSessionWork()) {
           event.preventDefault()
           event.returnValue = true
         }
@@ -407,15 +416,42 @@ class Workspace {
     void this.init()
   }
 
+  // A restored cookie authorizes the browser, not this live page's old
+  // CSRF, in-flight writes, lease/history domain or editor selection. Do not
+  // mutate the current API credential or automatically replay old actions.
+  private hasUnfinishedSessionWork(){
+    return !!this.closeReview||this.tabs.some(d=>d.dirty||!!d.conflict||d.saving||d.composing||!!d.uploading||
+      d.renaming||d.recycling||d.acquiring||d.tocInProgress||d.seq>0&&d.draftSeq!==d.seq||this.closingBusy(d))
+  }
+  async reconnectAuthorizedPage(){
+    if(this.reconnectingSession||!this.sessionBoundary)return
+    const keep=()=>this.notify('本页还有未保存或未完成的编辑。已保留当前文字，请先复制需要的内容；不要刷新或关闭本页。',true)
+    if(this.hasUnfinishedSessionWork()){keep();return}
+    this.reconnectingSession=true;this.update()
+    try{
+      const next=await probeSession(AbortSignal.timeout(4000))
+      if(!next.instanceId||!next.csrf)throw Error('会话回执不完整')
+      if(this.hasUnfinishedSessionWork()){keep();return}
+      this.rememberSession()
+      // Clean page only; fresh init will obtain a new per-instance CSRF,
+      // catalog and lease. No previously submitted write is replayed.
+      location.reload()
+    }catch(error){
+      this.notify(error instanceof ApiError&&error.status===401?'此浏览器尚未授权，请在本机运行 start.bat 后重试。':message(error),true)
+    }finally{this.reconnectingSession=false;this.update()}
+  }
+
   scheduleCatalog() {
-    if (this.catalogTimer) return
+    if (this.catalogTimer||this.sessionBoundary) return
     this.catalogTimer = window.setTimeout(() => {
       this.catalogTimer = undefined
+      if(this.sessionBoundary)return
       const receipt=this.notice?.receipt
       void this.refresh().catch(e => this.catalogReadError(e,receipt))
     }, 250)
   }
   resync() {
+    if(this.sessionBoundary)return
     this.scheduleCatalog()
     for (const doc of this.tabs) {
       doc.syncLease(true)

@@ -10,6 +10,7 @@ export type Lease = { token: string; epoch: number }
 export type Version = { version: string; time: number; size: number }
 export type Session = {
   csrf: string
+  instanceId: string
   policy: { recursive: boolean; extensions: string[]; excludedFiles: number; excludedDirs: number; history: { maxVersions: number; maxDays: number; maxTotalMiB: number } }
   ui: { mode: Mode; maxFileMiB: number; documentLinks: boolean }
   save: { mode: 'manual' | 'auto'; idleMs: number; draftDelayMs: number; draftMaxWaitMs: number }
@@ -47,6 +48,11 @@ export async function api<T>(url: string, method = 'GET', body?: unknown, keepal
 // The launch ticket is one-shot. Strip it from history immediately, but keep it
 // in this page's memory until the server answers (never persist it to storage).
 let pendingLaunchTicket = '', launchAttempted = false
+// Do not replace the live page's CSRF on an authority probe. A previous
+// editor belongs to its original session/instance until a safe reload.
+export function probeSession(signal?:AbortSignal){
+  return api<Session>('/session','POST',{ticket:''},false,signal)
+}
 export async function startSession() {
   const incoming = location.hash.slice(1)
   if (incoming) {
