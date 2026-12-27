@@ -131,7 +131,7 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     ws.fileCommitted(receipt)
   }
   const pathHint = action==='rename' && view.folder ? '文件夹只能在同一目录内改名。请先关闭其中已打开的编辑标签。' :
-    action==='rename' ? '仅重命名当前文档；打开时会先核对并保留未保存草稿。' :
+    action==='rename' ? (ws.persistenceMode==='direct'?'仅重命名当前文档；打开时会先确认原文件已保存，再重命名。':'仅重命名当前文档；打开时会先核对并保留未保存草稿。') :
     action==='move' ? '请先关闭相关编辑标签。更改路径后，请检查文档中的相对链接。' :
     '用 / 分隔已有目录；同名文件不会被覆盖。'
   return <Panel title={labels[action]} variant={trash?'confirm':'form'} lightDismiss subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
