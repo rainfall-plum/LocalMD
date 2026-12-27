@@ -83,6 +83,11 @@ export class BufferDoc {
   get persistenceMode(){return this._persistenceMode}
   private persistenceTimersPaused=false
   private recoveryTimer?:number
+  // Keep the first unprotected edit's deadline independent of the timer.
+  // Holds, compositions and in-flight original commits temporarily disarm
+  // the timer but must not restart the entire fifteen-second window.
+  private recoveryDueAt?:number
+  private recoveryRetryAt=0
   private recoveryFlight?:Promise<boolean>
   private recoveryAgain=false
   private recoveryNeedsRetry=false
@@ -732,6 +737,7 @@ export class BufferDoc {
         this.text = incoming.text
         this.conflict = undefined
         this.cancelTimers()
+        this.noteRecoveryDeadline()
         if (workspace.active === this) workspace.notify('已刷新外部修改 · ' + nameOf(this.file))
       } else {
         this.conflict = incoming
@@ -741,6 +747,8 @@ export class BufferDoc {
       }
       if(observation===this.historyObservation)this.historyReviewPending=false
       if(checkpoint&&(this.persistenceMode==='direct'?this.recoveryDirty:this.dirty))void this.flush()
+      else if(this.persistenceMode==='direct'&&this.recoveryNeedsRetry&&this.recoveryDirty&&!this.checkpointCovered)
+        this.armRecoveryTimer()
     } catch (error) {
       if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
         if (!this.missing) ++this.leaseGeneration
@@ -795,19 +803,34 @@ export class BufferDoc {
   }
   pausePersistenceTimers(){this.persistenceTimersPaused=true;this.cancelTimers()}
   resumePersistenceTimers(){this.persistenceTimersPaused=false;this.schedule()}
+  private noteRecoveryDeadline(){
+    if(this.persistenceMode!=='direct')return
+    if(!this.recoveryDirty||this.checkpointCovered){
+      this.recoveryDueAt=undefined
+      clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
+    }else this.recoveryDueAt??=Date.now()+15000
+  }
+  private armRecoveryTimer(){
+    this.noteRecoveryDeadline()
+    if(this.recoveryDueAt===undefined||this.recoveryTimer!==undefined||workspace.sessionBoundary||
+      this.persistenceTimersPaused||this.composing||this.renaming||this.saving)return
+    const remaining=Math.max(0,Math.max(this.recoveryDueAt,this.recoveryRetryAt)-Date.now())
+    this.recoveryTimer=window.setTimeout(()=>{
+      this.recoveryTimer=undefined
+      void this.checkpointRecovery()
+    },remaining)
+  }
   schedule() {
     clearTimeout(this.saveTimer)
     clearTimeout(this.draftTimer)
+    if(this.persistenceMode==='direct')this.noteRecoveryDeadline()
     if (workspace.sessionBoundary||this.composing||this.renaming||this.persistenceTimersPaused) return
     const cfg = workspace.session.save
     if(this.persistenceMode==='draft'){
       this.draftTimer=window.setTimeout(()=>void this.flush(),cfg.draftDelayMs)
       this.maxDraftTimer??=window.setTimeout(()=>void this.flush(),cfg.draftMaxWaitMs)
     }else if(this.recoveryDirty){
-      // A single maximum recovery timer starts at the first unprotected edit,
-      // not after every key. No ordinary draft timers run in direct mode.
-      if(!this.checkpointCovered&&this.recoveryTimer===undefined)
-        this.recoveryTimer=window.setTimeout(()=>{this.recoveryTimer=undefined;void this.checkpointRecovery()},15000)
+      this.armRecoveryTimer()
     }else{
       clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
       if(this.recoveryRecord&&!this.saving)void this.checkpointRecovery()
@@ -861,8 +884,8 @@ export class BufferDoc {
       this.recoveryAgain=true
       return this.recoveryFlight
     }
-    if(this.checkpointCovered)return Promise.resolve(true)
-    if(!this.recoveryDirty&&!this.recoveryRecord)return Promise.resolve(true)
+    if(this.checkpointCovered){this.noteRecoveryDeadline();return Promise.resolve(true)}
+    if(!this.recoveryDirty&&!this.recoveryRecord){this.noteRecoveryDeadline();return Promise.resolve(true)}
     const branch=this.branch,instance=workspace.session.instanceId
     const same=()=>this.persistenceMode==='direct'&&this.branch===branch&&!workspace.sessionBoundary&&workspace.session.instanceId===instance
     const flight=this.draftQueue.then(async()=>{
@@ -871,6 +894,11 @@ export class BufferDoc {
         this.recoveryAgain=false
         if(!same()||this.composing||this.saving)return false
         const {text,disk,seq}=this,protect=this.recoveryDirty
+        // This submitted snapshot covers the previous window only if the
+        // server acknowledges it. Edits during this request establish their
+        // own next deadline without waiting-then-resetting on acknowledgement.
+        const coveredDue=this.recoveryDueAt
+        this.recoveryDueAt=undefined
         const url=this.url+'/drafts/'+encodeURIComponent(branch)
         try{
           if(protect){
@@ -886,16 +914,22 @@ export class BufferDoc {
             await api(url,'DELETE',{editSeq:seq},false,AbortSignal.timeout(6000))
             if(same())this.clearRecoveryRecord()
           }
-          if(same()){this.recoveryError='';this.recoveryNeedsRetry=false}
+          if(same()){this.recoveryError='';this.recoveryNeedsRetry=false;this.recoveryRetryAt=0}
         }catch(error){
           ok=false
           if(same()){
             this.recoveryError='恢复副本未保存 · '+message(error)
             this.recoveryNeedsRetry=temporarilyUnavailable(error)||error instanceof DOMException&&error.name==='TimeoutError'
+            // No per-key spin on a failed checkpoint. Keep the expired
+            // deadline, but pace a new edit's automatic attempt. Explicit
+            // recovery checks and exact lease renewal remain available.
+            this.recoveryDueAt=Math.min(coveredDue??Date.now(),this.recoveryDueAt??Infinity)
+            this.recoveryRetryAt=Date.now()+10000
           }
         }
         if(!same())return false
       }while(ok&&this.recoveryAgain)
+      if(ok&&same())this.armRecoveryTimer()
       return ok
     }).finally(()=>{
       if(this.recoveryFlight===flight)this.recoveryFlight=undefined
@@ -908,7 +942,8 @@ export class BufferDoc {
   }
   private clearRecoveryRecord(){
     this.recoveryRecord=undefined;this.recoverySeq=-1;this.recoveryAt=0
-    this.recoveryError='';this.recoveryNeedsRetry=false
+    this.recoveryError='';this.recoveryNeedsRetry=false;this.recoveryRetryAt=0
+    if(!this.recoveryDirty)this.recoveryDueAt=undefined
   }
   private retainRecoveryRecord(){
     const old=this.recoveryRecord
@@ -941,6 +976,7 @@ export class BufferDoc {
       }catch(error){this.error=message(error);workspace.update();return false}
     }else if(!same())return false
     this.cancelTimers()
+    this.recoveryDueAt=undefined;this.recoveryRetryAt=0
     if(prior==='direct')this.retainRecoveryRecord()
     this._persistenceMode=mode
     this.branch=newBranch
@@ -993,7 +1029,10 @@ export class BufferDoc {
     const recovery=(draft as Draft & {kind?:string}).kind==='recovery'
     const newBranch=this.persistenceMode==='direct'||recovery
     if(this.branch===draft.branch)this.resetHistoryDomain()
-    if(this.persistenceMode==='direct')this.retainRecoveryRecord()
+    if(this.persistenceMode==='direct'){
+      this.retainRecoveryRecord()
+      this.recoveryDueAt=undefined;clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
+    }
     this.branch=newBranch?crypto.randomUUID():draft.branch
     this.seq=newBranch?1:draft.editSeq
     this.draftSeq=newBranch?-1:draft.editSeq
@@ -1258,6 +1297,7 @@ export class BufferDoc {
       workspace.update()
       if (this.needsCheck) await this.check(false,null)
       if(this.persistenceMode==='direct'){
+        this.noteRecoveryDeadline()
         if(!ok&&this.recoveryDirty)void this.checkpointRecovery()
         else if(this.dirty||this.recoveryRecord)this.schedule()
       }

@@ -115,4 +115,55 @@ describe('direct original persistence with independent recovery',()=>{
   expect(await d.discardCurrentBranchForMigration()).toBe(true);expect(rows.has(branch)).toBe(false);expect(d.text).toBe('B');expect(d.seq).toBeGreaterThan(seq);expect(d.checkpointCovered).toBe(false)
   d.resumePersistenceTimers();await vi.advanceTimersByTimeAsync(1000);expect(rows.get(branch)?.text).toBe('B');expect(rows.get(branch)?.editSeq).toBe(d.seq)
  })
+ it('a cancelled/paused navigation hold does not postpone the existing first-dirty recovery deadline',async()=>{
+  const d=make();d.edit('B');await vi.advanceTimersByTimeAsync(10000)
+  d.pausePersistenceTimers();await vi.advanceTimersByTimeAsync(6000)
+  expect(checkpoints()).toHaveLength(0)
+  d.resumePersistenceTimers();await vi.advanceTimersByTimeAsync(0)
+  expect(checkpoints()).toHaveLength(1);expect(checkpoints()[0]![2].text).toBe('B')
+  expect(d.checkpointCovered).toBe(true)
+ })
+ it('an IME crossing the deadline checkpoints the completed input immediately after composition',async()=>{
+  const d=make();d.edit('B');await vi.advanceTimersByTimeAsync(14000)
+  d.setComposing(true);await vi.advanceTimersByTimeAsync(2000)
+  expect(checkpoints()).toHaveLength(0)
+  d.edit('B completed');d.setComposing(false);await vi.advanceTimersByTimeAsync(0)
+  expect(checkpoints()).toHaveLength(1);expect(checkpoints()[0]![2].text).toBe('B completed')
+ })
+ it('continuous accepted edits never slide the maximum window and the first new edit starts the next one',async()=>{
+  const d=make();d.edit('B0')
+  for(let i=1;i<=14;i++){await vi.advanceTimersByTimeAsync(1000);d.edit('B'+i)}
+  expect(checkpoints()).toHaveLength(0);await vi.advanceTimersByTimeAsync(1000)
+  expect(checkpoints()).toHaveLength(1);expect(checkpoints()[0]![2].text).toBe('B14')
+  d.edit('Next');await vi.advanceTimersByTimeAsync(14999);expect(checkpoints()).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(1);expect(checkpoints()).toHaveLength(2);expect(checkpoints()[1]![2].text).toBe('Next')
+ })
+ it('a late original acknowledgement does not restart the recovery deadline for newer unsaved text',async()=>{
+  const started=deferred<void>(),gate=deferred<void>(),ordinary=call.getMockImplementation()!
+  call.mockImplementation(async(url,method,body,...tail)=>{
+   if(url.endsWith('/content')){started.resolve();await gate.promise}
+   return ordinary(url,method,body,...tail)
+  })
+  const d=make();d.edit('B');await vi.advanceTimersByTimeAsync(14000)
+  const saving=d.save();await started.promise;d.edit('C')
+  await vi.advanceTimersByTimeAsync(2000);expect(checkpoints()).toHaveLength(0)
+  gate.resolve();expect(await saving).toBe(true);await vi.advanceTimersByTimeAsync(0)
+  expect(current.text).toBe('B');expect(d.text).toBe('C');expect(checkpoints()).toHaveLength(1);expect(checkpoints()[0]![2].text).toBe('C')
+ })
+ it('recovery errors pace attempts and never disable the already scheduled automatic original save',async()=>{
+  const idle=ws.session.save.idleMs;ws.session.save.idleMs=20000
+  try{
+    ws.saveTrigger='auto';failRecovery=true;const d=make();d.edit('B')
+    await vi.advanceTimersByTimeAsync(15000);expect(checkpoints()).toHaveLength(1);expect(d.recoveryError).toMatch(/未保存/)
+    expect(d.paused).toBe(false);expect(originals()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(5000);expect(originals()).toHaveLength(1);expect(current.text).toBe('B')
+    expect(d.recoveryError).toBe('');expect(d.checkpointCovered).toBe(true)
+  }finally{ws.session.save.idleMs=idle}
+ })
+ it('losing the editing lease does not discard previously accepted dirty text or require a foreign lease for recovery',async()=>{
+  const d=make();d.edit('B');d.lease=undefined
+  expect(d.editable).toBe(false);expect(await d.checkpointRecovery()).toBe(true)
+  expect(checkpoints()).toHaveLength(1);expect(checkpoints()[0]![2]).toMatchObject({kind:'recovery',text:'B'})
+  expect(d.text).toBe('B');expect(originals()).toHaveLength(0);expect(await d.saveLatest()).toBe(false)
+ })
 })
