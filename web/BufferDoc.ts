@@ -190,6 +190,7 @@ export class BufferDoc {
   private queuedSave = false
   private saveFlight?:Promise<boolean>
   private pendingSave?:SaveTicket
+  private forceConflictReview=false
   get saveOutcomeUnknown(){return !!this.pendingSave&&!this.saving}
   private draftTimer?: number
   private maxDraftTimer?: number
@@ -665,7 +666,21 @@ export class BufferDoc {
         if(lostAccess&&this.dirty)void this.flush()
         return
       }
-      if (this.conflict && workspace.active === this && workspace.modal === 'conflict') {
+      if(this.forceConflictReview){
+        // A definitive failed CAS, including an operation lookup conflict,
+        // is reviewed against the actual new disk even when local text was
+        // undone to the previous baseline while the request was in flight.
+        if(incoming.baseRev===baseline.baseRev&&incoming.text===baseline.text){
+          this.forceConflictReview=false
+          this.conflict=undefined
+          this.acceptDisk(incoming)
+        }else{
+          this.conflict=incoming
+          this.paused=true
+          clearTimeout(this.saveTimer)
+          checkpoint=true
+        }
+      }else if (this.conflict && workspace.active === this && workspace.modal === 'conflict') {
         // The dialog owns a live, user-editable merge buffer. Disk reversion to
         // the base, or convergence with the local editor, is still a new
         // revision to review; unmounting the dialog would discard that buffer.
@@ -812,6 +827,7 @@ export class BufferDoc {
     if (this.conflict?.baseRev !== disk.baseRev || !this.writable) return
     this.resetHistoryDomain()
     this.acceptDisk(disk)
+    this.forceConflictReview=false
     this.conflict = undefined
     this.paused = true
     if (text === undefined || text === disk.text) {
@@ -837,9 +853,14 @@ export class BufferDoc {
       this.queuedSave=true
       return this.saveFlight
     }
+    const initial=this.pendingSave
+    const branch=initial?.branch??this.branch,lease=initial?.lease??this.lease,instance=initial?.instanceId??workspace.session.instanceId
+    const sameAuthority=()=>this.branch===branch&&!workspace.sessionBoundary&&workspace.session.instanceId===instance&&
+      this.lease?.token===lease?.token&&this.lease?.epoch===lease?.epoch&&!this.leaseUncertain
     const flight=Promise.resolve().then(async()=>{
       let ok=await this.saveOne(restore,false,explicit)
       while(ok&&this.queuedSave){
+        if(!sameAuthority())return false
         this.queuedSave=false
         if(!this.dirty&&!this.pendingSave)break
         ok=await this.saveOne()
@@ -1013,13 +1034,18 @@ export class BufferDoc {
     } catch (error) {
       // A conflict receipt is not an acknowledged save, including a
       // recovered conflict:true reply. Other lookup failures remain unknown.
-      if(error instanceof ApiError&&error.status===409&&error.code==='CONFLICT')this.pendingSave=undefined
+      if(error instanceof ApiError&&error.status===409&&error.code==='CONFLICT'){
+        this.pendingSave=undefined
+        this.forceConflictReview=true
+        this.receipt=undefined
+      }
       if(this.pendingSave){
         this.error=new UnconfirmedSave().message
         this.queueCheck(unknownHistoryCheck)
       }
       if (error instanceof ApiError && error.status === 409) {
         this.queueCheck(unknownHistoryCheck)
+        if(!this.pendingSave)this.error=message(error)
         workspace.notify(message(error), true)
       }
       else {

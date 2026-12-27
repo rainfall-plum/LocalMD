@@ -98,4 +98,30 @@ describe('shared original save coordinator',()=>{
   expect(await d.save()).toBe(true);expect(reqs()).toHaveLength(2)
   expect(reqs()[1]![2]).toEqual(reqs()[0]![2]);expect(d.text).toBe(current.text)
  })
+ it('a queued ordinary write cannot inherit a different editing grant',async()=>{
+  const started=deferred<void>(),gate=deferred<void>()
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content')){started.resolve();await gate.promise;return commit(body.text,'r2')}
+   return doDraft(url,method,body)
+  })
+  const d=make();d.edit('B');const first=d.save();await started.promise
+  d.edit('C');const queued=d.save();d.lease={token:'replacement-grant',epoch:2}
+  gate.resolve()
+  expect(await first).toBe(false);expect(await queued).toBe(false)
+  expect(reqs()).toHaveLength(1);expect(d.text).toBe('C');expect(d.disk.text).toBe('B')
+ })
+ it('definitive operation conflict retains reverted editor text for explicit disk review',async()=>{
+  let query=0
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content'))throw new TypeError('uncertain response')
+   if(url.startsWith('/operations/')){
+    if(++query<=2)return {pending:true}
+    current=disk('External','r9');throw new ApiError(409,'conflict','CONFLICT')
+   }return doDraft(url,method,body)
+  })
+  const d=make();d.edit('B');expect(await d.save()).toBe(false)
+  d.edit('A');expect(d.dirty).toBe(false);expect(await d.save()).toBe(false)
+  expect(d.text).toBe('A');expect(d.disk.text).toBe('A');expect(d.conflict?.text).toBe('External')
+  expect(d.saveOutcomeUnknown).toBe(false);expect(await d.saveLatest()).toBe(false)
+ })
 })
