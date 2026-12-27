@@ -58,7 +58,14 @@ try{
   await test('proposal cancel preserves source and returns to opener',async()=>{const choice=dlg().locator('article').filter({hasText:normal}).getByRole('button',{name:'改用集中副本'});await choice.click();await dlg().getByRole('heading',{name:'确认图片引用'}).waitFor();await p.keyboard.press('Escape');assert.ok(await choice.evaluate(el=>el===document.activeElement))})
   await test('replace only target, preserving all other source bytes',async()=>{
     const choice=dlg().locator('article').filter({hasText:nested}).getByRole('button',{name:'改用集中副本'})
+    const guard=f.getByText(/此模式会调整 Markdown 格式，已保护原文/).first()
+    const wasProtected=await guard.isVisible()
+    if(w===1360)assert.ok(wasProtected,'desktop fixture exercises the initial source conversion protection')
     await choice.click();await dlg().getByRole('button',{name:'应用到编辑区'}).click();await dlg().waitFor({state:'hidden'})
+    if(wasProtected){
+      await guard.waitFor()
+      await f.getByText(/图片引用已应用。当前文档无法无损记录这一步的撤销/).first().waitFor()
+    }
     await btn('分屏预览').click();const area=f.locator('textarea.vditor-sv:visible');const content=await area.inputValue()
     const asset=content.match(/!\[路线\]\(([^)]+)\)/)?.[1]
     assert.ok(asset && /[a-f0-9]{64}/.test(asset),'managed target written');assert.equal(content,source.replace(nested,asset))

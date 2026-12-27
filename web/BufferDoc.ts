@@ -50,10 +50,10 @@ export async function releaseClosingTicket(ticket:ClosingLeaseTicket,attempts=2)
   return 'retry'
 }
 
-type EditorCheckpoint={docId:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}
-export function checkpointEditor(docId:string){
+type EditorCheckpoint={docId:string;imageReferenceBase?:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}
+export function checkpointEditor(docId:string,imageReferenceBase?:string){
   return new Promise<void>((resolve,reject)=>{
-    const detail:EditorCheckpoint={docId,handled:false,resolve,reject}
+    const detail:EditorCheckpoint={docId,imageReferenceBase,handled:false,resolve,reject}
     window.dispatchEvent(new CustomEvent('localmd:editor-checkpoint',{detail}))
     if(!detail.handled)reject(new Error('编辑器尚未就绪，请稍后重试重命名。'))
   })

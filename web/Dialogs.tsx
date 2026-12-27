@@ -323,7 +323,7 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
     applying.current=true
     try{
       const active=doc===ws.active,domain=doc.historySnapshot().domain
-      if(active)await checkpointEditor(doc.id)
+      if(active)await checkpointEditor(doc.id,proposal.base)
       if(!button.isConnected)return // proposal closed while the frame was flushing
       if((doc===ws.active)!==active||!ws.tabs.includes(doc)||!doc.editable||doc.text!==proposal.base||
           doc.historySnapshot().domain!==domain)throw Error('编辑区内容或权限已变化，请返回并重新生成差异。')

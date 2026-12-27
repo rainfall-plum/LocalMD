@@ -89,7 +89,7 @@ function IsolatedEditor(props: EditorProps) {
 
   useEffect(()=>{
     const listener=(event:Event)=>{
-      const detail=(event as CustomEvent<{docId:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}>).detail
+      const detail=(event as CustomEvent<{docId:string;imageReferenceBase?:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}>).detail
       if(!detail||detail.docId!==latest.current.docId)return
       detail.handled=true
       if(failed){detail.resolve();return} // controlled fallback textarea updates the host directly
@@ -106,7 +106,7 @@ function IsolatedEditor(props: EditorProps) {
       }
       const timer=window.setTimeout(()=>finish(false),4000)
       checkpoint.current={id,finish}
-      port.current.postMessage({type:'checkpoint',id})
+      port.current.postMessage({type:'checkpoint',id,imageReferenceBase:detail.imageReferenceBase})
     }
     window.addEventListener('localmd:editor-checkpoint',listener)
     return ()=>{window.removeEventListener('localmd:editor-checkpoint',listener);checkpoint.current?.finish(false)}

@@ -161,6 +161,10 @@ root.addEventListener('keyup',e=>{
   if(pane&&e.target instanceof Node&&pane.contains(e.target))normalizeTaskHome(pane,e.shiftKey)
 },true)
 let blocked = false
+// The initial conversion warning has never enabled native edits. Only an
+// exact-source gallery proposal can pass this *read-only* checkpoint; the
+// warning and all normal editor protections remain in force.
+let openingConversionGuard:{epoch:number;revision:number}|undefined
 // Reset at each mount; a failed real task witness must never authorize a
 // normalized value to enter the host draft/original persistence pipeline.
 let emptyTaskProofFailed=false,emptyTaskSerializationUnsafe=false
@@ -695,6 +699,7 @@ window.localNativeHistory={
 }
 function flush(serialized?: string) {
   if (loading || readOnly || blocked || composing || !editor) return
+  openingConversionGuard=undefined
   const serializedValue = text(serialized)
   if(mode!=='sv'&&(emptyTaskProofFailed||emptyTaskSerializationUnsafe)){protectEmptyTasks();permissions();return}
   // Merely opening, leaving or saving a normalized preview is not an edit.
@@ -785,12 +790,14 @@ function permissions() {
   nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||loading||composing)
 }
 function protectEmptyTasks(){
+  openingConversionGuard=undefined
   blocked=true;guard.replaceChildren()
   const note=document.createElement('span')
   note.textContent='无法安全保留空任务列表，已保护原文。请切换分屏预览直接编辑原文。'
   guard.append(note)
 }
 function compareConversion(before: string, after: string) {
+  openingConversionGuard=undefined
   blocked = before !== after
   guard.replaceChildren()
   if (!blocked) return
@@ -807,6 +814,7 @@ function compareConversion(before: string, after: string) {
   accept.textContent = '允许转换'
   if(ambiguousTableEdit)summary.textContent='无法准确匹配编辑前后的表格，原文已保留。查看格式差异'
   accept.onclick = () => {
+    openingConversionGuard=undefined
     if(ambiguousTableEdit && editor && mode!=='sv')tableLayout=rememberTables(after,editor.getValue(),tableNodes(),mode==='ir')
     ambiguousTableEdit=false;blocked=false;permissions();flush()
   }
@@ -985,6 +993,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   headingAliases.clear()
   headingBaselineCache.baseline=undefined
   openingConversion = undefined
+  openingConversionGuard=undefined
   emptyTaskProofFailed=false;emptyTaskSerializationUnsafe=false
   mode = state.mode
   document.documentElement.dataset.mode=mode
@@ -1038,7 +1047,11 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
           openingConversion={original:source,normalized}
           blocked=false
           guard.replaceChildren()
-        }else compareConversion(source,normalized)
+        }else{
+          compareConversion(source,normalized)
+          if(blocked&&!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe)
+            openingConversionGuard={epoch,revision:sourceRevision}
+        }
         permissions()
         const current = editor.vditor[mode]!.element
         current.scrollTop = ratio * Math.max(0, current.scrollHeight - current.clientHeight)
@@ -1140,7 +1153,10 @@ window.addEventListener('message', e => {
       // property edit before acknowledging, on the same ordered port.
       try{
         if(!loading&&!blocked&&!composing&&editor&&!readOnly){commitCodeLanguageDraft();flush()}
-        channel.postMessage({type:'checkpoint',id:data.id,ok:!!editor&&!loading&&!blocked&&!composing})
+        const protectedImageProposal=blocked&&!readOnly&&!reading&&typeof data.imageReferenceBase==='string'&&
+          data.imageReferenceBase===source&&openingConversionGuard?.epoch===epoch&&
+          openingConversionGuard.revision===sourceRevision
+        channel.postMessage({type:'checkpoint',id:data.id,ok:!!editor&&!loading&&!composing&&(!blocked||protectedImageProposal)})
       }catch(error){report(error);channel.postMessage({type:'checkpoint',id:data.id,ok:false})}
     } else if (data.type === 'appearance') {
       if(data.widthOnly===true){presentation.setWidthPercent(data.documentWidthPercent);return}
