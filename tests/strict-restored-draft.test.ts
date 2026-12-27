@@ -177,3 +177,48 @@ test('preview or abandoned cleanup does not delete; lost lease and invalid stric
  expect((await readDrafts(call,url))[0]).toMatchObject({branch,editSeq:1,text:snap.text})
  expect((await call('/operations/'+original.requestId)).statusCode).toBe(404)
 }),12000)
+
+// R4: exercise the exact server-side protocol consumed by the new R3
+// checkpoint reconciliation, including an intentionally unsubmitted second
+// request. These are actual SQLite/NTFS/API results, not a browser mock or
+// a claim that dropping a client response itself exercised the network.
+test.each(['draft','recovery'] as const)('confirmed %s checkpoint ceiling fences late writes and never consumes a different or higher row',async(kind)=>fixture(async({call,reconnect,file})=>{
+ const url=await endpoint(call),other=await endpoint(call,'Other.md'),snap=(await call(url)).json(),otherSnap=(await call(other)).json(),before=await getStamp(file)
+ const origin='reviewed-origin',active='separate-activity',sibling='independent'
+ const activeURL=url+'/drafts/'+active
+ const seed=(branch:string,text:string,seq:number,which:'draft'|'recovery'=kind)=>call(url+'/drafts/'+branch,'PUT',draft(snap,text,seq,which))
+ expect((await seed(origin,snap.text,3)).json().saved).toBe(true)
+ expect((await seed(sibling,'independent work',9)).json().saved).toBe(true)
+ expect((await call(other+'/drafts/'+active,'PUT',draft(otherSnap,'same branch in another document',5,kind))).json().saved).toBe(true)
+ // First write really commits; the hypothetical caller loses its response.
+ await seed(active,'first checkpoint',1)
+ await reconnect()
+ const seen=(await readDrafts(call,url)).find((d:any)=>d.branch===active)
+ expect(seen).toMatchObject({branch:active,kind,editSeq:1,text:'first checkpoint',baseRev:snap.baseRev,baseText:snap.text})
+ // The hypothetical second transmission did not reach the server; merely
+ // reading a missing branch or an older row is never a receipt for seq2.
+ const afterMissingTransmission=await readDrafts(call,url)
+ expect(afterMissingTransmission.find((d:any)=>d.branch===active)).toEqual(seen)
+ expect(afterMissingTransmission.find((d:any)=>d.branch==='never-submitted')).toBeUndefined()
+ expect(afterMissingTransmission.find((d:any)=>d.branch===origin)).toMatchObject({text:snap.text,editSeq:3})
+ // A second durable checkpoint arrives after the observation. The old
+ // confirmed limit must refuse it even if local Undo also happens to be 2.
+ expect((await seed(active,'new session checkpoint',2)).json().saved).toBe(true)
+ const oldBound=await call(activeURL,'DELETE',{editSeq:seen.editSeq})
+ expect(oldBound.statusCode,oldBound.body).toBe(409);expect(oldBound.json().code).toBe('DRAFT_CHANGED')
+ expect((await seed(active,'different content at same sequence',2)).json()).toMatchObject({saved:false,status:'conflict',editSeq:2})
+ const newest=(await readDrafts(call,url)).find((d:any)=>d.branch===active)
+ expect(newest).toMatchObject({text:'new session checkpoint',editSeq:2,kind})
+ // Re-observing the actual, reviewed second checkpoint proves only that
+ // branch/seq. Two identical non-exact deletes remain safely idempotent.
+ for(let i=0;i<2;i++)expect((await call(activeURL,'DELETE',{editSeq:newest.editSeq})).statusCode).toBe(200)
+ for(const seq of [1,2])expect((await seed(active,seq===1?'first checkpoint':'new session checkpoint',seq)).json().status).toBe('stale')
+ const remaining=await readDrafts(call,url)
+ expect(remaining).toEqual(expect.arrayContaining([expect.objectContaining({branch:origin,text:snap.text,editSeq:3}),expect.objectContaining({branch:sibling,text:'independent work',editSeq:9})]));expect(remaining).toHaveLength(2)
+ expect((await readDrafts(call,other))[0]).toMatchObject({branch:active,text:'same branch in another document',editSeq:5,kind})
+ // A new grant can consume ONLY the separately reviewed source, once.
+ const grant=await lease(call,url),request=confirm(snap,grant,origin,3)
+ const result=await call(url+'/content','PUT',request);expect(result.statusCode,result.body).toBe(200);expect(result.json()).toMatchObject({unchanged:true,baseRev:snap.baseRev})
+ expect((await readDrafts(call,url)).map((d:any)=>d.branch)).toEqual([sibling])
+ expect(await getStamp(file)).toEqual(before);expect((await call(url+'/history')).json()).toEqual([])
+}),20000)

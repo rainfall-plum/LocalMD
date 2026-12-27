@@ -22,7 +22,9 @@ const cases=[
  {id:'activity-race-undo-seq',policy:'draft',kind:'draft',equal:true,other:true,raceSeq:2},
  {id:'activity-race-higher-seq',policy:'draft',kind:'draft',equal:true,other:true,raceSeq:4},
  {id:'activity-recovery-undo',policy:'direct',kind:'recovery',equal:true,other:true},
- {id:'activity-recovery-ack-lost-undo',policy:'direct',kind:'recovery',equal:true,other:true,dropAck:true}
+ {id:'activity-recovery-ack-lost-undo',policy:'direct',kind:'recovery',equal:true,other:true,dropAck:true},
+ {id:'activity-two-dropped-acks',policy:'draft',kind:'draft',equal:true,other:true,doubleDrop:true},
+ {id:'activity-missing-at-readback',policy:'direct',kind:'recovery',equal:true,other:true,missing:true}
 ]
 const selected=process.argv.slice(2)
 assert(selected.every(id=>cases.some(c=>c.id===id)),'unknown test case')
@@ -62,7 +64,7 @@ try{
    await ctx.route(u=>/^https?:/.test(u.href)&&u.origin!==svc.origin,r=>{report.external.push(r.request().url());return r.abort()})
    await ctx.addInitScript(()=>{if(self===parent)localStorage.setItem('localmd.ui.startup','"blank"')})
    p.setDefaultTimeout(8500);p.on('pageerror',e=>report.errors.push(e.message))
-   p.on('request',q=>{const u=new URL(q.url());if(u.pathname.startsWith('/api/docs/'+c.docId)&&(q.method()==='PUT'||q.method()==='DELETE')){const b=q.postDataJSON();rec.requests.push({path:u.pathname,method:q.method(),seq:b?.editSeq,branch:b?.branch,kind:b?.kind,text:b?.text,unchangedOnly:b?.unchangedOnly,baseRev:b?.baseRev,requestId:b?.requestId})}})
+   p.on('request',q=>{const u=new URL(q.url());if(u.pathname.startsWith('/api/docs/'+c.docId)&&(q.method()==='PUT'||q.method()==='DELETE')){const b=q.postDataJSON();rec.requests.push({at:Date.now(),path:u.pathname,method:q.method(),seq:b?.editSeq,branch:b?.branch,kind:b?.kind,text:b?.text,unchangedOnly:b?.unchangedOnly,baseRev:b?.baseRev,requestId:b?.requestId})}})
    const btn=n=>p.getByRole('button',{name:n,exact:true}),sv=p.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible'),ready=()=>p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
    const snap=async()=>{const r=await p.request.get(svc.origin+'/api/docs/'+c.docId);try{assert.equal(r.status(),200);return await r.json()}finally{await r.dispose()}}
    const history=async()=>{const r=await p.request.get(svc.origin+'/api/docs/'+c.docId+'/history');try{assert.equal(r.status(),200);return await r.json()}finally{await r.dispose()}}
@@ -90,6 +92,35 @@ try{
    await wait(async()=>await sv.inputValue()===changed,'restored editor content')
    rec.afterRestore={button:await state().innerText(),disabled:await state().isDisabled(),rows:await rows()}
    assert(!rec.afterRestore.disabled);assert.deepEqual(rec.afterRestore.rows,rec.before)
+   // Additional transport boundaries: track the actual browser GET (not the
+   // fixture's independent snapshot observations) when undo needs evidence.
+   const droppedVersions=new Map(),snapshotReads=[]
+   let readbackMark=0
+   let routeError
+   if(c.doubleDrop||c.missing){
+    p.on('response',async r=>{
+     if(r.request().method()!=='GET'||new URL(r.url()).pathname!=='/api/docs/'+c.docId)return
+     const read={status:r.status(),at:Date.now()}
+     snapshotReads.push(read)
+     if(read.status===200)try{read.rows=(await r.json()).drafts.map(d=>({branch:d.branch,editSeq:d.editSeq,text:d.text}))}catch{}
+    })
+    await p.route(u=>u.pathname.startsWith('/api/docs/'+c.docId+'/drafts/'),async route=>{
+     if(route.request().method()!=='PUT')return route.continue()
+     const b=route.request().postDataJSON()
+     let actual
+     try{
+      if(!droppedVersions.has(b.editSeq)){
+       if(!c.missing){
+        actual=await route.fetch()
+        assert.equal(actual.status(),200);const result=await actual.json()
+        assert(result.saved&&result.editSeq===b.editSeq)
+       }
+       droppedVersions.set(b.editSeq,{seq:b.editSeq,text:b.text,kind:b.kind??'draft',committed:!c.missing,path:route.request().url().split('/').at(-1)})
+      }
+      await route.abort('failed')
+     }catch(e){routeError=e;await route.abort().catch(()=>{})}finally{await actual?.dispose()}
+    })
+   }
    // Lost acknowledgement is a genuine server commit, fetched through the
    // browser route and dropped before delivering the real response.
    let dropped=false
@@ -101,10 +132,44 @@ try{
     return route.continue()
    })
    await sv.click();await p.keyboard.press('Control+End');await p.keyboard.type('X')
-   const edited=await sv.inputValue();assert.notEqual(edited,changed)
+   let edited=await sv.inputValue();assert.notEqual(edited,changed)
+   if(c.missing){
+    await wait(()=>{if(routeError)throw routeError;return droppedVersions.size>0},'recovery request blocked before dispatch',24000)
+    await p.getByText(/恢复副本未保存/).first().waitFor()
+    rec.ackInjection=[...droppedVersions.values()]
+    assert.deepEqual(await rows(),rec.before,'the private recovery request truly never committed')
+    const reads=snapshotReads.length
+    await p.keyboard.press('Control+z')
+    await wait(async()=>await sv.inputValue()===changed,'native undo after unsubmitted checkpoint')
+    await p.keyboard.press('Control+s')
+    await wait(async()=>await state().innerText()==='等待处理'&&snapshotReads.length>reads,'missing real readback must not report synchronized')
+    const retryReads=snapshotReads.length
+    await p.keyboard.press('Control+s')
+    await wait(async()=>await state().innerText()==='等待处理'&&snapshotReads.length>retryReads,'repeat explicit attempt must independently read and not claim saved')
+    await wait(()=>snapshotReads.slice(reads).some(r=>r.status===200&&r.rows?.every(d=>d.branch==='chosen-branch'||d.branch==='other-branch')),'real authenticated browser GET did not show the missing branch')
+    rec.final=await rows();rec.snapshotReads=snapshotReads;rec.buttonAfter=await state().innerText()
+    assert.deepEqual(rec.final,rec.before,'unknown missing checkpoint leaves selected and sibling records')
+    assert.equal(rec.requests.filter(w=>w.path.endsWith('/content')||w.method==='DELETE').length,0,'missing recovery readback cannot delete or submit strict source')
+    assert.deepEqual(await stamp(c.id),rec.diskBefore);assert.deepEqual(await history(),rec.historyBefore)
+    assert(!await state().isDisabled(),'operator must still be able to retry')
+    if(routeError)throw routeError
+    rec.ok=true;continue
+   }
    await wait(async()=> (await rows()).drafts.some(r=>r.branch!=='chosen-branch'&&r.branch!=='other-branch'&&r.text===edited),'new active checkpoint persisted',25000)
+   if(c.doubleDrop){
+    await wait(()=>{if(routeError)throw routeError;return droppedVersions.size===1},'first actual drop acknowledged by fixture')
+    await wait(async()=>await state().innerText()==='等待处理','first dropped receipt visible')
+    await sv.focus();await p.keyboard.press('Control+End');await p.keyboard.type('Y')
+    const firstEdited=edited;edited=await sv.inputValue();assert.equal(edited,firstEdited+'Y')
+    await wait(async()=>{if(routeError)throw routeError;return droppedVersions.size>=2&&(await rows()).drafts.some(r=>r.branch!=='chosen-branch'&&r.branch!=='other-branch'&&r.text===edited)},'second distinct committed draft acknowledgement lost',12000)
+    await wait(async()=>await state().innerText()==='等待处理','second dropped receipt visible')
+    const failures=[...droppedVersions.values()]
+    assert.equal(failures.length,2);assert(failures.every(v=>v.committed&&v.kind==='draft'))
+    assert.equal(failures[0].path,failures[1].path);assert(failures[1].seq>failures[0].seq)
+    rec.ackInjection=failures
+   }
    rec.dirtyRecord=(await rows()).drafts.find(r=>r.branch!=='chosen-branch'&&r.branch!=='other-branch')
-   assert.equal(rec.dirtyRecord.editSeq,1)
+   assert.equal(rec.dirtyRecord.editSeq,c.doubleDrop?2:1)
    assert.equal(rec.dirtyRecord.kind,c.policy==='direct'?'recovery':'draft')
    if(c.dropAck){
     await wait(()=>dropped,'actual recovery commit acknowledgement dropped')
@@ -126,7 +191,12 @@ try{
     }
     return route.continue()
    })
-   await p.keyboard.press('Control+z')
+   if(c.doubleDrop){
+    readbackMark=snapshotReads.length
+    const old=await sv.inputValue();await p.keyboard.press('Control+z')
+    await wait(async()=>await sv.inputValue()!==old,'first actual undo')
+    if(await sv.inputValue()!==changed)await p.keyboard.press('Control+z')
+   }else await p.keyboard.press('Control+z')
    await wait(async()=>await sv.inputValue()===changed,'native undo original')
    rec.stateAfterUndo=await state().innerText()
    if(c.refuse||c.raceSeq){
@@ -165,7 +235,12 @@ try{
    const strict=rec.requests.filter(w=>w.path.endsWith('/content'));assert.equal(strict.length,1)
    assert.equal(strict[0].branch,'chosen-branch');assert.equal(strict[0].seq,3);assert.equal(strict[0].unchangedOnly,true)
    const deletes=rec.requests.filter(w=>w.path===activePath&&w.method==='DELETE')
-   assert(deletes.length>=1);assert(deletes.every(w=>w.seq===1),'only confirmed checkpoint seq is deletable')
+   assert(deletes.length>=1);assert(deletes.every(w=>w.seq===rec.dirtyRecord.editSeq),'only confirmed checkpoint seq is deletable')
+   if(c.doubleDrop){
+    rec.snapshotReads=snapshotReads
+    if(routeError)throw routeError
+    await wait(()=>snapshotReads.slice(readbackMark).some(r=>r.status===200&&r.at<=deletes[0].at&&r.rows?.some(d=>d.branch===rec.dirtyRecord.branch&&d.editSeq===rec.dirtyRecord.editSeq&&d.text===rec.dirtyRecord.text)),'actual browser GET must observe the latest committed body before deleting it')
+   }
    await p.reload();await ready();await p.waitForFunction(id=>document.title===id,c.id)
    rec.afterReload=await rows();assert.deepEqual(rec.afterReload.drafts,rec.final.drafts)
    rec.ok=true
