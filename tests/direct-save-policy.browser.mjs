@@ -14,7 +14,7 @@ import {fixtureConfig,confirmClosed} from './frontend-release-evidence.mjs'
 
 assert.equal(process.platform,'win32','requires real Windows NTFS and Chrome')
 const root=await fs.realpath(os.tmpdir()),tmp=await fs.mkdtemp(path.join(root,'LocalMD-direct-save-qa-')),notes=path.join(tmp,'notes')
-const names=['base','receipt-success','receipt-defense','manual','auto','external','identity','lease','lease-next','fault','fault-next','migration-a','migration-b']
+const names=['base','receipt-success','receipt-defense','smoke','manual','auto','external','identity','lease','lease-next','fault','fault-next','migration-a','migration-b']
 const originals=Object.fromEntries(names.map(n=>[n,'# '+n+'\n\nORIGINAL '+n+' A\n']))
 const file=n=>path.join(notes,n+'.md')
 const bytes=text=>Buffer.from('\ufeff'+text.replaceAll('\n','\r\n'))
@@ -22,7 +22,7 @@ const digest=b=>createHash('sha256').update(b).digest('hex')
 const sample=async n=>{const b=await fs.readFile(file(n)),s=await fs.stat(file(n),{bigint:true});return {hash:digest(b),mtimeNs:String(s.mtimeNs),bytes:b.length,ino:String(s.ino),birthtimeNs:String(s.birthtimeNs)}}
 const report={chrome:'',groups:[],http:[],pageErrors:[],external:[],cleanup:{},injections:[]},gates=[]
 const pairs=new WeakMap()
-const plans=['baseline','receipt-success','receipt-defense','manual','auto','external','identity','lease','fault','migration']
+const plans=['baseline','receipt-success','receipt-defense','smoke','manual','auto','external','identity','lease','fault','migration']
 const args=process.argv.slice(2),run=args.length?args:plans
 assert(run.every(g=>plans.includes(g)),'unknown acceptance group')
 let svc,browser,context,port
@@ -284,7 +284,15 @@ try{
    }
    await policy(p,'direct',{trigger:scenario==='auto'?'auto':'manual'})
    const n=scenario,id=await open(p,n),before=await sample(n),mark=report.http.length
-   if(scenario==='manual'){
+   if(scenario==='smoke'){
+    const next=await append(p,'QUICK DIRECT SMOKE')
+    await sleep(1200);assert.deepEqual(await sample(n),before)
+    assert.equal(writes(id,mark).length,0);assert.equal(drafts(id,mark).length,0)
+    const saved=await exactSave(p,id,n,next)
+    assert.equal(writes(id,mark).length,1);assert.equal(drafts(id,mark).length,0)
+    assert.equal((await snapshot(p,id)).drafts.length,0)
+    group('quick direct manual explicit disk save without normal draft or recovery',saved)
+   }else if(scenario==='manual'){
     const next=await append(p,'LONG UNSAVED'),inputDone=Date.now()
     await sleep(1400);assert.equal(drafts(id,mark).length,0,'direct manual ordinary hot path wrote private data');assert.equal(writes(id,mark).length,0);assert.deepEqual(await sample(n),before)
     await until(()=>drafts(id,mark).some(r=>r.status===200&&kind(r)==='recovery'),'15s recovery ACK absent',22000)
