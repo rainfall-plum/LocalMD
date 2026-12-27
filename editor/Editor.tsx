@@ -62,8 +62,10 @@ function editorState(p:EditorProps,value?:string,snapshot?:HostHistorySnapshot){
   const history=historySignal(snapshot??p.history)
   const command=(snapshot??p.history)?.toc
   const toc=value!==undefined&&command?.next===value&&command.seq===history?.seq&&command.domain===history?.domain?command:undefined
+  const image=(snapshot??p.history)?.imageReference
+  const imageReference=value!==undefined&&image?.next===value&&image.seq===history?.seq&&image.domain===history?.domain?image:undefined
   return {type:'state',mode:p.mode,readOnly:p.readOnly||snapshot?.editorEditable===false,
-    allowMarkdownConversion:p.allowMarkdownConversion,value,history,toc}
+    allowMarkdownConversion:p.allowMarkdownConversion,value,history,toc,imageReference}
 }
 
 // A fresh browsing context prevents a slow response or undo stack from crossing documents.

@@ -84,7 +84,9 @@ describe('native source shadow',()=>{
   const next=src(b.source,2,'ir',2);h.segment(next)
   expect(h.missedCrossUndo(next)).toBe(true)
   expect(h.missedCrossUndo(next)).toBe(false)
-  h.seed('new-domain',next);expect(h.missedCrossUndo(next)).toBe(false)
+  const returned=src(b.source,2,a.mode,3);h.segment(returned)
+  expect(h.missedCrossUndo(returned)).toBe(true);expect(h.missedCrossUndo(returned)).toBe(false)
+  h.seed('new-domain',returned);expect(h.missedCrossUndo(returned)).toBe(false)
  })
  it('an actual list command push is independent and only matching native apply can restore its proven caret',()=>{
   const restored:Array<{selection:unknown;source:string}>=[]

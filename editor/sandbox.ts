@@ -44,8 +44,8 @@ import type {NativeHistoryDirection,NativeHistoryReceipt,NativeHistoryState} fro
 
 type HistoryAuthority=Readonly<{domain:string;seq:number;editable:boolean;requestFloor:number}>
 type HistoryReplayReceipt=HistoryAuthority & {type:'historyReceipt';requestId:number;accepted:boolean;text:string;reason?:string}
-type TocCommand=Readonly<{domain:string;seq:number;before:string;next:string}>
-type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string;history?:HistoryAuthority;toc?:TocCommand }
+type HostSourceCommand=Readonly<{domain:string;seq:number;before:string;next:string}>
+type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string;history?:HistoryAuthority;toc?:HostSourceCommand;imageReference?:HostSourceCommand }
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string> & {SetHeadingID(enabled:boolean):void}
 const bridge = window as Window & typeof globalThis & {
@@ -641,7 +641,7 @@ function historyBoundary(owner:object,direction:NativeHistoryDirection,state:Nat
   const prepared=historyShadow.prepare(direction,historySource())
   if(!prepared?.ok){
     if(direction==='undo'&&prepared?.reason==='noUndo'&&historyShadow.missedCrossUndo(historySource()))
-      editor?.tip('\u90e8\u5206\u7f16\u8f91\u65e0\u6cd5\u786e\u8ba4\u8de8\u6a21\u5f0f\u9009\u533a\uff0c\u672c\u6b21\u64a4\u9500\u672a\u6267\u884c\uff0c\u539f\u6587\u672a\u4fee\u6539\u3002',4200)
+      editor?.tip('无法确认切换模式前的选区，不能撤销这一步，即使回到原模式也是如此。文档未改变。',4800)
     return
   }
   const plan=prepared.plan
@@ -918,6 +918,31 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
     if(permissionChanged)refreshHistory()
     return
   }
+  // This is the exact, checkpointed change the gallery proposed. Do not
+  // destroy the native undo stack for it. Arbitrary host updates (disk,
+  // lease, conflict, etc.) remain hard history boundaries.
+  const image=state.imageReference
+  const imageCommand=!!image&&!forceAuthority&&!domainChanged&&!replay&&state.mode===mode&&
+    !state.readOnly&&nextAuthority?.editable===true&&image.domain===nextAuthority.domain&&image.seq===nextAuthority.seq&&
+    image.before===source&&image.next===state.value&&image.before!==image.next
+  if(imageCommand&&image&&editor&&historyEditable()){
+    const current=editor,v=current.vditor
+    // A complex document might be displayable only through a lossy rich
+    // projection. In that case keep the host's *exact* source and remount
+    // normally; never make an unproved conversion into an undo step.
+    const exactView=(value:string)=>text()===value&&(headingAliases.get(value)??(openingConversion?.normalized===value?openingConversion.original:value))===value
+    if(exactView(source)&&!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe){
+      const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+      undo.takePending?.(mode);undo.addToUndoStack(v)
+      current.setValue(image.next,false)
+      if(exactView(image.next)&&!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe){
+        adoptSource(image.next);historyAuthority=nextAuthority;allowMarkdownConversion=state.allowMarkdownConversion===true
+        historyRequestId=Math.max(historyRequestId,nextAuthority!.requestFloor)
+        undo.takePending?.(mode);undo.addToUndoStack(v)
+        historyFlush();refreshHistory();return
+      }
+    }
+  }
   const continuation=!forceAuthority&&!domainChanged&&(state.value===undefined||state.value===source)
   if (continuation) {
     flush()
@@ -1021,6 +1046,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
         if(reading)syncReader()
         presentation.ready()
         nativePopovers.decorate()
+        if(image&&state.value===image.next&&!forceAuthority&&!domainChanged&&!replay)editor.tip('图片引用已应用。当前文档无法无损记录这一步的撤销；请在分屏中核对后保存。',5200)
         nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||composing)
         if(replay&&replay.mode===mode&&!latestState&&historyEditable()){
           if(!restoreSelectionWitness(mode,current,source,replay.plan.selection)){

@@ -4,6 +4,7 @@ import { AlertTriangle, ArchiveRestore, ArrowDown, Check, Copy as CopyIcon, File
 import { api, dateTime, message, nameOf, sizeOf, timestamp, type Version } from './api'
 import { imageTargets, replaceImage } from './imageRefs'
 import { useGalleryImages } from './useGalleryImages'
+import { checkpointEditor } from './BufferDoc'
 import { type BufferDoc, workspace as ws } from './workspace'
 import { CopyPath, copyValue, nativePath } from './filePaths'
 
@@ -315,7 +316,21 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
     returnTo.current = undefined
     if (origin) (origin.from === 'proposal' ? proposalButtons : thumbs).current.get(origin.path)?.focus()
   }, [preview, proposal])
+  const applying = useRef(false)
   const staleProposal = !!proposal && proposal.base !== doc.text
+  async function applyImageReference(button:HTMLButtonElement){
+    if(applying.current||!proposal)return
+    applying.current=true
+    try{
+      const active=doc===ws.active,domain=doc.historySnapshot().domain
+      if(active)await checkpointEditor(doc.id)
+      if(!button.isConnected)return // proposal closed while the frame was flushing
+      if((doc===ws.active)!==active||!ws.tabs.includes(doc)||!doc.editable||doc.text!==proposal.base||
+          doc.historySnapshot().domain!==domain)throw Error('编辑区内容或权限已变化，请返回并重新生成差异。')
+      doc.edit(proposal.next,true,active?'imageReference':undefined);onDismiss()
+      if(!active)ws.notify('图片引用已应用到所选标签。该标签没有活动编辑器，这一步不能使用 Ctrl+Z 撤销。')
+    }catch(e){setError(message(e))}finally{applying.current=false}
+  }
   return <Panel motionKey={preview ? 'preview' : proposal ? 'proposal' : 'gallery'} wide={!!preview || !!proposal || paths.length > 2} lightDismiss={!proposal} onDismiss={preview ? closePreview : proposal ? leaveProposal : onDismiss}
     title={<><Images size={19} /> {preview ? '图片预览' : proposal ? '确认图片引用' : '文档图片'}</>}
     subtitle={preview?.path ?? proposal?.path ?? doc.label}
@@ -352,7 +367,7 @@ export function ImageLibrary({ doc, onDismiss=dismiss }: { doc: BufferDoc; onDis
       secondary={preview && <button ref={zoomToggle} className="plain" aria-pressed={actualSize} onClick={() => setActualSize(!actualSize)}>{actualSize ? '适应窗口' : '查看原始尺寸'}</button>}>
       <button ref={proposalBack} className="plain" onClick={() => preview ? closePreview() : proposal ? leaveProposal() : onDismiss()}>{preview ? '返回图片列表' : proposal ? '返回图片列表' : '关闭'}</button>
       {proposal && <button className="primary" disabled={!doc.editable || staleProposal}
-        onClick={() => { doc.edit(proposal.next, true); onDismiss() }}>应用到编辑区</button>}
+        onClick={event => void applyImageReference(event.currentTarget)}>应用到编辑区</button>}
     </PanelActions>
   </Panel>
 }

@@ -17,7 +17,7 @@ export class HistoryShadow {
  private push?:Snapshot
  private apply?:{plan?:HistoryPlan;source:Source;receipt:Apply;finished:boolean}
  private domain?:string
- private missedUndo?:{epoch:number;crossed:boolean;shown:boolean}
+ private missedUndo?:{epoch:number;crossed:boolean;shownEpoch?:number}
  state(){return this.domain?this.ledger.state():undefined}
  seed(domain:string|undefined,src:Source){
   this.clearObservation();this.domain=domain;this.missedUndo=undefined
@@ -30,7 +30,7 @@ export class HistoryShadow {
  barrier(src:Source,reason:string){
   const current=this.state();this.clearObservation()
   if(!current)return
-  if(current.source!==src.source)this.missedUndo={epoch:src.epoch,crossed:false,shown:false}
+  if(current.source!==src.source)this.missedUndo={epoch:src.epoch,crossed:false}
   const r=this.ledger.barrier(current,src.source,src.sourceRevision,reason)
   if(!r.ok)this.ledger.seed(src.source,src.sourceRevision,current.domain)
  }
@@ -142,13 +142,13 @@ export class HistoryShadow {
   // otherwise await the existing afterRender canonical flush.
   if(src.source!==a.source.source||src.sourceRevision!==a.source.sourceRevision)this.finishApply(src)
  }
- // Inform once only about an actually unrecorded source change that
+ // Inform once per mount about an actually unrecorded source change that
  // precedes this mount. A fresh document, ordinary stack bottom, no-op,
  // expired authority and a same-mount native boundary remain silent.
  missedCrossUndo(src:Source):boolean{
   const s=this.state(),missed=this.missedUndo
-  if(!s||s.canUndo||s.source!==src.source||s.sourceRevision!==src.sourceRevision||!missed?.crossed||missed.shown)return false
-  missed.shown=true;return true
+  if(!s||s.canUndo||s.source!==src.source||s.sourceRevision!==src.sourceRevision||!missed?.crossed||missed.shownEpoch===src.epoch)return false
+  missed.shownEpoch=src.epoch;return true
  }
  recordHostToc(before:Source,after:Source,actual:HistorySelection):boolean{
   const current=this.state()

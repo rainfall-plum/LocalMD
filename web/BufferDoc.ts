@@ -15,8 +15,8 @@ const unknownHistoryCheck:HistoryCheckReason={kind:'unknown'}
 
 // Only this opaque UUID and local sequence counters cross the opaque editor
 // frame. Do not export lease tokens, branch IDs, or disk revision identities.
-export type HostTocWitness=Readonly<{domain:string;seq:number;before:string;next:string}>
-export type HostHistoryState=Readonly<{domain:string;seq:number;editable:boolean;requestFloor:number;toc?:HostTocWitness}>
+export type HostSourceCommandWitness=Readonly<{domain:string;seq:number;before:string;next:string}>
+export type HostHistoryState=Readonly<{domain:string;seq:number;editable:boolean;requestFloor:number;toc?:HostSourceCommandWitness;imageReference?:HostSourceCommandWitness}>
 export type HostHistorySnapshot=HostHistoryState & Readonly<{text:string;editorEditable:boolean}>
 export type HostHistoryRequest=Readonly<{domain:string;requestId:number;before:string;next:string}>
 export type HostHistoryReceipt=HostHistoryState & Readonly<{requestId:number;accepted:boolean;text:string;reason?:string}>
@@ -85,11 +85,12 @@ export class BufferDoc {
   private pendingHistoryCheck?:HistoryCheckReason
   private runningHistoryCheck?:HistoryCheckReason
   private historyLastEvent?:{instanceId:string;seq:number}
-  private tocWitness?:HostTocWitness
+  private imageReferenceWitness?:HostSourceCommandWitness
+  private tocWitness?:HostSourceCommandWitness
   private pendingToc?:{domain:string;completion:Promise<boolean>;settle:(accepted:boolean)=>void}
   get tocInProgress(){return !!this.pendingToc}
   private resetHistoryDomain(){
-    this.tocWitness=undefined
+    this.tocWitness=undefined;this.imageReferenceWitness=undefined
     // A command accepted under an older lease/document generation cannot
     // make a waiting explicit save write the newly authoritative buffer.
     const pending=this.pendingToc;this.pendingToc=undefined;pending?.settle(false)
@@ -210,7 +211,7 @@ export class BufferDoc {
       !workspace.eventStreamInterrupted&&!workspace.eventSessionExpired&&!this.readError&&
       !this.historyReviewPending&&!this.historyLeaseUncertain&&
       this.verifiedHistoryCheck(this.runningHistoryCheck)&&this.verifiedHistoryCheck(this.pendingHistoryCheck)
-    return {domain:this.historyDomainId,seq:this.seq,editable,requestFloor:this.historyRequestFloor,text:this.text,editorEditable,toc:this.tocWitness}
+    return {domain:this.historyDomainId,seq:this.seq,editable,requestFloor:this.historyRequestFloor,text:this.text,editorEditable,toc:this.tocWitness,imageReference:this.imageReferenceWitness}
   }
   private knownRevision(rev=this.currentDisk.baseRev):HistoryCheckReason{return {kind:'revision',domain:this.historyDomainId,rev}}
   private verifiedHistoryCheck(reason:HistoryCheckReason|undefined){
@@ -693,9 +694,11 @@ export class BufferDoc {
     workspace.update()
     return {current,finish}
   }
-  edit(value: string, pause = false, hostCommand?:'toc') {
+  edit(value: string, pause = false, hostCommand?:'toc'|'imageReference') {
     if (!this.editable || value === this.text) return
-    this.tocWitness=hostCommand==='toc'?{domain:this.historyDomainId,seq:this.seq+1,before:this.text,next:value}:undefined
+    const command=hostCommand?{domain:this.historyDomainId,seq:this.seq+1,before:this.text,next:value}:undefined
+    this.tocWitness=hostCommand==='toc'?command:undefined
+    this.imageReferenceWitness=hostCommand==='imageReference'?command:undefined
     this.text = value
     this.seq++
     this.paused = pause
