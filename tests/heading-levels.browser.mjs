@@ -106,6 +106,7 @@ try{
   for(const [mode] of modes)await writeFile(path.join(notes,mode+'.md'),bytes(original))
   await writeFile(path.join(notes,'mixed.md'),bytes('Left.\n\nSetext #\n---\n\n## Last\n\nTail.\n'))
   await writeFile(path.join(notes,'narrow.md'),bytes(original))
+  await writeFile(path.join(notes,'sv-clean.md'),bytes(demoted))
   await writeFile(path.join(readonly,'read-only.md'),bytes(original))
   cfg.server.port=await new Promise((resolve,reject)=>{import('node:net').then(({createServer})=>{const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p))})})})
   service=await createServer(cfg);origin=await service.app.listen({port:cfg.server.port,host:'127.0.0.1'})
@@ -191,16 +192,44 @@ try{
   await open('sv');await choose('sv','分屏预览');const svFile=path.join(notes,'sv.md')
   const savedCopy=await readFile(svFile)
   await action('sv','promote','pointer');await expectLevels('sv',[1,1,2,5])
-  const failedRoute='**/api/docs/*/content';let failed=0
-  const deny=async r=>{if(r.request().method()==='PUT'){failed++;await r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'fixture write refused'})})}else await r.continue()}
-  await page.route(failedRoute,deny);await points('sv');const failure=page.waitForResponse(r=>r.status()===503&&r.request().method()==='PUT');await page.keyboard.press('Control+s');await failure;await page.waitForTimeout(500);await page.unroute(failedRoute,deny)
+  const failedRoute='**/api/docs/*/content';let failed=0,failedRequestId
+  const deny=async r=>{if(r.request().method()==='PUT'){failed++;failedRequestId=r.request().postDataJSON()?.requestId;await r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'fixture write refused'})})}else await r.continue()}
+  await page.route(failedRoute,deny);await points('sv')
+  const failure=page.waitForResponse(r=>r.status()===503&&r.request().method()==='PUT')
+  const unconfirmed=page.waitForResponse(r=>!!failedRequestId&&r.request().method()==='GET'&&new URL(r.url()).pathname==='/api/operations/'+failedRequestId)
+  await page.keyboard.press('Control+s');await failure
+  const lookup=await unconfirmed;assert.equal(lookup.status(),404);assert.equal((await lookup.json()).code,'UNKNOWN_OPERATION')
+  await page.waitForTimeout(500);await page.unroute(failedRoute,deny)
   assert.equal(failed,1);assert.deepEqual(await readFile(svFile),savedCopy)
   await action('sv','reset','pointer',true);await expectLevels('sv',[2,2,3,6]);assert.deepEqual(await readFile(svFile),savedCopy)
   mark('failed save does not advance accepted reset baseline')
-  // A clean external disk revision is accepted as the new reset baseline.
+
+  // An HTTP 503 with no confirmed operation receipt is not a clean buffer,
+  // even after resetting its displayed headings to the previous saved text.
+  await page.locator('section.banner').filter({hasText:'原文件保存结果待核对，当前内容仍保留。'}).waitFor()
   const externalText=demoted.replace('## Two','#### Two external')
-  await writeFile(svFile,bytes(externalText));await expectLevels('sv',[2,4,3,6])
-  await action('sv','promote','pointer');await expectLevels('sv',[1,3,2,5]);await action('sv','reset','pointer',true);await expectLevels('sv',[2,4,3,6]);assert.deepEqual(await readFile(svFile),bytes(externalText));mark('clean external revision resets to new baseline')
+  const actualBeforeExternal=await surface('sv').inputValue(),priorRequests=requests.length
+  assert.deepEqual(bytes(actualBeforeExternal),savedCopy)
+  const readExternal=page.waitForResponse(async r=>{
+    if(r.request().method()!=='GET'||!r.ok()||!/\/api\/docs\/[^/]+$/.test(new URL(r.url()).pathname))return false
+    try{return (await r.json()).text===externalText}catch{return false}
+  },{timeout:15000})
+  await writeFile(svFile,bytes(externalText));await readExternal
+  await page.locator('section.banner').filter({hasText:'检测到外部修改，已保留双方内容。'}).waitFor()
+  assert.equal(await surface('sv').inputValue(),actualBeforeExternal)
+  assert.deepEqual(await actualLevels('sv'),[2,2,3,6])
+  assert.deepEqual(await readFile(svFile),bytes(externalText));assert.equal(requests.length,priorRequests)
+  assert.ok(await page.locator('section.banner').filter({hasText:'原文件保存结果待核对，当前内容仍保留。'}).isVisible())
+  console.log('OBSERVED ambiguous 503 + unknown operation receipt + actual external GET -> explicit two-version conflict, retained local text, zero automatic original writes')
+  mark('unknown save after reset does not accept external revision blindly')
+  // A genuinely clean independent buffer must accept a new external reset baseline.
+  await open('sv-clean');await choose('sv','分屏预览')
+  const cleanFile=path.join(notes,'sv-clean.md')
+  await expectLevels('sv',[2,2,3,6])
+  assert.equal(await page.locator('section.banner').filter({hasText:'原文件保存结果待核对，当前内容仍保留。'}).isVisible(),false)
+  await writeFile(cleanFile,bytes(externalText));await expectLevels('sv',[2,4,3,6])
+  await action('sv','promote','pointer');await expectLevels('sv',[1,3,2,5]);await action('sv','reset','pointer',true);await expectLevels('sv',[2,4,3,6]);assert.deepEqual(await readFile(cleanFile),bytes(externalText));mark('clean external revision resets to new baseline')
+
   await open('mixed');await choose('sv','分屏预览')
   await action('sv','demote','pointer',true)
   assert.equal(await surface('sv').inputValue(),'Left.\n\n### Setext # #\n\n### Last\n\nTail.\n')

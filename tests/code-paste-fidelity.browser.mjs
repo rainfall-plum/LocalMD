@@ -16,7 +16,7 @@ const cases = [
     ['WF', 'wysiwyg', 'fence', entities, true], ['IF', 'ir', 'fence', entities, true],
     ['PART', 'wysiwyg', 'fence', 'amp;', true, '&'], ['FOK', 'ir', 'fence', 'a & b; &notAnEntity;', false],
     ['WT', 'wysiwyg', 'code', 'A|B', false], ['IT', 'ir', 'code', 'A|B', true],
-    ['WP', 'wysiwyg', 'cell', 'A|B', true], ['IP', 'ir', 'cell', 'A|B', true],
+    ['WP', 'wysiwyg', 'cell', 'A|B', false], ['IP', 'ir', 'cell', 'A|B', false],
     ['WN', 'wysiwyg', 'cell', 'A\nB', false], ['IN', 'ir', 'cell', 'A\nB', false],
     ['WTXT', 'wysiwyg', 'outside', 'A|B', false], ['ITXT', 'ir', 'outside', 'A|B', false],
     ['ISE', 'ir', 'cell', 'A\\|B', false], ['WSE', 'wysiwyg', 'cell', 'A\\|B', false],
@@ -129,11 +129,52 @@ try {
             const writes = [];
             p.on('response', res => { if (res.request().method() === 'PUT' && res.url().endsWith('/content'))
                 writes.push(res.status()); });
+
+            // acdacef deliberately enabled lossless single-line plain-cell pipe
+            // replacement. The old WP/IP rejection case now exercises both a
+            // genuinely unsafe multiline pipe and the supported single-line form.
+            const plainCellPipe = id === 'WP' || id === 'IP';
+            const cellRows = () => active().locator('table').first().evaluate(t => [...t.rows].map(r => [...r.cells].map(c => c.textContent.replaceAll('\u200b', '').trim())));
+            const cellCaret = () => active().locator('table').first().evaluate(t => {
+                const n = getSelection().focusNode, e = n?.nodeType === 1 ? n : n?.parentElement, cell = e?.closest('td,th');
+                return cell?.closest('table') === t ? [cell.parentElement.rowIndex, cell.cellIndex] : null;
+            });
+            let beforeRows, expectedRows;
+            if (plainCellPipe) {
+                beforeRows = [['H', 'J'], ['LEFT MASK RIGHT', 'NEIGHBOR']];
+                expectedRows = [['H', 'J'], ['LEFT A\\|B RIGHT', 'NEIGHBOR']];
+                const oldStamp = (await fs.stat(file, {bigint:true})).mtimeNs;
+                assert.deepEqual(await cellRows(), beforeRows);
+                await edit(payload + '\nNEXT');
+                await frame().getByText('未更改原文：', { exact: false }).filter({ visible: true }).first().waitFor();
+                rec.protectedTip = await frame().locator('.vditor-tip:visible').allTextContents();
+                assert.equal(await active().evaluate(() => getSelection().toString()), 'MASK', 'blocked multiline edit changed selection');
+                assert.deepEqual(await cellRows(), beforeRows, 'blocked multiline edit changed cells');
+                assert.deepEqual(await fs.readFile(file), bom(raw));
+                assert.equal((await fs.stat(file,{bigint:true})).mtimeNs, oldStamp);
+                assert.deepEqual(writes, []);
+            }
+
             await edit(payload);
             await p.waitForTimeout(140);
             rec.tip = await frame().locator('.vditor-tip:visible').allTextContents();
             const events = await frame().evaluate(() => window.QACE || []);
             assert.ok(events.some(([name, trusted]) => name === 'paste' && trusted));
+
+            if (plainCellPipe) {
+                assert.equal(events.filter(([name, trusted]) => name === 'paste' && trusted).length, 2);
+                rec.afterRows = await cellRows();
+                assert.deepEqual(rec.afterRows, expectedRows);
+                assert.deepEqual(await cellCaret(), [1,0]);
+                assert.equal(await active().locator('table').count(), 1);
+                assert.deepEqual(await fs.readFile(file), bom(raw));assert.deepEqual(writes, []);
+                await p.keyboard.press('Control+z');await p.waitForTimeout(270);
+                rec.undoneRows = await cellRows();assert.deepEqual(rec.undoneRows, beforeRows);
+                await p.keyboard.press('Control+y');await p.waitForTimeout(270);
+                rec.redoneRows = await cellRows();assert.deepEqual(rec.redoneRows, expectedRows);
+                assert.deepEqual(await fs.readFile(file), bom(raw));assert.deepEqual(writes, []);
+            }
+
             const saved = async () => { const btn = p.getByRole('button', { name: /^保存原文件/ }).first(); await Promise.all([p.waitForResponse(v => v.request().method() === 'PUT' && v.url().endsWith('/content') && v.ok(), { timeout: 5500 }), btn.click({ timeout: 5000 })]); return fs.readFile(file); };
             const source = () => frame().locator('textarea.vditor-sv:visible');
             const replacement = targetType === 'code' || targetType === 'cell' ? payload.replaceAll('|', '\\|') : payload;
@@ -166,6 +207,22 @@ try {
             else {
                 first = await saved();
             }
+
+            if (plainCellPipe) {
+                const actual = first.toString('utf8').replace(/^\ufeff/, '').replaceAll('\r\n','\n');
+                assert.deepEqual(first, bom(actual), 'BOM/CRLF retained');
+                const left = raw.slice(0,raw.indexOf('| H | J |'));
+                assert.ok(actual.startsWith(left) && actual.endsWith(tail), 'untargeted content changed');
+                // The rich serializer may align table delimiters within the one
+                // changed table. Never allow extra rows, columns, or text.
+                const lines = actual.slice(left.length,-tail.length).split('\n');
+                assert.equal(lines.length, 3);
+                assert.match(lines[0], /^\|\s*H\s*\|\s*J\s*\|$/);
+                assert.match(lines[1], /^\|\s*-+\s*\|\s*-+\s*\|$/);
+                assert.match(lines[2], /^\|\s*LEFT A\\\|B RIGHT\s*\|\s*NEIGHBOR\s*\|$/);
+                assert.deepEqual(writes, [200]);
+            }
+
             rec.first = first.toString('utf8');
             assert.ok(rec.first.includes('END_SENTINEL') && rec.first.includes('NEXT_PARAGRAPH'));
             await p.reload();
@@ -177,7 +234,8 @@ try {
                 rec.cells = cells; if (payload.includes("\n")) rec.multiline = await active().locator("tbody tr td").first().evaluate(el => ({text:el.innerText,html:el.innerHTML}));
                 assert.equal(cells.length, 2);
                 assert.equal(cells[1].trim(), 'NEIGHBOR');
-                if (blocked && targetType === 'cell') {
+                if ((blocked || plainCellPipe) && targetType === 'cell') {
+                    if(plainCellPipe)assert.deepEqual(await cellRows(), expectedRows, 'rich cell fidelity on reopen');
                     // Rich editing can expose the escape character. Verify what an actual reader sees.
                     await p.getByRole('button', { name: '更多', exact: true }).click();
                     await p.getByRole('menuitemcheckbox', { name: '阅读模式' }).click();
@@ -212,7 +270,7 @@ try {
             await mode('sv');
             assert.equal(await source().inputValue(), initialSource + 'SECOND_EDIT');
             assert.deepEqual(writes, [200, 200]);
-            rec.outcome = blocked ? 'protected then split source exact' : 'rich edit and reopen';
+            rec.outcome = plainCellPipe ? 'hazard protected; escaped single-line pipe, undo/redo and reopen' : blocked ? 'protected then split source exact' : 'rich edit and reopen';
             rec.writes = writes;
         });
 }
