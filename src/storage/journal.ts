@@ -523,9 +523,19 @@ export class Journal {
   }
 
   finish(doc: string, opts: Submission, fingerprint: string, result: Result, pending?: Pending, preserveDraft = false,
-    additional: ReadonlyArray<{ key: string; size: number }> = []) {
+    additional: ReadonlyArray<{ key: string; size: number }> = [], unchangedDraftText?:string) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if(unchangedDraftText!==undefined){
+        const row=this.db.prepare('SELECT editSeq,text FROM drafts WHERE doc=? AND branch=?').get(doc,opts.branch);
+        // An explicit strict no-op consumes only the reviewed record, not
+        // an older/different draft just because the original bytes matched.
+        // A subsequently advanced branch remains protected by the existing
+        // deletion ceiling; absence is an idempotently completed cleanup.
+        if(row&&Number(row.editSeq)<=opts.editSeq&&
+           (Number(row.editSeq)!==opts.editSeq||row.text!==unchangedDraftText))
+          fail(409,'CONFLICT','已选择的草稿版本发生变化，未清理草稿。');
+      }
       if (pending) {
         this.record(doc, pending.previous, pending.size, pending.time);
         for (const { key, size } of additional) this.record(doc, key, size, pending.time);

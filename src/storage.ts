@@ -10,7 +10,7 @@ import type { ActiveRenameProof, DraftWrite } from './contracts.js';
 import { Journal, type Pending, type Result, type Submission } from './storage/journal.js';
 import {validGeneratedMarkdown} from './storage/generated-index-markdown.js';
 
-type Options = Submission & { text: string };
+type Options = Submission & { text: string; unchangedOnly?: true };
 type Outcome = Result | { pending: true; requestId: string; unchanged?: never };
 type Check = () => void;
 const noop = () => {};
@@ -563,7 +563,7 @@ export class Storage {
   }
   save(id: string, opts: Options, check: Check = noop) {
     this.protectGeneratedIndex(id);
-    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { text: opts.text },true);
+    return this.enqueue(id, opts, ()=>{this.protectGeneratedIndex(id);check();}, { text: opts.text },true,opts.unchangedOnly===true);
   }
 
   restore(id: string, version: string, opts: Submission, check: Check = noop) {
@@ -576,13 +576,15 @@ export class Storage {
     await this.journal.prune().catch(() => this.storageWarning('storage.prune-failed', '历史清理未完成，保留已有版本'));
   }
 
-  private enqueue(id: string, opts: Submission, check: Check, content: { text: string } | { version: string },ordinary=false): Promise<Outcome> {
+  private enqueue(id: string, opts: Submission, check: Check, content: { text: string } | { version: string },ordinary=false,unchangedOnly=false): Promise<Outcome> {
     if (this.closing) fail(503, 'CLOSING', '服务正在退出');
     // Bounded speculative reads for independent documents. All CAS checks,
     // staging, replacement and recovery remain serialized. A changed stamp
     // discards the speculative bytes before they can reach the journal.
     let prepared: Promise<Awaited<ReturnType<Storage['current']>> | undefined> | undefined;
-    if (this.preparing.size < 2 && !this.preparing.has(id)) {
+    // A restored-draft cleanup must use a fresh read under the writer queue,
+    // not a snapshot taken before waiting for earlier writes.
+    if (!unchangedOnly && this.preparing.size < 2 && !this.preparing.has(id)) {
       this.preparing.add(id);
       prepared = Promise.resolve().then(()=>this.current(this.index.get(id))).catch(()=>undefined);
     }
@@ -590,7 +592,10 @@ export class Storage {
       try {
         const item = this.index.get(id);
         check();
-        const fingerprint = hash(JSON.stringify([id, opts.baseRev, opts.branch, opts.editSeq, content]));
+        // Keep existing operation fingerprints byte-compatible; a strict
+        // no-op request must never deduplicate against a real save.
+        const fingerprint = hash(JSON.stringify([id, opts.baseRev, opts.branch, opts.editSeq, content,
+          ...(unchangedOnly?[{unchangedOnly:true}]:[])]));
         const existing = this.journal.operation(opts.requestId, fingerprint);
         if (existing) {
           if (existing.result) return existing.result;
@@ -612,11 +617,19 @@ export class Storage {
           : encode(content.text, info.format);
         if (bytes.length > this.maxBytes) fail(413, 'TOO_LARGE', '文档超过大小限制');
         if (bytes.equals(disk.bytes)) {
+          // Same bytes are necessary, but a reopened path must also still
+          // be the actual observed file/revision. Keep cleanup immediately
+          // adjacent to the last identity/lease verification.
+          if(unchangedOnly&&await this.livePublishedStamp(item)!==this.publishedStamp(item,disk.stat))
+            fail(409,'CONFLICT','核对草稿期间原文件已变化，未清理草稿。');
           const result = { baseRev: disk.baseRev, mtimeNs: String(disk.stat.mtimeNs), unchanged: true };
           check();
-          this.journal.finish(id, opts, fingerprint, result);
+          if(unchangedOnly&&'text' in content)
+            this.journal.finish(id, opts, fingerprint, result,undefined,false,[],content.text);
+          else this.journal.finish(id, opts, fingerprint, result);
           return result;
         }
+        if(unchangedOnly)fail(409,'CONFLICT','草稿与原文件内容已不一致，未写入或清理草稿。');
         const previous = await this.journal.snapshot(disk.bytes);
         const stagedSnapshots = [previous];
         let p: Pending;

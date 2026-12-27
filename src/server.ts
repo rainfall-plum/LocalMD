@@ -15,7 +15,7 @@ import {LanAccess} from './lan-access.js'
 import type {DiagnosticLog} from './logging.js'
 
 const key=z.string().min(1).max(256)
-const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:key,editSeq:z.number().int().nonnegative(),branch:key})
+const commit=z.object({token:key,epoch:z.number().int(),baseRev:key,requestId:key,editSeq:z.number().int().nonnegative(),branch:key,unchangedOnly:z.literal(true).optional()})
 const readBody=z.object({text:z.string(),baseText:z.string(),baseRev:key,editSeq:z.number().int().nonnegative(),kind:z.enum(['draft','recovery']).optional()})
 const common="default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
 const mainPolicy=common+"script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob:; frame-src 'self'; frame-ancestors 'none'; connect-src 'self'; worker-src 'self'"
@@ -150,6 +150,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
     app.route<Doc>({method:restore?'POST':'PUT',url:doc+(restore?'/restore':'/content'),handler:async(req,res)=>{
       const id=req.params.id
       const opts=commit.parse(req.body)
+      if(restore&&opts.unchangedOnly)fail(400,'BAD_REQUEST','无改动保存仅支持正文核对。')
       const valid=()=>{locks.check(id,req.cookies[cookieName]!,opts.token,opts.epoch)}
       return locks.run(id,async()=>{
         valid()
