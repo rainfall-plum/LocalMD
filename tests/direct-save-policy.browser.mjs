@@ -94,32 +94,62 @@ async function readySettings(p){
 }
 async function closeSettings(p){
  const settings=modal(p,'设置')
- if(await settings.isVisible())await settings.getByRole('button',{name:'关闭对话框',exact:true}).click()
+ // Every user of this helper has explicitly opened Settings. After a mode
+ // switch it must still be open, not silently disappear and be reopened here.
+ assert(await settings.isVisible(),'settings unexpectedly closed')
+ await settings.getByRole('button',{name:'关闭对话框',exact:true}).click()
+ await settings.waitFor({state:'hidden'})
 }
-const policyName=mode=>mode==='direct'?'直接写入原文件':'草稿模式'
+const policyName=mode=>mode==='direct'?'直写模式':'草稿模式'
+async function verifyModeSettings(p,mode){
+ const settings=modal(p,'设置')
+ const tab=settings.getByRole('tab',{name:'编辑与保存',exact:true})
+ // Deliberately no click/reopen: verify the actual committed return to the
+ // original category after either automatic clean switch or migration review.
+ await until(async()=>await settings.isVisible()&&await tab.getAttribute('aria-selected')==='true'&&
+   await radio(p,policyName(mode)).isChecked().catch(()=>false),'settings/category/selected mode not retained')
+ const group=settings.getByRole('radiogroup',{name:'文档保存模式',exact:true})
+ const widths=await group.locator('label.settings-option').evaluateAll(labels=>labels.map(label=>({name:label.textContent.trim(),width:label.getBoundingClientRect().width})))
+ assert.deepEqual(widths.map(x=>x.name),['草稿模式','直写模式'])
+ assert(widths.every(x=>x.width>0)&&Math.abs(widths[0].width-widths[1].width)<1.5,'mode buttons must have equal visible width')
+ const explanation=await settings.locator('[data-setting=persistenceMode] .settings-support').innerText()
+ assert(explanation.includes('草稿模式支持多标签')&&explanation.includes('直写模式只编辑当前一篇文档'),'mode description disagrees with workspace policy')
+ report.settingTransitions??=[]
+ report.settingTransitions.push({mode,category:'编辑与保存',widths,explanation})
+ return settings
+}
 async function policy(p,mode,{keep,trigger}={}){
  // Activate the product settings controls; do not manufacture mode state.
- await readySettings(p)
+ const settings=await readySettings(p)
  const choice=radio(p,policyName(mode))
  if(!await choice.isChecked()){
+  const original=await settings.elementHandle()
+  assert(original)
   await choice.click()
   const review=modal(p,'切换保存模式')
-  // Clean workspaces confirm automatically and close Settings. A review
-  // for dirty buffers stays mounted until the user makes a decision.
-  await until(async()=>await review.isVisible()||!await modal(p,'设置').isVisible()||await choice.isChecked().catch(()=>false),'policy selection did not open review or apply')
-  if(await review.isVisible())await until(async()=>!await review.isVisible()||await review.getByRole('button',{name:'确认切换',exact:true}).isEnabled().catch(()=>false),'mode review did not settle')
-  if(await review.isVisible()){
-   if(keep){
-    const options=review.getByRole('radio',{name:keep,exact:true})
-    for(const option of await options.all())await option.check()
-   }
+  if(keep){
+   // Dirty transitions explicitly go through review and return to Settings.
+   await review.waitFor()
+   const options=review.getByRole('radio',{name:keep,exact:true})
+   await options.first().waitFor()
+   assert(await options.count()>0,'dirty migration must expose actual decisions')
+   for(const option of await options.all())await option.check()
    await review.getByRole('button',{name:'确认切换',exact:true}).click()
    await review.waitFor({state:'hidden'})
   }
-  await readySettings(p)
-  assert.equal(await radio(p,policyName(mode)).isChecked(),true,'committed setting')
- }
+  await verifyModeSettings(p,mode)
+  if(!keep)assert(await original.evaluate(e=>e.isConnected),'clean switch replaced/dismissed the original settings dialog')
+  await original.dispose()
+ }else await verifyModeSettings(p,mode)
  if(trigger){const action=radio(p,trigger==='auto'?/^自动(?:保存)?$/:/^手动(?:保存)?$/);if(!await action.isChecked())await action.click();assert.ok(await action.isChecked())}
+ const explanation=await modal(p,'设置').locator('[data-setting=saveTrigger] .settings-support').innerText()
+ if(mode==='draft'){
+  assert(explanation.includes('独立草稿')&&explanation.includes('写入原文件')&&/Ctrl\s*\+\s*S/i.test(explanation),'draft/trigger description must distinguish private draft and original save')
+ }else{
+  assert(explanation.includes('切换或关闭文档前须确认原文件保存成功')&&explanation.includes('恢复副本')&&
+    explanation.includes('不表示原文件已保存')&&explanation.includes('最后改动仍可能丢失'),'direct/trigger description must distinguish original durability, recovery, and navigation')
+ }
+ report.settingTransitions.at(-1).triggerExplanation=explanation
  await closeSettings(p)
 }
 async function exactSave(p,id,n,expected){

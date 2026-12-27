@@ -50,18 +50,19 @@ try{
     await b('设置').click()
     const dlg=p.getByRole('dialog',{name:'设置',exact:true})
     await dlg.getByRole('tab',{name:'编辑与保存',exact:true}).click()
-    const direct=dlg.getByRole('radio',{name:'直接写入原文件',exact:true})
+    const direct=dlg.getByRole('radio',{name:'直写模式',exact:true})
     if(!await direct.isChecked()){
+     const original=await dlg.elementHandle();assert(original)
      await direct.click()
-     const review=p.getByRole('dialog',{name:'切换保存模式',exact:true})
-     await wait(async()=>!await review.isVisible()&&(!await dlg.isVisible()||await direct.isChecked()),'activate direct policy')
-     if(!await dlg.isVisible()){await b('设置').click();await dlg.getByRole('tab',{name:'编辑与保存',exact:true}).click()}
-     assert(await direct.isChecked())
+     const selected=dlg.getByRole('tab',{name:'编辑与保存',exact:true})
+     await wait(async()=>await dlg.isVisible()&&(await selected.getAttribute('aria-selected'))==='true'&&await direct.isChecked().catch(()=>false),'direct setting remains open on original category')
+     assert(await original.evaluate(e=>e.isConnected),'clean mode switch replaced Settings')
+     await original.dispose()
     }
     const choose=dlg.getByRole('radio',{name:trigger==='auto'?/^自动(?:保存)?$/:/^手动(?:保存)?$/})
     if(!await choose.isChecked())await choose.click()
     assert(await choose.isChecked())
-    if(await dlg.isVisible())await dlg.getByRole('button',{name:'关闭对话框',exact:true}).click()
+    assert(await dlg.isVisible(),'settings unexpectedly closed');await dlg.getByRole('button',{name:'关闭对话框',exact:true}).click();await dlg.waitFor({state:'hidden'})
    }
    await p.goto(svc.ticket());await p.getByRole('combobox',{name:'搜索文件'}).waitFor()
    await p.keyboard.press('Control+k');await p.getByRole('combobox',{name:'搜索文件'}).fill(c+'.md')
