@@ -160,6 +160,7 @@ function status(doc: BufferDoc) {
   if (doc.acquiring) return '正在打开…'
   if (!doc.editable) return '只读'
   if (doc.dirty) return doc.draftSeq === doc.seq ? '草稿已保存 ' + clock(doc.draftAt) : '未保存'
+  if (doc.hasRestoredDraftToClean) return '待确认已恢复内容'
   return doc.savedAt ? '已写入原文件 ' + clock(doc.savedAt) : '已同步'
 }
 
@@ -404,9 +405,9 @@ function App(){
         <div className="top-controls">
           {focusMode&&<button className="plain" title="退出专注（Esc）" aria-keyshortcuts="Escape" disabled={ws.navigationPending||!!ws.modeReview} onClick={()=>setFocusMode(false)}>退出专注</button>}
           {doc&&<>
-            <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError||doc.recoveryError||doc.saveOutcomeUnknown?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}
-              disabled={!!ws.modeReview||ws.navigationPending||doc.saving||!!doc.uploading||doc.composing||(!doc.saveOutcomeUnknown&&(!doc.editable||!doc.dirty))} onClick={()=>void doc.save()}>
-              {doc.saving?<LoaderCircle size={14} className="spin"/>:!doc.editable?<LockKeyhole size={13}/>:doc.dirty?<Save size={14}/>:<Check size={14}/>}<span>{status(doc)}</span>
+            <button className={'save-state'+(doc.dirty||doc.conflict||doc.error||doc.draftError||doc.recoveryError||doc.saveOutcomeUnknown||doc.hasRestoredDraftToClean?' needs-save':'')} title={status(doc)+' · 保存原文件 (Ctrl + S)'} aria-label={'保存原文件：'+status(doc)}
+              disabled={!!ws.modeReview||ws.navigationPending||doc.saving||!!doc.uploading||doc.composing||(!doc.saveOutcomeUnknown&&(!doc.editable||!doc.dirty&&!doc.hasRestoredDraftToClean))} onClick={()=>void doc.save()}>
+              {doc.saving?<LoaderCircle size={14} className="spin"/>:!doc.editable?<LockKeyhole size={13}/>:doc.dirty||doc.hasRestoredDraftToClean?<Save size={14}/>:<Check size={14}/>}<span>{status(doc)}</span>
             </button>
             {reading?<button type="button" className="leave-reading" aria-label="退出阅读模式" title="退出阅读（Esc）" aria-keyshortcuts="Escape" disabled={ws.navigationPending||!!ws.modeReview} onClick={leaveReading}><BookOpen size={15} aria-hidden="true"/>退出阅读</button>:!doc.currentDisk.truncated&&doc.file.size<=ws.session.ui.maxFileMiB*1048576&&<div className="selector" role="group" aria-label="编辑模式">
               {modes.map(([mode,title,Icon])=><button key={mode} title={title} aria-label={title} aria-pressed={doc.mode===mode} disabled={doc.composing||!!doc.uploading||ws.navigationPending||!!ws.modeReview}

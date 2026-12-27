@@ -5,7 +5,11 @@ import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload
 
 type Saving = { baseRev?: string; mtimeNs?: string; unchanged?: boolean; pending?: boolean; conflict?: boolean }
 type RestoreRequest={version:string;text:string}
-type SaveTicket={requestId:string;text:string;disk:Snapshot;seq:number;lease:Lease;branch:string;restore?:RestoreRequest;instanceId:string}
+// A restored equal-text record is not the active editing branch. Keep its
+// provenance and the authority which selected it; commit only that origin's
+// exact version, never the active branch's newer draft/recovery checkpoint.
+type RestoredOrigin=Readonly<{docId:string;draft:Readonly<Draft>;activeBranch:string;lease:Lease;instanceId:string}>
+type SaveTicket={requestId:string;text:string;disk:Snapshot;seq:number;lease:Lease;branch:string;restore?:RestoreRequest;instanceId:string;cleanup?:RestoredOrigin}
 type SaveReceipt={baseRev:string;mtimeNs:string;unchanged?:boolean}
 class UnconfirmedSave extends Error {
   constructor(){super('原文件保存结果尚未确认，请保留当前文字，重新核对后再保存。')}
@@ -95,7 +99,7 @@ export class BufferDoc {
   recoverySeq=-1
   recoveryAt=0
   recoveryError=''
-  private get recoveryDirty(){return this.dirty||!!this.pendingSave||!!this.conflict}
+  private get recoveryDirty(){return this.dirty||!!this.pendingSave&&!this.pendingSave.cleanup||!!this.conflict}
   // Distinguish a durable recovery receipt from the original's commit.
   get checkpointCovered(){
     if(this.persistenceMode==='draft')return !this.seq||this.draftSeq===this.seq&&!this.draftError
@@ -223,6 +227,18 @@ export class BufferDoc {
   private leaseCheckAt = 0
   leaseMessage = ''
   private queuedSave = false
+  private queuedExplicit = false
+  private restoredOrigin?:RestoredOrigin
+  private ownsRestoredOrigin(origin:RestoredOrigin){
+    return this.restoredOrigin===origin&&this.id===origin.docId&&this.branch===origin.activeBranch&&
+      this.lease?.token===origin.lease.token&&this.lease?.epoch===origin.lease.epoch&&
+      !this.leaseUncertain&&!workspace.sessionBoundary&&workspace.session.instanceId===origin.instanceId&&workspace.tabs.includes(this)
+  }
+  get hasRestoredDraftToClean(){
+    const origin=this.restoredOrigin
+    return !!origin&&this.ownsRestoredOrigin(origin)&&!this.dirty&&!this.conflict&&!this.currentDisk.truncated&&
+      this.editable&&this.text===origin.draft.text
+  }
   private saveFlight?:Promise<boolean>
   private pendingSave?:SaveTicket
   private forceConflictReview=false
@@ -1020,6 +1036,8 @@ export class BufferDoc {
   async discard(draft: Draft) {
     await api(this.url + '/drafts/' + encodeURIComponent(draft.branch), 'DELETE', { editSeq: draft.editSeq, exact: true })
     this.drafts = this.drafts.filter(item => item.branch !== draft.branch)
+    if(this.restoredOrigin?.draft.branch===draft.branch&&this.restoredOrigin.draft.editSeq===draft.editSeq)
+      this.restoredOrigin=undefined
     workspace.update()
   }
   restore(draft: Draft) {
@@ -1027,24 +1045,30 @@ export class BufferDoc {
     // Restoring a previously persisted draft is a new source branch
     // baseline, even if its branch identifier coincides with this buffer.
     const recovery=(draft as Draft & {kind?:string}).kind==='recovery'
-    const newBranch=this.persistenceMode==='direct'||recovery
+    // The equal-text case needs an explicit original-file no-op save to
+    // consume the selected source. Do not adopt that branch or let a timer
+    // delete/update it just because its content happens to match the disk.
+    const equal=draft.text===this.disk.text
+    const newBranch=this.persistenceMode==='direct'||recovery||equal
+    this.restoredOrigin=undefined
     if(this.branch===draft.branch)this.resetHistoryDomain()
     if(this.persistenceMode==='direct'){
       this.retainRecoveryRecord()
       this.recoveryDueAt=undefined;clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined
     }
     this.branch=newBranch?crypto.randomUUID():draft.branch
-    this.seq=newBranch?1:draft.editSeq
+    this.seq=equal?0:newBranch?1:draft.editSeq
     this.draftSeq=newBranch?-1:draft.editSeq
     this.draftAt=newBranch?0:draft.updatedAt
     this.text=draft.text
+    if(equal)this.restoredOrigin={docId:this.id,draft:{...draft},activeBranch:this.branch,lease:this.lease!,instanceId:workspace.session.instanceId}
     if(!newBranch)this.drafts=this.drafts.filter(item=>item.branch!==draft.branch)
     this.paused = true
     if (draft.baseRev !== this.disk.baseRev && draft.baseText !== this.disk.text && this.dirty) {
       this.conflict = this.disk
       this.disk = { ...this.disk, text: draft.baseText, baseRev: draft.baseRev }
     }
-    if(newBranch)this.schedule()
+    if(newBranch&&!equal)this.schedule()
     workspace.dialog(this.conflict ? 'conflict' : undefined)
   }
   async resolve(disk: Snapshot, text?: string) {
@@ -1081,6 +1105,7 @@ export class BufferDoc {
     if(this.saveFlight){
       if(restore)return Promise.resolve(false)
       this.queuedSave=true
+      this.queuedExplicit ||= explicit
       return this.saveFlight
     }
     const initial=this.pendingSave
@@ -1091,14 +1116,17 @@ export class BufferDoc {
       let ok=await this.saveOne(restore,false,explicit)
       while(ok&&this.queuedSave){
         if(!sameAuthority())return false
+        const nextExplicit=this.queuedExplicit
         this.queuedSave=false
-        if(!this.dirty&&!this.pendingSave)break
-        ok=await this.saveOne()
+        this.queuedExplicit=false
+        if(!this.dirty&&!this.pendingSave&&!(nextExplicit&&this.hasRestoredDraftToClean))break
+        ok=await this.saveOne(undefined,false,nextExplicit)
       }
       return ok
     }).finally(()=>{
       if(this.saveFlight===flight)this.saveFlight=undefined
       this.queuedSave=false
+      this.queuedExplicit=false
       workspace.update()
     })
     this.saveFlight=flight
@@ -1149,17 +1177,18 @@ export class BufferDoc {
     }
     if(this.renaming||this.saving)return false
     const outstanding=this.pendingSave
+    const cleanup=explicit&&!restore&&this.hasRestoredDraftToClean?this.restoredOrigin:undefined
     if(outstanding&&(restore||outstanding.instanceId!==workspace.session.instanceId||outstanding.branch!==this.branch))return false
     if(!outstanding){
       if(settleOnly)return true
       if(this.conflict){if(workspace.active===this)workspace.dialog('conflict');return false}
       if(!this.lease||!this.editable||this.composing||this.uploading)return false
       if(restore&&this.dirty)return false
-      if(!restore&&!this.dirty){workspace.notify('原文件已是最新版本');return true}
+      if(!restore&&!this.dirty&&!cleanup){workspace.notify('原文件已是最新版本');return true}
     }else if(this.composing||this.uploading)return false
     const ticket:SaveTicket=outstanding??{
       text:this.text,disk:this.disk,seq:this.seq,lease:this.lease!,branch:this.branch,restore,
-      requestId:crypto.randomUUID(),instanceId:workspace.session.instanceId
+      requestId:crypto.randomUUID(),instanceId:workspace.session.instanceId,cleanup
     }
     restore=ticket.restore
     this.saving = true
@@ -1175,8 +1204,9 @@ export class BufferDoc {
     try {
       const query=()=>api<Saving>('/operations/'+requestId)
       const submit=()=>api<Saving>(this.url+(restore?'/restore':'/content'),restore?'POST':'PUT',{
-        ...lease,...(restore?{version:restore.version}:{text}),editSeq:seq,branch,
-        baseRev:disk.baseRev,requestId
+        ...lease,...(restore?{version:restore.version}:{text}),
+        editSeq:ticket.cleanup?.draft.editSeq??seq,branch:ticket.cleanup?.draft.branch??branch,
+        ...(ticket.cleanup?{unchangedOnly:true}:{}),baseRev:disk.baseRev,requestId
       })
       let saved:Saving
       if(outstanding){
@@ -1190,7 +1220,8 @@ export class BufferDoc {
           if(!explicit||restore||!(error instanceof ApiError)||error.status!==404||error.code!=='UNKNOWN_OPERATION')throw error
           const same=()=>!workspace.sessionBoundary&&workspace.session.instanceId===ticket.instanceId&&
             this.branch===branch&&this.disk.baseRev===disk.baseRev&&this.editable&&!this.conflict&&
-            this.lease?.token===lease.token&&this.lease?.epoch===lease.epoch&&!this.leaseUncertain
+            this.lease?.token===lease.token&&this.lease?.epoch===lease.epoch&&!this.leaseUncertain&&
+            (!ticket.cleanup||this.ownsRestoredOrigin(ticket.cleanup))
           if(!same())throw new UnconfirmedSave()
           const fresh=await readSnapshot(this.url)
           if(!same()||fresh.access!=='edit'||fresh.truncated||fresh.baseRev!==disk.baseRev||fresh.text!==disk.text)
@@ -1202,10 +1233,11 @@ export class BufferDoc {
           if(saved?.pending)saved=await query()
         }
       }else{
-        if(this.persistenceMode==='direct')await this.draftQueue
+        if(this.persistenceMode==='direct'||ticket.cleanup)await this.draftQueue
         else await this.flush()
         if(workspace.sessionBoundary||this.lease?.token!==lease.token||this.lease?.epoch!==lease.epoch||
-           this.branch!==branch||this.leaseUncertain)return false
+           this.branch!==branch||this.leaseUncertain||
+           ticket.cleanup&&(!this.ownsRestoredOrigin(ticket.cleanup)||this.text!==text||this.disk.baseRev!==disk.baseRev||!this.hasRestoredDraftToClean))return false
         // Keep this exact ticket until a definitive response. Errors after a
         // physical replacement may be transport errors or server failures.
         this.pendingSave=ticket
@@ -1227,6 +1259,26 @@ export class BufferDoc {
         }
       }
       const receipt=confirmedSave(saved)
+      if(ticket.cleanup){
+        // Do not apply a cleanup receipt to ordinary save bookkeeping: the
+        // origin and active seq differ, no original bytes changed, and input
+        // may have continued while this request was in flight. Re-read the
+        // authoritative list before reporting removal. If that read fails,
+        // retain the same ticket and query its operation on explicit retry.
+        if(receipt.unchanged!==true||receipt.baseRev!==disk.baseRev)throw new UnconfirmedSave()
+        const fresh=await readSnapshot(this.url)
+        if(workspace.sessionBoundary||workspace.session.instanceId!==ticket.instanceId||this.branch!==branch||
+          fresh.truncated||fresh.access!=='edit'||!Array.isArray(fresh.drafts))throw new UnconfirmedSave()
+        const selected=fresh.drafts?.find(d=>d.branch===ticket.cleanup!.draft.branch)
+        if(selected&&selected.editSeq<=ticket.cleanup.draft.editSeq)throw new UnconfirmedSave()
+        this.pendingSave=undefined
+        if(this.restoredOrigin===ticket.cleanup)this.restoredOrigin=undefined
+        this.drafts=(fresh.drafts||[]).filter(d=>d.branch!==this.branch)
+        workspace.notify(selected?'已恢复记录出现更新，已保留新版供核对。':'已清理已恢复记录，原文件未改动。',!!selected)
+        this.queueCheck(unknownHistoryCheck)
+        ok=true
+        return true
+      }
       this.pendingSave=undefined
       if(this.branch!==branch||workspace.sessionBoundary)return false
       const savedText = restore?.text ?? text
@@ -1271,8 +1323,10 @@ export class BufferDoc {
       // recovered conflict:true reply. Other lookup failures remain unknown.
       if(error instanceof ApiError&&error.status===409&&error.code==='CONFLICT'){
         this.pendingSave=undefined
-        this.forceConflictReview=true
-        this.receipt=undefined
+        if(!ticket.cleanup){
+          this.forceConflictReview=true
+          this.receipt=undefined
+        }
       }
       if(this.pendingSave){
         this.error=new UnconfirmedSave().message
@@ -1300,7 +1354,7 @@ export class BufferDoc {
         this.noteRecoveryDeadline()
         if(!ok&&this.recoveryDirty)void this.checkpointRecovery()
         else if(this.dirty||this.recoveryRecord)this.schedule()
-      }
+      }else if(ticket.cleanup&&this.dirty)this.schedule()
     }
     return ok
   }
