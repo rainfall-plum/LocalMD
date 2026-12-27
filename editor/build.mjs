@@ -85,7 +85,7 @@ const offline = {
             const mode = v.currentMode;
             if (mode === "sv") return false;
             const pane = v[mode].element;
-            if (paragraph.parentElement !== pane || !pane.isContentEditable) return false;
+            if ((paragraph!==pane && paragraph.parentElement !== pane) || !pane.isContentEditable) return false;
             const template = document.createElement("template");
             template.innerHTML = mode === "ir" ? v.lute.Md2VditorIRDOM(md) : v.lute.Md2VditorDOM(md);
             const inserted = Array.from(template.content.children) as HTMLElement[];
@@ -104,7 +104,7 @@ const offline = {
                    lastText?.nodeType!==3||!values[values.length-1].endsWith(suffix)||
                    (lastText.textContent||"").replace(/\\n$/, "").length<suffix.length)return false;
             }
-            paragraph.replaceWith(template.content);
+            if(paragraph===pane)pane.replaceChildren(template.content);else paragraph.replaceWith(template.content);
             if (last.matches("p,h1,h2,h3,h4,h5,h6")) {
                 // Lute includes a terminal newline for the paragraph. Put the
                 // native caret before that marker so the next keystroke stays

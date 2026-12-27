@@ -1,5 +1,6 @@
 import {normalizeTaskHome} from './list-keyboard'
 import {prepareRichFidelity,planPlainHardBreak,pendingIRInline,stripPendingInline,pendingFormatAttr} from './rich-inline-fidelity'
+import {trimMarkSelection} from './mark-selection'
 import {planSourceCrossInline,planRichCross} from './cross-block-format'
 import { renderedImageReadPath,hasPastedImageScale,withPastedImageScale } from '../src/image-refs'
 import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from './fence-caret'
@@ -1347,6 +1348,15 @@ function handleCrossFormatting(e:Event,command:string){
     mark();flush();return true
   }
   const pane=v[mode]!.element
+  if(trimMarkSelection(pane,command)&&mode==='ir'){
+    const s=document.getSelection()!,r=s.getRangeAt(0),tag=command==='bold'?'strong':command==='italic'?'em':'s'
+    const active=r.startContainer.parentElement?.closest('span[data-type="'+tag+'"]')
+    // Vditor chooses IR add/remove from a deferred toolbar highlight. Sync
+    // a whole selected mark before the native command; never remove a mark
+    // just because some of its unselected letters share the same wrapper.
+    if(!active||active.contains(r.endContainer)&&r.toString()===active.querySelector(':scope > '+tag)?.textContent)
+      root.querySelector('button[data-type="'+command+'"]')?.classList.toggle('vditor-menu--current',!!active)
+  }
   if(mode==='ir'&&['italic','bold','strike'].includes(command)&&document.getSelection()?.isCollapsed&&pendingIRInline(pane,command,s=>v.lute.Md2VditorIRDOM(s))){
     e.preventDefault();e.stopImmediatePropagation()
     const button=root.querySelector('button[data-type="'+command+'"]')

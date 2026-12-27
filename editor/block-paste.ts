@@ -25,13 +25,41 @@ export function wholePasteParagraph(pane:HTMLElement):HTMLParagraphElement|undef
   return p
 }
 
+// A truly empty editor does not yet own a P. Ctrl+A can also span several
+// blocks. Prove that neither boundary leaves user content outside the range
+// before replacing the entire pane. A partially selected image/BR/empty
+// structure must not count as just an empty string.
+function wholePastePane(pane:HTMLElement):boolean{
+  const s=pane.ownerDocument.getSelection()
+  if(!s||s.rangeCount!==1||!pane.isContentEditable)return false
+  const r=s.getRangeAt(0)
+  if(!pane.contains(r.startContainer)||!pane.contains(r.endContainer))return false
+  if(!pane.hasChildNodes())return true
+  if(r.collapsed)return false
+  // Walk only the two boundary chains, not every selected node. An empty P,
+  // an image or a hard break outside the selection still counts as content.
+  const edge=(n:Node,offset:number,before:boolean)=>{
+    if(n instanceof Text){
+      if(!/^[\u200b]*$/.test(before?n.data.slice(0,offset):n.data.slice(offset)))return false
+    }else if(offset!==(before?0:n.childNodes.length))return false
+    for(let current:Node|null=n;current&&current!==pane;current=current.parentNode){
+      for(let sib=before?current.previousSibling:current.nextSibling;sib;sib=before?sib.previousSibling:sib.nextSibling){
+        // Chrome leaves an empty text sibling after the last selection bookmark.
+        if(!(sib instanceof Text)||sib.length!==0)return false
+      }
+    }
+    return true
+  }
+  return edge(r.startContainer,r.startOffset,true)&&edge(r.endContainer,r.endOffset,false)
+}
+
 /** Plan only the already supported paragraph shapes. The existing insert
  * adapter still owns its detached Markdown parse and may decline it without
  * changing data. A declined witness falls through to the existing paste path.
  */
 export function planMarkdownParagraphPaste(pane:HTMLElement,content:string,table:string|undefined,hasHTML:boolean,
     insert:(md:string,paragraph:HTMLElement,suffix?:string)=>boolean):CommandDecision<ClipboardMutation<boolean>>{
-  const paragraph=wholePasteParagraph(pane)
+  const paragraph=wholePasteParagraph(pane)??(!hasHTML&&wholePastePane(pane)?pane:undefined)
   const partial=!paragraph&&!table?partialPlainPaste(pane,content):undefined
   const whole=paragraph&&(table||!hasHTML||simpleClipboardLines(content))&&!/[\u0000\u200b]/.test(table||content)
   if(!whole&&!partial)return {kind:'delegateNative'}
