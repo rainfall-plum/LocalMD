@@ -85,14 +85,32 @@ function IsolatedEditor(props: EditorProps) {
   const launcher = useRef<HTMLElement | null>(null)
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
+  type Hold={token:string;kind:'transition'|'save';domain:string;source?:string}
+  const holdRef=useRef<string|undefined>(undefined)
+  const [fallbackHeld,setFallbackHeld]=useState(false)
   const checkpoint=useRef<{id:string;finish:(ok:boolean)=>void}|undefined>(undefined)
+
+  function releaseHold(token:string){
+    if(holdRef.current!==token)return
+    holdRef.current=undefined
+    setFallbackHeld(false)
+    port.current?.postMessage({type:'releaseEditorHold',token})
+  }
 
   useEffect(()=>{
     const listener=(event:Event)=>{
-      const detail=(event as CustomEvent<{docId:string;imageReferenceBase?:string;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}>).detail
+      const detail=(event as CustomEvent<{docId:string;imageReferenceBase?:string;hold?:Hold;handled:boolean;resolve:()=>void;reject:(error:Error)=>void}>).detail
       if(!detail||detail.docId!==latest.current.docId)return
       detail.handled=true
-      if(failed){detail.resolve();return} // controlled fallback textarea updates the host directly
+      const hold=detail.hold
+      if(hold&&(holdRef.current||hold.domain!==latest.current.getHistorySnapshot?.().domain)){
+        detail.reject(new Error('编辑区或编辑权限已变化，请重试。'));return
+      }
+      if(failed){
+        // Controlled fallback textarea already updates the host synchronously.
+        if(hold){holdRef.current=hold.token;setFallbackHeld(true)}
+        detail.resolve();return
+      }
       if(!ready||!port.current||checkpoint.current){
         detail.reject(new Error('编辑器尚未就绪，请稍后重试重命名。'));return
       }
@@ -102,14 +120,27 @@ function IsolatedEditor(props: EditorProps) {
         checkpoint.current=undefined
         clearTimeout(timer)
         if(ok)detail.resolve()
-        else detail.reject(new Error('尚未确认编辑区最新内容。请完成正在输入或格式转换的内容后重试。'))
+        else {
+          if(hold)releaseHold(hold.token)
+          detail.reject(new Error('尚未确认编辑区最新内容。请完成正在输入或格式转换的内容后重试。'))
+        }
       }
       const timer=window.setTimeout(()=>finish(false),4000)
       checkpoint.current={id,finish}
-      port.current.postMessage({type:'checkpoint',id,imageReferenceBase:detail.imageReferenceBase})
+      if(hold)holdRef.current=hold.token
+      port.current.postMessage({type:'checkpoint',id,imageReferenceBase:detail.imageReferenceBase,hold})
+    }
+    const release=(event:Event)=>{
+      const data=(event as CustomEvent<{docId:string;token:string}>).detail
+      if(data?.docId===latest.current.docId)releaseHold(data.token)
     }
     window.addEventListener('localmd:editor-checkpoint',listener)
-    return ()=>{window.removeEventListener('localmd:editor-checkpoint',listener);checkpoint.current?.finish(false)}
+    window.addEventListener('localmd:editor-hold-release',release)
+    return ()=>{
+      window.removeEventListener('localmd:editor-checkpoint',listener)
+      window.removeEventListener('localmd:editor-hold-release',release)
+      checkpoint.current?.finish(false)
+    }
   },[ready,failed])
 
   useEffect(() => {
@@ -240,6 +271,7 @@ function IsolatedEditor(props: EditorProps) {
   function connect(target: Window | null) {
     if (!target) return
     checkpoint.current?.finish(false)
+    if(holdRef.current){const token=holdRef.current;releaseHold(token)}
     port.current?.close()
     port.current = null
     initialMount.current=true
@@ -372,11 +404,11 @@ function IsolatedEditor(props: EditorProps) {
     {props.readOnly&&props.accessNote&&<div className="owner-access-bar" aria-label="文档权限"><span>{props.accessNote}</span>
       {props.onAccessCopy&&<button className="text-button" onClick={props.onAccessCopy}>复制正文</button>}
       {props.onAccessTakeover&&<button className="text-button" onClick={props.onAccessTakeover}>接管编辑</button>}</div>}
-    <textarea aria-label="源码保护模式" className="lmd-source" readOnly={props.readOnly}
-    value={props.value} onChange={e => props.onChange(e.currentTarget.value)}
+    <textarea aria-label="源码保护模式" className="lmd-source" readOnly={props.readOnly||fallbackHeld}
+    value={props.value} onChange={e => {if(!holdRef.current)props.onChange(e.currentTarget.value)}}
     onCompositionStart={() => props.onComposing?.(true)}
     onCompositionEnd={e => {
-      if (!props.readOnly) props.onChange(e.currentTarget.value)
+      if (!props.readOnly&&!holdRef.current) props.onChange(e.currentTarget.value)
       props.onComposing?.(false)
     }}
     onKeyDown={e => {

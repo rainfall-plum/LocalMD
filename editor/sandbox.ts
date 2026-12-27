@@ -178,6 +178,11 @@ let headingActionsShown=true,headingActionsBusy=false
 // ambiguous action rather than evict an alias that undo may still require.
 const headingAliases=new Map<string,string>()
 let readOnly = true
+// A hold is acquired only after the old editor has published its last
+// change, over the same ordered port as the checkpoint ACK. It is distinct
+// from host permissions so a failed navigation cannot unlock a read-only doc.
+let hostReadOnly=true
+let navigationHold:{token:string;domain:string}|undefined
 let composing = false
 // Unlike the deferred flush lock, this tracks the live browser candidate.
 let compositionTarget:EventTarget|null = null
@@ -917,12 +922,14 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
     latestState = { ...state, value: state.value ?? latestState?.value }
     return
   }
+  const nextReadOnly=state.readOnly||!!navigationHold
+  hostReadOnly=state.readOnly
   if (!forceAuthority&&!domainChanged&&!replay&&editor && state.mode === mode && (state.value === undefined || state.value === source)) {
-    const permissionChanged=historyAuthority?.editable!==nextAuthority?.editable||readOnly!==state.readOnly
+    const permissionChanged=historyAuthority?.editable!==nextAuthority?.editable||readOnly!==nextReadOnly
     historyAuthority=nextAuthority
     if(nextAuthority)historyRequestId=Math.max(historyRequestId,nextAuthority.requestFloor)
     allowMarkdownConversion=state.allowMarkdownConversion===true
-    if (readOnly !== state.readOnly) { readOnly = state.readOnly; permissions() }
+    if (readOnly !== nextReadOnly) { readOnly = nextReadOnly; permissions() }
     if(permissionChanged)refreshHistory()
     return
   }
@@ -997,7 +1004,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   emptyTaskProofFailed=false;emptyTaskSerializationUnsafe=false
   mode = state.mode
   document.documentElement.dataset.mode=mode
-  readOnly = state.readOnly
+  readOnly = nextReadOnly
   waitingForPreview = mode === 'sv' || reading
   pendingPreviewAnchor = undefined
   presentation.resetHeadings()
@@ -1148,6 +1155,12 @@ window.addEventListener('message', e => {
     else if(data.type==='historyReceipt')handleHistoryReceipt(data)
     else if (data.type === 'state') {
       try { mount(data) } catch (e) { report(e); channel.postMessage({type:'failed'}) }
+    } else if(data.type==='releaseEditorHold'){
+      if(navigationHold&&data.token===navigationHold.token){
+        navigationHold=undefined
+        readOnly=hostReadOnly
+        if(!loading){permissions();refreshHistory()}
+      }
     } else if (data.type==='checkpoint'&&typeof data.id==='string') {
       // Host has a native modal open. Serialize any final input or code
       // property edit before acknowledging, on the same ordered port.
@@ -1156,7 +1169,24 @@ window.addEventListener('message', e => {
         const protectedImageProposal=blocked&&!readOnly&&!reading&&typeof data.imageReferenceBase==='string'&&
           data.imageReferenceBase===source&&openingConversionGuard?.epoch===epoch&&
           openingConversionGuard.revision===sourceRevision
-        channel.postMessage({type:'checkpoint',id:data.id,ok:!!editor&&!loading&&!composing&&(!blocked||protectedImageProposal)})
+        const hold=data.hold
+        if(hold!==undefined){
+          const exactOpeningGuard=blocked&&typeof hold.source==='string'&&hold.source===source&&
+            openingConversionGuard?.epoch===epoch&&openingConversionGuard.revision===sourceRevision
+          // Initial protected projections are unchanged source; a later
+          // ambiguous edit is never safe to silently leave. Read-only views
+          // must still identify the exact host source.
+          const valid=!!editor&&!loading&&!composing&&!historyReplay&&!navigationHold&&
+            typeof hold.token==='string'&&hold.token.length>0&&hold.token.length<=128&&
+            (hold.kind==='transition'||hold.kind==='save')&&hold.domain===historyAuthority?.domain&&
+            (!blocked||exactOpeningGuard)&&(!readOnly||hold.source===source)
+          if(valid){
+            navigationHold={token:hold.token,domain:hold.domain}
+            readOnly=true
+            try{permissions()}catch(error){navigationHold=undefined;readOnly=hostReadOnly;throw error}
+          }
+          channel.postMessage({type:'checkpoint',id:data.id,ok:valid})
+        }else channel.postMessage({type:'checkpoint',id:data.id,ok:!!editor&&!loading&&!composing&&(!blocked||protectedImageProposal)})
       }catch(error){report(error);channel.postMessage({type:'checkpoint',id:data.id,ok:false})}
     } else if (data.type === 'appearance') {
       if(data.widthOnly===true){presentation.setWidthPercent(data.documentWidthPercent);return}

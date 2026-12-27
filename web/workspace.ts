@@ -5,7 +5,7 @@ import { watchEvents } from './watch-events'
 import { incomingDocument, showDocumentInAddress } from './document-links'
 import { documentLinkOverride, setDocumentLinksPreference, DOCUMENT_LINK_PREFERENCE_KEY } from './documentLinkPreference'
 import { api, ApiError, readSnapshot, docPath, message, nameOf, startSession, probeSession, type Catalog, type Entry, type Mode, type Session } from './api'
-import { BufferDoc, checkpointEditor, closingLeaseMessage, releaseClosingTicket, type ClosingLeaseResult, type ClosingLeaseTicket } from './BufferDoc'
+import { BufferDoc, checkpointEditor, releaseEditorHold, closingLeaseMessage, releaseClosingTicket, type ClosingLeaseResult, type ClosingLeaseTicket } from './BufferDoc'
 import type { ActiveRenameProof } from '../src/contracts'
 import {isNestedOrderedMarkers,type NestedOrderedMarkers} from '../shared/listMarkerStyle'
 import { asBool, readPref, tryWritePref } from './navPrefs'
@@ -16,6 +16,33 @@ type DiskEvent = Partial<Entry> & { seq:number; instanceId:string; type: string;
 export type DialogKind = 'history' | 'drafts' | 'conflict' | 'takeover' | 'images' | 'settings'
 export type FileReceipt = {label:string;file?:Entry}
 export type Notice = { text: string; error: boolean; file?: Entry; receipt?: FileReceipt; catalogRetry?: 'available'|'pending' }
+
+export type PersistenceMode='draft'|'direct'
+type SaveTrigger='manual'|'auto'
+type ModeChoice='retain'|'save'|'discard'
+type ModeResult={choice:ModeChoice;status:'done'|'failed';message?:string}
+export type ModeReview={target:PersistenceMode;docs:BufferDoc[];busy:boolean;error:string;results:Record<string,ModeResult>}
+type SearchTarget={line:number;column?:number;match:string;mode:Mode}
+type TravelTarget={direction:number;target:string;previous?:string}
+type DirectTarget=
+  {kind:'document';file:Entry;onSelected?:()=>void;stillWanted?:()=>boolean;silent?:boolean;search?:SearchTarget;mode?:Mode;travel?:TravelTarget}|
+  {kind:'folder';address:FolderAddress;replace?:boolean;expectedIndex?:string;stillWanted?:()=>boolean;onSelected?:()=>void;travel?:TravelTarget}|
+  {kind:'close';stillWanted?:()=>boolean;travel?:TravelTarget}
+type DirectPending={target:DirectTarget;resolve:(ok:boolean)=>void}
+type FrozenDoc={doc:BufferDoc;token:string;domain:string}
+const isPersistenceMode=(v:unknown):v is PersistenceMode=>v==='draft'||v==='direct'
+const isSaveTrigger=(v:unknown):v is SaveTrigger=>v==='manual'||v==='auto'
+function workspacePreference<T>(key:string,initial:T,valid:(value:unknown)=>boolean):T{
+  try{const raw=sessionStorage.getItem('localmd.session.'+key);if(raw!==null){const value:unknown=JSON.parse(raw);if(valid(value))return value as T}}catch{}
+  return readPref(key,initial,valid)
+}
+function writeWorkspacePreference(key:string,value:unknown){
+  const saved=tryWritePref(key,value)
+  try{sessionStorage.setItem('localmd.session.'+key,JSON.stringify(value))}catch{return false}
+  return saved
+}
+const directResume=()=>workspacePreference<{id:string;mode:Mode}|null>('directSessionDoc',null,v=>v===null||
+  !!v&&typeof v==='object'&&typeof (v as {id?:unknown}).id==='string'&&['wysiwyg','ir','sv'].includes((v as {mode:string}).mode))
 
 function directoryHistoryStep(){
   const value=history.state?.localmdDirectoryStep
@@ -70,6 +97,8 @@ class Workspace {
     if(value){this.back=[...this.back.slice(-99),value];this.forward=[]}
   }
   async openFolder(address:FolderAddress,replace=false,stillWanted?:()=>boolean,expectedIndex?:string){
+    if(this.persistenceMode==='direct')return this.supersedeDirect({kind:'folder',address,replace,stillWanted,expectedIndex})
+    if(this.modeReview)return false
     if(this.active?.composing||this.active?.uploading){this.notify('请先完成当前编辑或上传。');return false}
     if(stillWanted&&!stillWanted())return false
     const serial=++this.openingSeq
@@ -120,7 +149,7 @@ class Workspace {
         const file=this.catalog.docs.find(d=>d.docId===doc)
         if(file)opened=await this.open(file,false,undefined,stillWanted)
         else if(doc)this.notify('历史文档已不可用。',true)
-        else if(!this.active?.composing&&!this.active?.uploading){this.select();opened=true}
+        else if(!this.active?.composing&&!this.active?.uploading){if(this.persistenceMode==='direct')opened=await this.supersedeDirect({kind:'close',stillWanted});else {this.select();opened=true}}
       }
       if(!stillWanted())return
       if(opened){if(step!==undefined)this.directoryStep=step;return}
@@ -168,6 +197,25 @@ class Workspace {
   reconnectingSession = false
   get sessionBoundary(){return this.eventSessionExpired||this.eventReconnectRequired}
   fatal = ''
+  persistenceMode=workspacePreference<PersistenceMode>('persistenceMode','draft',isPersistenceMode)
+  saveTriggerOverride=workspacePreference<SaveTrigger|null>('saveTrigger',null,v=>v===null||isSaveTrigger(v))
+  get saveTrigger():SaveTrigger{return this.saveTriggerOverride??this.session?.save.mode??'manual'}
+  setSaveTrigger(value:SaveTrigger|null){
+    if(value!==null&&!isSaveTrigger(value)||this.modeReview||this.navigationPending)return false
+    this.saveTriggerOverride=value
+    const saved=writeWorkspacePreference('saveTrigger',value)
+    for(const doc of this.tabs)if(!doc.lazy)doc.schedule()
+    if(!saved)this.notify('保存时机已在当前工作区生效，浏览器未保存该偏好。',true)
+    this.update();return saved
+  }
+  modeReview?:ModeReview
+  private modeFrozen:FrozenDoc[]=[]
+  private modeProofs=new Map<BufferDoc,{seq:number;text:string;domain:string}>()
+  editorMountGeneration=0
+  private directWanted?:DirectPending
+  private directRunning=false
+  private directFileMutation=false
+  get navigationPending(){return this.directRunning||!!this.directWanted||this.directFileMutation}
   tabs: BufferDoc[] = []
   active?: BufferDoc
   closeReview?: { docs: BufferDoc[]; busy: boolean; error: string; single: boolean }
@@ -354,7 +402,12 @@ class Workspace {
       window.addEventListener('pagehide', event => {
         this.leasesSuspended = true
         this.rememberSession()
-        for (const doc of this.tabs) { void doc.flush(); doc.release(event.persisted) }
+        for (const doc of this.tabs) {
+          if(this.persistenceMode==='direct'){
+            if(doc.dirty&&!doc.checkpointCovered)void doc.checkpointRecovery()
+            if(!doc.saving&&!doc.saveOutcomeUnknown)doc.release(event.persisted)
+          }else {void doc.flush();doc.release(event.persisted)}
+        }
         // One bounded keepalive attempt for already closed tabs whose previous
         // acknowledgement failed; no persistent token or background poll.
         this.pruneClosingLeases()
@@ -386,11 +439,16 @@ class Workspace {
       }, 12000)
       window.addEventListener('focus', () => this.resync())
       document.addEventListener('visibilitychange', () => {
-        if (document.hidden) this.tabs.forEach(doc => void doc.flush())
+        if (document.hidden) this.tabs.forEach(doc => {
+          if(this.persistenceMode==='direct'){if(doc.dirty&&!doc.checkpointCovered)void doc.checkpointRecovery()}
+          else void doc.flush()
+        })
         else this.resync()
       })
       window.addEventListener('beforeunload', event => {
-        if (this.tabs.some(d => d.saving || (d.dirty && d.draftSeq !== d.seq)) ||
+        if (this.tabs.some(d => this.persistenceMode==='direct'?
+          d.hasUnpersistedWork||d.dirty||d.saveOutcomeUnknown||d.composing||!!d.uploading:
+          d.saving || (d.dirty && d.draftSeq !== d.seq)) || this.navigationPending||!!this.modeReview ||
             this.sessionBoundary&&this.hasUnfinishedSessionWork()) {
           event.preventDefault()
           event.returnValue = true
@@ -420,8 +478,8 @@ class Workspace {
   // CSRF, in-flight writes, lease/history domain or editor selection. Do not
   // mutate the current API credential or automatically replay old actions.
   private hasUnfinishedSessionWork(){
-    return !!this.closeReview||this.tabs.some(d=>d.dirty||!!d.conflict||d.saving||d.composing||!!d.uploading||
-      d.renaming||d.recycling||d.acquiring||d.tocInProgress||d.seq>0&&d.draftSeq!==d.seq||this.closingBusy(d))
+    return !!this.closeReview||!!this.modeReview||this.navigationPending||this.tabs.some(d=>d.dirty||!!d.conflict||d.saving||d.composing||!!d.uploading||
+      d.renaming||d.recycling||d.acquiring||d.tocInProgress||(this.persistenceMode==='direct'?d.hasUnpersistedWork||d.saveOutcomeUnknown:d.seq>0&&d.draftSeq!==d.seq)||this.closingBusy(d))
   }
   async reconnectAuthorizedPage(){
     if(this.reconnectingSession||!this.sessionBoundary)return
@@ -500,7 +558,19 @@ class Workspace {
       else this.notify('指定的启动文档不可用，请到「设置 → 工作区 → 启动时」重新选择。',true)
       return
     }
-    if(preference==='resume'){
+    if(preference==='resume'&&this.persistenceMode==='direct'&&linked===null){
+      const saved=directResume()
+      if(saved){
+        const file=byId.get(saved.id)
+        if(file){
+          this.opened=true
+          if(file.generatedIndex)await this.open(file)
+          else await this.supersedeDirect({kind:'document',file,mode:saved.mode})
+          return
+        }
+      }
+    }
+    if(preference==='resume'&&this.persistenceMode==='draft'){
       const state=resume()
       for(const saved of state.tabs){
         const file=byId.get(saved.id)
@@ -522,8 +592,11 @@ class Workspace {
       if (!this.documentLinks || !linked) showDocumentInAddress()
       // Resolve exclusively in the current authorized catalog; never accept a file path.
       const target = byId.get(linked)
-      if (target) await this.open(target)
-      else this.notify('此链接对应的文档已移除、已排除或不可访问。请从目录中选择文档。', true)
+      if (target){
+        const saved=this.persistenceMode==='direct'?directResume():null
+        if(saved?.id===target.docId&&!target.generatedIndex)await this.supersedeDirect({kind:'document',file:target,mode:saved.mode})
+        else await this.open(target)
+      }else this.notify('此链接对应的文档已移除、已排除或不可访问。请从目录中选择文档。', true)
     } else if (!this.opened && catalog.docs.length) {
       this.opened = true
       for (const file of [...catalog.docs.filter(d=>!d.generatedIndex),...catalog.docs.filter(d=>d.generatedIndex)]) {
@@ -539,6 +612,21 @@ class Workspace {
   forward:string[]=[]
   private navigating=false
   async travel(direction:number) {
+    if(this.modeReview)return
+    if(this.persistenceMode==='direct'){
+      const from=direction<0?this.back:this.forward,target=from.at(-1)
+      if(!target)return
+      const travel={direction,target,previous:this.currentLocation()}
+      if(target.startsWith('dir:')){
+        await this.supersedeDirect({kind:'folder',address:JSON.parse(target.slice(4)) as FolderAddress,travel})
+      }else{
+        const file=this.catalog.docs.find(d=>d.docId===target)
+        if(!file){this.notify('该文档已不可用');return}
+        const next=file.generatedIndex?this.folderTargetFor(file,{travel}):{kind:'document' as const,file,travel}
+        if(next)await this.supersedeDirect(next)
+      }
+      return
+    }
     const [from,to]=direction<0?[this.back,this.forward]:[this.forward,this.back]
     const target=from.pop(), previous=this.currentLocation()
     if(target?.startsWith('dir:')){
@@ -557,7 +645,7 @@ class Workspace {
   }
   async makeToc() {
     const d=this.active
-    if(!d?.editable||d.composing||d.uploading)return
+    if(!d?.editable||d.composing||d.uploading||this.navigationPending||this.modeReview)return
     const command=d.beginTocCommand()
     if(!command)return this.notify('文档正在处理其他操作，请稍后更新目录。',true)
     let accepted=false
@@ -575,9 +663,21 @@ class Workspace {
     }catch(error){this.notify(message(error),true)}
     finally{command.finish(accepted)}
   }
-  async jump(file:Entry,line:number,match:string,mode:Mode='wysiwyg',column?:number){
+  async jump(file:Entry,line:number,match:string,mode:Mode='wysiwyg',column?:number):Promise<boolean>{
+    if(this.persistenceMode==='direct'){
+      const search={line,match,mode,column}
+      if(this.active?.id===file.docId&&!this.navigationPending){
+        const doc=this.active,position=this.searchPosition(doc.text,search)
+        if(!position||doc.currentDisk.truncated||doc.composing||doc.uploading||this.modeReview){
+          this.notify('内容已变化或正在编辑，请重新搜索。',true);return false
+        }
+        if(doc.mode!==mode)doc.mode=mode
+        doc.jump=position;this.rememberSession();this.update();return true
+      }
+      return this.supersedeDirect({kind:'document',file,search})
+    }
     // An explicit target need not wait for the independent edit-lease handshake.
-    await this.open(file,false,()=>{
+    return this.open(file,false,()=>{
       const doc=this.active
       if(doc?.id!==file.docId)return
       if(doc.composing||doc.uploading)return this.notify('请先结束输入或上传，再打开搜索结果。',true)
@@ -591,9 +691,9 @@ class Workspace {
       this.rememberSession();this.update()
     })
   }
-  async follow(href:string) {
+  async follow(href:string,sourceId?:string) {
     const doc=this.active
-    if(!doc)return
+    if(!doc||sourceId!==undefined&&doc.id!==sourceId)return
     const [link,anchor]=href.split('#')
     const parts=doc.file.path.split('/').slice(0,-1)
     try {
@@ -610,8 +710,17 @@ class Workspace {
       this.update()
     }
   }
-  rememberSession() { remember(this.tabs,this.active?.id) }
-  select(doc?: BufferDoc) {
+  rememberSession() {
+    if(this.persistenceMode==='direct'){
+      if(startup()==='resume')writeWorkspacePreference('directSessionDoc',this.active?{id:this.active.id,mode:this.active.mode}:null)
+    }else remember(this.tabs,this.active?.id)
+  }
+  select(doc?:BufferDoc){
+    if(this.persistenceMode==='direct'){if(doc)void this.open(doc.file);else void this.supersedeDirect({kind:'close'});return}
+    if(this.modeReview)return
+    this.selectCommitted(doc)
+  }
+  private selectCommitted(doc?: BufferDoc,flushOld=true) {
     if(doc?.lazy){void this.open(doc.file);return}
     if (this.active !== doc && this.active?.composing) {
       this.notify('请先完成正在输入的文字，再切换文档。')
@@ -630,7 +739,7 @@ class Workspace {
       this.back=[...this.back.slice(-99),this.active.id]
       this.forward=[]
     }
-    if (this.active !== doc) void this.active?.flush()
+    if (flushOld&&this.active !== doc) void this.active?.flush()
     this.modal = undefined
     this.active = doc
     this.rememberSession()
@@ -646,6 +755,328 @@ class Workspace {
       document.title=suffix>0?filename.slice(0,suffix):filename
     }else document.title='LocalMD'
   }
+  // Local document input protection is separate from ordinary draft flush.
+  // The iframe must send its final change before the ordered hold ACK.
+  private async freezeDoc(doc:BufferDoc,active:boolean):Promise<FrozenDoc>{
+    if(doc.composing||doc.uploading||doc.renaming||doc.recycling||doc.acquiring||doc.tocInProgress)
+      throw Error('请先完成正在输入、上传或维护的文档操作。')
+    if(!this.tabs.includes(doc)||this.sessionBoundary||this.leasesSuspended)
+      throw Error('工作区或服务会话已变化，请重新核对。')
+    const domain=doc.historySnapshot().domain,token=crypto.randomUUID()
+    doc.pausePersistenceTimers()
+    try{
+      if(active&&typeof document!=='undefined'&&document.querySelector('iframe.lmd-editor,textarea.lmd-source'))
+        await checkpointEditor(doc.id,undefined,{token,kind:'transition',domain,source:doc.text})
+      if((active&&this.active!==doc)||!this.tabs.includes(doc)||doc.historySnapshot().domain!==domain||
+          doc.composing||doc.uploading||doc.renaming||doc.recycling||doc.acquiring||doc.tocInProgress)
+        throw Error('文档或编辑权限已变化，请重试。')
+      doc.editorHold=token
+      this.update()
+      return {doc,token,domain}
+    }catch(error){
+      releaseEditorHold(doc.id,token)
+      if(this.tabs.includes(doc))doc.resumePersistenceTimers()
+      throw error
+    }
+  }
+  private thawDoc(held:FrozenDoc){
+    const {doc,token}=held
+    if(doc.editorHold===token)doc.editorHold=undefined
+    releaseEditorHold(doc.id,token)
+    if(this.tabs.includes(doc))doc.resumePersistenceTimers()
+  }
+  private frozenCurrent(held?:FrozenDoc){
+    return !held||this.active===held.doc&&this.tabs.includes(held.doc)&&held.doc.editorHold===held.token&&
+      !held.doc.composing&&!held.doc.uploading&&!held.doc.recycling&&!held.doc.renaming&&held.doc.historySnapshot().domain===held.domain&&!this.sessionBoundary&&!this.leasesSuspended
+  }
+  private supersedeDirect(target:DirectTarget):Promise<boolean>{
+    if(this.modeReview||this.closeReview||this.directFileMutation||this.sessionBoundary||this.leasesSuspended){this.notify('请先完成保存模式、关闭或会话核对操作。');return Promise.resolve(false)}
+    if(target.stillWanted&&!target.stillWanted())return Promise.resolve(false)
+    // Only the latest target may display a document. Never cancel an
+    // already submitted original write, whose result is not yet known.
+    return new Promise(resolve=>{
+      this.directWanted?.resolve(false)
+      this.directWanted={target,resolve}
+      if(!this.directRunning){this.directRunning=true;void this.runDirect()}
+      this.update()
+    })
+  }
+  private folderTargetFor(file:Entry,extra:{onSelected?:()=>void;stillWanted?:()=>boolean;silent?:boolean;travel?:TravelTarget}={}):DirectTarget|undefined{
+    if(!file.generatedFolderId){if(!extra.silent)this.notify('索引的目录身份尚未确认。',true);return}
+    return {kind:'folder',address:{root:file.rootId,path:parentFolder(file.path),folderId:file.generatedFolderId},replace:this.loading,expectedIndex:file.docId,
+      onSelected:extra.onSelected,stillWanted:extra.stillWanted,travel:extra.travel}
+  }
+  private searchPosition(text:string,target:SearchTarget){
+    const lines=text.split('\n'),row=lines[target.line-1],at=target.column??row?.indexOf(target.match)??-1
+    if(at<0||row?.slice(at,at+target.match.length)!==target.match)return
+    return {offset:lines.slice(0,target.line-1).reduce((n,s)=>n+s.length+1,0)+at,length:target.match.length,match:target.match,seq:Date.now()}
+  }
+  private markDirectTravel(target:DirectTarget){
+    const t=target.travel
+    if(t){
+      const [from,to]=t.direction<0?[this.back,this.forward]:[this.forward,this.back]
+      if(from.at(-1)===t.target){from.pop();if(t.previous)to.push(t.previous)}
+    }
+  }
+  private async runDirect(){
+    let held:FrozenDoc|undefined
+    const old=this.active
+    try{
+      if(old){
+        held=await this.freezeDoc(old,true)
+        // A prior read-only or clean document need not fabricate a save;
+        // settleForTransition also guards any in-flight or unknown receipt.
+        if(!await old.settleForTransition()||!this.frozenCurrent(held))
+          throw Error('保存结果或编辑权限尚未核对，已保留当前文档。')
+        if((old.dirty||old.conflict)&&!await old.persistForTransition())
+          throw Error(old.error||'当前文档尚未成功保存，已保留当前文档。')
+        if(!this.frozenCurrent(held)||old.dirty||old.conflict||old.saving||old.saveOutcomeUnknown)
+          throw Error('未能确认当前文档的最新保存结果。')
+      }
+      while(this.directWanted){
+        const pending=this.directWanted,target=pending.target
+        const stillWanted=()=>this.directWanted===pending&&(!target.stillWanted||target.stillWanted())&&
+          this.persistenceMode==='direct'&&this.frozenCurrent(held)
+        if(!stillWanted()){if(this.directWanted===pending){this.directWanted=undefined;pending.resolve(false)}continue}
+        try{
+          let file:Entry|undefined,disk:Awaited<ReturnType<typeof readSnapshot>>|undefined,folder:FolderInfo|undefined,position:ReturnType<Workspace['searchPosition']>=undefined
+          let effective=target
+          if(target.kind==='document'){
+            file=this.catalog.docs.find(d=>d.docId===target.file.docId)
+            if(!file||this.recyclingIds.has(file.docId))throw Error('目标文档已不可用。')
+            if(file.generatedIndex){
+              const next=this.folderTargetFor(file,target)
+              if(!next)throw Error('目标索引目录已不可用。')
+              effective=next
+            }else if(old?.id===file.docId){
+              // User chose the original document again while a different
+              // target was pending. Retain the original iframe.
+              if(target.search){
+                position=this.searchPosition(old.text,target.search)
+                if(!position||old.currentDisk.truncated)throw Error('内容已发生变化或超过编辑上限，请重新搜索。')
+                old.mode=target.search.mode;old.jump=position
+              }
+              this.markDirectTravel(target);this.rememberSession();this.update()
+              this.directWanted=undefined;pending.resolve(true);target.onSelected?.();break
+            }else{
+              disk=await readSnapshot(docPath(file.docId))
+              if(!stillWanted()){if(this.directWanted===pending){this.directWanted=undefined;pending.resolve(false)}continue}
+              file=this.catalog.docs.find(d=>d.docId===file!.docId)
+              if(!file||this.recyclingIds.has(file.docId))throw Error('目标文档已不可用。')
+              if(file.generatedIndex){
+                const next=this.folderTargetFor(file,target)
+                if(!next)throw Error('目标索引目录已不可用。')
+                effective=next
+              }else if(target.search){
+                position=this.searchPosition(disk.text,target.search)
+                if(!position||disk.truncated)throw Error('内容已发生变化或超过编辑上限，请重新搜索。')
+              }
+            }
+          }
+          if(effective.kind==='folder'){
+            folder=folderAt(this.catalog,effective.address)
+            if(!folder&&effective.address.folderId){
+              for(const wait of [0,160,400,800]){
+                if(wait)await new Promise(resolve=>setTimeout(resolve,wait))
+                if(!stillWanted())break
+                await this.refresh()
+                if(!stillWanted())break
+                folder=folderAt(this.catalog,effective.address)
+                if(folder)break
+              }
+            }
+            if(!folder?.online||effective.expectedIndex&&folder.index?.docId!==effective.expectedIndex)
+              throw Error('无法确认原目录或索引的身份，请从侧栏重新选择。')
+          }
+          if(!stillWanted()){if(this.directWanted===pending){this.directWanted=undefined;pending.resolve(false)}continue}
+          if(old&&(old.dirty||old.conflict||old.saveOutcomeUnknown||old.saving))
+            throw Error('文档内容在切换期间发生变化，已保留当前文档。')
+          // Only here commit the new location, with no intermediate empty
+          // render, no hidden old BufferDoc and no target lease before save.
+          const previousNavigating=this.navigating
+          if(effective.travel)this.navigating=true
+          try{
+            if(effective.kind==='folder'&&folder&&this.directory&&sameFolder(this.directory,folder)){
+              this.directory=readOnlyFolderAddress(folder);this.syncDirectoryHistory();this.syncActiveTitle();this.update()
+            }else{
+              if(effective.kind==='folder'&&!effective.replace&&!this.navigating&&!this.directoryNavigating)this.rememberLocation()
+              if(effective.kind==='folder'&&!effective.replace&&!this.directoryNavigating){
+                history.replaceState({...history.state,localmdDirectoryDoc:old?.id??null},'')
+                this.pushDirectoryHistory({...history.state,localmdDirectoryPage:undefined,localmdDirectoryDoc:null})
+              }
+              const next=effective.kind==='document'&&file&&disk?new BufferDoc(file,disk,this.allowMarkdownConversion,'direct'):undefined
+              if(next&&effective.kind==='document'){
+                if(effective.mode)next.mode=effective.mode
+                if(effective.search&&position){next.mode=effective.search.mode;next.jump=position}
+              }
+              if(old){this.releaseClosed(old);if(effective.kind==='close')this.rememberClosed(old)}
+              this.tabs=next?[next]:[]
+              if(effective.kind==='folder'&&folder){
+                this.active=undefined;this.directory=readOnlyFolderAddress(folder);this.opened=true;this.viewSeq++;this.modal=undefined
+                if(folder.folderId)history.replaceState({...history.state,localmdDirectoryPage:this.directory,localmdDirectoryDoc:null},'')
+                this.rememberSession();this.syncDocumentAddress();this.syncActiveTitle();this.update()
+              }else this.selectCommitted(next,false)
+              if(next&&disk?.access==='edit')void this.acquireOpened(next)
+            }
+            this.markDirectTravel(effective)
+          }finally{this.navigating=previousNavigating}
+          this.directWanted=undefined;pending.resolve(true)
+          if(effective.kind!=='close')effective.onSelected?.()
+          break
+        }catch(error){
+          // A superseded read has no visible failure or callback.
+          if(this.directWanted!==pending)continue
+          this.directWanted=undefined
+          if(target.kind!=='document'||!target.silent)this.notify(message(error),true)
+          pending.resolve(false);break
+        }
+      }
+    }catch(error){
+      const pending=this.directWanted
+      if(pending){this.directWanted=undefined;pending.resolve(false)}
+      this.notify(message(error),true)
+    }finally{
+      if(held)this.thawDoc(held)
+      this.directRunning=false
+      this.update()
+      if(this.directWanted){this.directRunning=true;void this.runDirect()}
+    }
+  }
+  private async acquireOpened(doc:BufferDoc){
+    const closed=await this.retryOwnClosingLease(doc.id)
+    if(!this.tabs.includes(doc))return
+    if(closed!=='released')doc.waitForClosedLease(closed)
+    else if(this.leasesSuspended)doc.resumeLease()
+    else await doc.acquire()
+  }
+
+  async requestMode(target:PersistenceMode):Promise<boolean>{
+    if(!isPersistenceMode(target)||target===this.persistenceMode||this.modeReview||this.navigationPending||this.closeReview)return false
+    const review:ModeReview={target,docs:[],busy:true,error:'',results:{}}
+    this.modeReview=review
+    this.openingSeq++;this.opening=undefined
+    this.update()
+    try{
+      // Keep every live buffer and timer frozen until review is confirmed
+      // or cancelled; lazy session metadata has no editor or dirty text.
+      this.modeFrozen=[];this.modeProofs.clear()
+      for(const doc of this.tabs.filter(d=>!d.lazy)){
+        const held=await this.freezeDoc(doc,doc===this.active)
+        this.modeFrozen.push(held)
+      }
+      for(const {doc} of this.modeFrozen){
+        if(!await doc.settleForTransition())throw Error(doc.label+'：保存结果尚未核对。')
+      }
+      review.docs=this.tabs.filter(d=>!d.lazy&&(d.dirty||d.conflict))
+      review.busy=false;this.update()
+      if(!review.docs.length)return await this.confirmModeReview({})
+      return true
+    }catch(error){
+      this.modeReview=undefined
+      this.thawMode()
+      this.notify(message(error),true);return false
+    }
+  }
+  private thawMode(){
+    const held=this.modeFrozen;this.modeFrozen=[];this.modeProofs.clear()
+    for(const doc of held)this.thawDoc(doc)
+    this.update()
+  }
+  cancelModeReview(){
+    if(!this.modeReview||this.modeReview.busy)return
+    this.modeReview=undefined;this.thawMode()
+  }
+  async confirmModeReview(choices:Record<string,ModeChoice>):Promise<boolean>{
+    const review=this.modeReview
+    if(!review||review.busy)return false
+    review.busy=true;review.error='';this.update()
+    const current=()=>this.modeReview===review&&!this.sessionBoundary&&!this.leasesSuspended&&
+      this.modeFrozen.every(({doc,token})=>this.tabs.includes(doc)&&doc.editorHold===token&&!doc.composing&&!doc.uploading&&!doc.saving&&!doc.recycling&&!doc.renaming)
+    try{
+      for(const doc of review.docs){
+        const choice=choices[doc.id]
+        const prior=review.results[doc.id]
+        if(prior?.status==='done'){
+          const proof=this.modeProofs.get(doc)
+          if(prior.choice!==choice||!proof||doc.seq!==proof.seq||doc.text!==proof.text||doc.historySnapshot().domain!==proof.domain)
+            throw Error(doc.label+'：已完成项或文档状态发生变化，请取消后重新核对。')
+          continue
+        }
+        if(choice!=='retain'&&choice!=='save'&&!(choice==='discard'&&review.target==='direct'))
+          throw Error('请确认每份未保存文档的处理方式。')
+      }
+      // Save or retain before any explicitly destructive branch operation.
+      // A later failure does not roll back an already acknowledged original.
+      const ordered=[...review.docs].sort((a,b)=>Number(choices[a.id]==='discard')-Number(choices[b.id]==='discard'))
+      for(const doc of ordered){
+        const choice=choices[doc.id]
+        const prior=review.results[doc.id]
+        if(prior?.status==='done'&&prior.choice===choice)continue
+        if(!current())throw Error('工作区状态已变化，请取消后重新核对。')
+        let ok=false
+        try{
+          if(choice==='save')ok=await doc.saveLatest()&&!doc.dirty&&!doc.conflict&&!doc.saveOutcomeUnknown
+          else if(choice==='retain'){
+            if(review.target==='direct')ok=await doc.flush()&&doc.checkpointCovered
+            else {
+              // Direct → draft forks a normal branch only after its exact
+              // checkpoint. This is the sole explicit exception to saving
+              // dirty text to its original before leaving direct mode.
+              ok=await doc.setPersistenceMode('draft',{retainDirty:true})
+            }
+          }else if(choice==='discard')ok=await doc.discardCurrentBranchForMigration()
+          if(!ok)throw Error(doc.error||doc.draftError||'未能确认所选处理结果。')
+          review.results[doc.id]={choice,status:'done'}
+          this.modeProofs.set(doc,{seq:doc.seq,text:doc.text,domain:doc.historySnapshot().domain})
+        }catch(error){
+          review.results[doc.id]={choice,status:'failed',message:message(error)}
+          throw Error(doc.label+'：'+message(error))
+        }
+        this.update()
+      }
+      if(!current()||[...this.modeProofs].some(([doc,p])=>doc.seq!==p.seq||doc.text!==p.text||doc.historySnapshot().domain!==p.domain))
+        throw Error('工作区状态已变化，请取消后重新核对。')
+      if(review.target==='direct'){
+        // A retained/discarded active draft must not silently be reinterpreted
+        // as direct text. Load its original by identity while old tabs remain.
+        const active=this.active
+        let next:BufferDoc|undefined
+        if(active){
+          const file=this.catalog.docs.find(d=>d.docId===active.id&&!d.generatedIndex)
+          if(!file)throw Error('当前文档已不可用，已保留原工作区。')
+          const disk=await readSnapshot(docPath(file.docId))
+          if(!current()||this.active!==active||!this.catalog.docs.some(d=>d.docId===file.docId&&!d.generatedIndex))
+            throw Error('当前文档位置已变化，未切换保存模式。')
+          next=new BufferDoc(this.catalog.docs.find(d=>d.docId===file.docId)!,disk,this.allowMarkdownConversion,'direct')
+          next.mode=active.mode
+        }
+        // Finish pending cleanup for previously clean ordinary branches.
+        for(const doc of this.tabs.filter(d=>!d.lazy&&!d.dirty&&!d.conflict&&d.seq>0&&d.draftSeq!==d.seq)){
+          if(!await doc.flush()||doc.draftSeq!==doc.seq)throw Error(doc.label+'：草稿尚未核对。')
+        }
+        if(!current()||[...this.modeProofs].some(([doc,p])=>doc.seq!==p.seq||doc.text!==p.text||doc.historySnapshot().domain!==p.domain))
+          throw Error('工作区状态已变化，未切换保存模式。')
+        remember(this.tabs,this.active?.id)
+        for(const doc of this.tabs)this.releaseClosed(doc)
+        this.tabs=next?[next]:[]
+        this.active=next
+        this.editorMountGeneration++
+        this.persistenceMode='direct'
+        if(next?.currentDisk.access==='edit')void this.acquireOpened(next)
+      }else{
+        for(const doc of this.tabs)if(!await doc.setPersistenceMode('draft'))throw Error(doc.label+'：未能开始新的草稿保存分支。')
+        this.persistenceMode='draft'
+      }
+      this.modeReview=undefined
+      this.modal=undefined
+      const saved=writeWorkspacePreference('persistenceMode',this.persistenceMode)
+      this.rememberSession();this.syncDocumentAddress();this.syncActiveTitle();this.thawMode()
+      if(!saved)this.notify('保存模式已在当前工作区生效，浏览器未保存该偏好。',true)
+      return true
+    }catch(error){review.error=message(error);return false}
+    finally{review.busy=false;this.update()}
+  }
+
   private canOpen(file: Entry) {
     if (this.recyclingIds.has(file.docId)) {
       this.notify('文档正在移到回收站，请稍后重试。')
@@ -665,6 +1096,15 @@ class Workspace {
     // Menus/search results can carry an older catalogue object. Resolve the
     // current classification before choosing an editor.
     file=this.catalog.docs.find(d=>d.docId===file.docId)??file
+    if(this.modeReview)return false
+    if(this.persistenceMode==='direct'){
+      if((stillWanted&&!stillWanted())||!this.canOpen(file))return false
+      if(this.active?.id===file.docId&&!this.navigationPending){
+        this.modal=undefined;this.viewSeq++;this.update();onSelected?.();void this.active.check();return true
+      }
+      const target=file.generatedIndex?this.folderTargetFor(file,{onSelected,stillWanted,silent}):{kind:'document' as const,file,onSelected,stillWanted,silent}
+      return target?this.supersedeDirect(target):false
+    }
     if(file.generatedIndex){
       if(!file.generatedFolderId){if(!silent)this.notify('索引的目录身份尚未确认。',true);return false}
       const opened=await this.openFolder({root:file.rootId,path:parentFolder(file.path),folderId:file.generatedFolderId},this.loading,stillWanted,file.docId)
@@ -685,7 +1125,7 @@ class Workspace {
       // while a cached link, history item or slow request was pending.
       const current=this.catalog.docs.find(entry=>entry.docId===file.docId)??file
       if(current.generatedIndex)return await this.open(current,silent,onSelected,stillWanted)
-      const doc = new BufferDoc(current, disk, this.allowMarkdownConversion)
+      const doc = new BufferDoc(current, disk, this.allowMarkdownConversion,'draft')
       if(existing) {
         const i=this.tabs.indexOf(existing)
         if(i<0)return false
@@ -717,12 +1157,14 @@ class Workspace {
   isPinned(id:string){return this.library.value.tabs.includes(id)}
   sortPinned(){this.tabs.sort((a,b)=>Number(this.isPinned(b.id))-Number(this.isPinned(a.id)))}
   togglePin(id:string) {
+    if(this.persistenceMode==='direct'||this.modeReview)return
     void this.library.toggle(id,'tabs')
     this.sortPinned()
     this.rememberSession()
     this.update()
   }
   moveTab(from: string, to: string, after: boolean) {
+    if(this.persistenceMode==='direct'||this.modeReview)return
     const doc = this.tabs.find(d => d.id === from)
     if (!doc || from === to || this.closeReview) return
     const rest = this.tabs.filter(d => d !== doc)
@@ -805,12 +1247,31 @@ class Workspace {
     })
   }
 
+  private async withDirectFileHold<T>(doc:BufferDoc,action:()=>Promise<T>):Promise<T>{
+    if(this.persistenceMode!=='direct')return action()
+    if(this.navigationPending||this.modeReview||this.active!==doc)throw Error('请先完成工作区切换。')
+    this.directFileMutation=true;this.update()
+    let held:FrozenDoc|undefined
+    try{
+      held=await this.freezeDoc(doc,true)
+      if(!await doc.settleForTransition()||!this.frozenCurrent(held)||
+          (doc.dirty||doc.conflict)&&!await doc.persistForTransition()||
+          !this.frozenCurrent(held)||doc.dirty||doc.conflict||doc.saving||doc.saveOutcomeUnknown)
+        throw Error(doc.error||'当前文档尚未成功保存，未执行文件操作。')
+      return await action()
+    }finally{
+      if(held)this.thawDoc(held)
+      this.directFileMutation=false;this.update()
+    }
+  }
   async renameDocument(root:string,source:string,target:string,id:string|undefined,
                        perform:(proof?:ActiveRenameProof)=>Promise<{file?:Entry}>){
+    if(this.navigationPending||this.modeReview)throw Error('请先完成工作区切换。')
     await this.awaitOwnClosingReleases(root,source,id)
     if(id&&!this.matchesFileSource(root,source,id))throw new Error('文档位置已变化，请重新选择文档。')
     const opened=id?this.tabs.find(d=>d.id===id&&!d.lazy):undefined
     if(!opened)return perform()
+    return this.withDirectFileHold(opened,async()=>{
     if(!opened.lease){
       if(opened.dirty||opened.conflict||opened.acquiring||opened.leaseUncertain)
         throw new Error('当前标签的内容或编辑权尚未核对。请先恢复编辑权、可靠保存内容后重命名。')
@@ -835,8 +1296,10 @@ class Workspace {
       this.update()
       return result
     })
+    })
   }
   async recycleDocument(root: string, source: string, expectedDocId?:string) {
+    if(this.navigationPending||this.modeReview)throw Error('请先完成工作区切换。')
     // Never flush or recycle another document that reused a stale form\x27s path.
     if(expectedDocId&&!this.matchesFileSource(root,source,expectedDocId))
       throw new Error('文档位置已变化或原位置已被其他文件占用。请关闭当前窗口，重新选择文档。')
@@ -859,7 +1322,7 @@ class Workspace {
     // lease. Let the server enforce ownership just like a closed document.
     this.recyclingIds.add(file.docId)
     try {
-      if (tab && !tab.lazy) await tab.saveAndRecycle(move)
+      if (tab && !tab.lazy) await this.withDirectFileHold(tab,()=>tab.saveAndRecycle(move))
       else await move()
       this.closedFiles = this.closedFiles.filter(f => f.docId !== file.docId)
       if (tab && this.tabs.includes(tab)) await this.finishClose([tab], false)
@@ -869,7 +1332,11 @@ class Workspace {
     this.requestClose([doc], 'single')
   }
   requestClose(docs: BufferDoc[], scope: 'single' | 'all' | 'group' = 'group') {
-    if (this.closeReview || !docs.length) return
+    if (this.closeReview || this.modeReview || !docs.length) return
+    if(this.persistenceMode==='direct'){
+      if(this.active&&docs.includes(this.active))void this.supersedeDirect({kind:'close'})
+      return
+    }
     const targets = [...new Set(docs)].filter(d => this.tabs.includes(d))
     if (!targets.length) return
     if (targets.some(d => this.closingBusy(d))) {
@@ -917,7 +1384,7 @@ class Workspace {
     // Undo can restore the disk text before the queued draft DELETE runs.
     // Release cancels timers, so complete this branch's cleanup first.
     const review = this.closeReview
-    const pending = docs.filter(d => !d.dirty && d.seq > 0 && d.draftSeq !== d.seq)
+    const pending = this.persistenceMode==='direct'?[]:docs.filter(d => !d.dirty && d.seq > 0 && d.draftSeq !== d.seq)
     if (pending.length) {
       const versions = docs.map(d => d.seq)
       const results = await Promise.all(pending.map(d => d.flush()))
@@ -942,7 +1409,7 @@ class Workspace {
     this.rememberSession()
     if (this.active && closed.has(this.active)) {
       this.active = undefined
-      this.select(replacement)
+      this.selectCommitted(replacement,this.persistenceMode!=='direct')
       this.update()
     } else this.update()
   }
