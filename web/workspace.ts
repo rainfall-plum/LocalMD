@@ -997,7 +997,9 @@ class Workspace {
   }
   private finishModeReview(){
     this.modeReview=undefined
-    this.modal=undefined
+    // A persistence policy change is not document navigation. Keep its settings
+    // parent and let the review return there without reopening or resetting it.
+    if(this.modal!=='settings')this.modal=undefined
     const saved=writeWorkspacePreference('persistenceMode',this.persistenceMode)
     this.rememberSession();this.syncDocumentAddress();this.syncActiveTitle();this.thawMode()
     if(!saved)this.notify('保存模式已在当前工作区生效，浏览器未保存该偏好。',true)
