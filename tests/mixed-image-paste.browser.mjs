@@ -11,7 +11,7 @@ const args=process.argv.slice(2), source='LEFT pick RIGHT\n', modes={wys:'所见
 const line=(buf)=>buf.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n')
 try{
   await fs.mkdir(notes)
-  const configs=Object.keys(modes).flatMap(mode=>['selection','paragraphs','file','type'].map(shape=>({mode,shape}))).concat(['failure','cancel','unavailable'].map(shape=>({mode:'wys',shape})))
+  const configs=Object.keys(modes).flatMap(mode=>['selection','paragraphs','file','type','literal'].map(shape=>({mode,shape}))).concat(['failure','cancel','unavailable'].map(shape=>({mode:'wys',shape})))
   for(const {mode,shape} of configs)await fs.writeFile(path.join(notes,mode+'-'+shape+'.md'),'\ufeff'+source.replace('\n','\r\n'))
   const cfg=loadConfig('localmd.example.yaml')
   cfg.roots=[{id:'qa',path:notes,access:'edit'}];Object.assign(cfg.storage,{stateDir:path.join(root,'state'),imageDir:images})
@@ -45,6 +45,7 @@ try{
       const a=img(uri(png),'first'),b=img(uri(png2),'second')
       const html=shape==='file'||shape==='unavailable'?'<p>ALPHA '+img('https://unavailable.invalid/p.png','first')+' OMEGA</p>':
         shape==='paragraphs'?'<p>ALPHA</p><p>'+a+'</p><p>MIDDLE</p><p>'+a+'</p><p>OMEGA</p>':
+        shape==='literal'?'<p>A_HEAD'+a+'B_MID'+b+'C_TAIL OMEGA</p>':
         '<p>ALPHA '+a+' MIDDLE '+b+' OMEGA</p>'
       await donor.route('**/qa-source',r=>r.fulfill({contentType:'text/html',body:'<meta charset=utf-8><main>'+html+'</main>'}))
       await donor.route('https://unavailable.invalid/**',r=>r.abort())
@@ -76,6 +77,7 @@ try{
       const viewText=()=>pane.evaluate(el=>el instanceof HTMLTextAreaElement?el.value:el.textContent)
       const originalDOM=await viewText()
       stage='paste';await p.keyboard.press('Control+v')
+      assert.equal(await p.frames().find(f=>f.url().includes('/editor.html')).evaluate(()=>window.mixedPasteTrace?.trusted),true)
       if(shape==='failure'||shape==='cancel') {
         await Promise.race([got,new Promise((_,j)=>{const t=setTimeout(()=>j(Error('second upload missing')),4500);t.unref()})])
         if(shape==='cancel')await p.keyboard.type('X')
@@ -101,15 +103,29 @@ try{
         stage='save';const saved=p.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/content')&&r.ok())
         await p.keyboard.press('Control+s');await saved
         const actual=line(await fs.readFile(file)),md=(i,alt)=>'!['+alt+']('+refs[i]+'#localmd-scale=85)'
-        const expected=shape==='file'?'LEFT ALPHA '+md(0,'first')+' OMEGA RIGHT\n':shape==='selection'||shape==='type'?'LEFT ALPHA '+md(0,'first')+' MIDDLE '+md(1,'second')+' OMEGA'+(shape==='type'?'!':'')+' RIGHT\n':
+        const expected=shape==='literal'?'LEFT A\\_HEAD'+md(0,'first')+'B\\_MID'+md(1,'second')+'C\\_TAIL OMEGA RIGHT\n':shape==='file'?'LEFT ALPHA '+md(0,'first')+' OMEGA RIGHT\n':shape==='selection'||shape==='type'?'LEFT ALPHA '+md(0,'first')+' MIDDLE '+md(1,'second')+' OMEGA'+(shape==='type'?'!':'')+' RIGHT\n':
           'ALPHA\n\n'+md(0,'first')+'\n\nMIDDLE\n\n'+md(0,'first')+'\n\nOMEGA'+(mode==='sv'?'':'\n')
-        assert.equal(actual,expected);assert.equal(refs.length,shape==='selection'||shape==='type'?2:1)
+        assert.equal(actual,expected);assert.equal(refs.length,['selection','type','literal'].includes(shape)?2:1)
         const imgPath=path.resolve(notes,refs[0]);assert.ok(!path.relative(images,imgPath).startsWith('..'))
         const m=await sharp(await fs.readFile(imgPath)).metadata();assert.equal(m.width,3);assert.equal(m.height,4)
         if(mode!=='sv')assert.equal(await pane.locator('img[data-lmd-src]').count(),shape==='file'?1:2)
         assert.equal(receipts.length,1)
+        if(shape==='literal'){
+          await p.reload();await ready()
+          if(mode!=='wys'){await p.getByRole('button',{name:modes.wys,exact:true}).click();await ready()}
+          const rich=frame.locator('.vditor-wysiwyg > .vditor-reset:visible'),pictures=rich.locator('img[data-lmd-src]')
+          await pictures.nth(1).waitFor()
+          const structure=await rich.evaluate(el=>{const scan=document.createTreeWalker(el,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT);const result=[];let n;while(n=scan.nextNode()){if(n.nodeName==='IMG')result.push('IMG');else if(n.nodeType===3&&!n.parentElement.closest('[data-type=backslash] > span'))result.push(n.data)}return result.join('')})
+          assert.match(structure,/A_HEADIMG.*B_MIDIMG.*C_TAIL/,'literal underscores must remain visible after save and reopen')
+          for(let i=0;i<2;i++)assert.equal(await pictures.nth(i).evaluate(async el=>{await el.decode();return el.naturalWidth}),i===0?3:5)
+          await p.getByRole('button',{name:modes.sv,exact:true}).click();await ready()
+          const preview=frame.locator('.vditor-preview > .vditor-reset:visible')
+          await preview.locator('img').nth(1).waitFor()
+          const rendered=await preview.evaluate(el=>[...el.childNodes].map(n=>n.textContent).join(''))
+          assert.match(rendered,/A_HEADB_MIDC_TAIL/,'rendered Markdown must preserve underscores without visible escapes')
+        }
       }
-      assert.equal(await p.frames().find(f=>f.url().includes('/editor.html')).evaluate(()=>window.mixedPasteTrace?.trusted),true)
+      if(shape!=='literal')assert.equal(await p.frames().find(f=>f.url().includes('/editor.html')).evaluate(()=>window.mixedPasteTrace?.trusted),true)
       assert.deepEqual(errors,[]);console.log('PASS',name)
     }catch(e){console.error('FAIL',name,stage,e.message,'uploads',refs,'notices',await p.locator('[role=alert],.toast').allTextContents());console.error(await p.frames().find(f=>f.url().includes('/editor.html'))?.evaluate(()=>({trace:window.mixedPasteTrace,pane:document.querySelector('.vditor-wysiwyg>.vditor-reset')?.innerHTML.slice(0,1000),text:document.querySelector('textarea.vditor-sv')?.value})));process.exitCode=1}
     finally{await context.close();context=undefined}
