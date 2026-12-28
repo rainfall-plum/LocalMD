@@ -5,7 +5,7 @@
 本轮以隔离候选 `181cedcafab0118a1d961c6d76a139727c37423c` 的 Vditor 清单及 `74ff0ec4bd22e350c57404bdf03af03291d844f4` 独立 DMP 补丁的锁定实现为准。没有替换 Markdown 解析器、重写原生历史或移除正常功能。共同编辑层负责意图、权限、结构证明与动作计划；保留必须在原生生命周期、DOM/选区、序列化或离线加载位置执行的接缝。公开 API 在现有版本中未能证明这些接缝的等价性，**不以猜测的等价性删除补丁**。
 
 - 锁定 `vditor@4.0.1`（package-lock）。机器清单：`editor/vditor-patch-manifest.mjs`，路径相对 `vditor/src/`。
-- 机器统计：**42 个实际改写模块、94 次文本/范围断言、16 个整模块替换**。每个模块在构建图中必须恰好出现一次；未知、遗漏、重复、上游源码摘要或检查数漂移均停止构建。摘要仅折叠 CRLF 为 LF，不忽略空格或注释。
+- 机器统计：**42 个实际改写模块、95 次文本/范围断言、16 个整模块替换**。每个模块在构建图中必须恰好出现一次；未知、遗漏、重复、上游源码摘要或检查数漂移均停止构建。摘要仅折叠 CRLF 为 LF，不忽略空格或注释。
 - 检查数是实际 `expect` 次数，不是浏览器测试数。每次 `edit(...).replace(...)` 在当次待替换文本上检查锚点，默认 1 个匹配；表格两个上下箭头明确允许 2 处。范围替换同时检查边界。检查数 0 仍校验整个上游文件及构建图位置。
 - 下表逐模块明确去留与验证入口；测试名位于 `tests/`（浏览器测试省略 `.browser.mjs`）。这是变更后的必跑回归建议，不把历史结果当成本提交实测。机器清单与文档逐项、总数由 `tests/vditor-build-guards.test.mjs` 校验。
 
@@ -49,7 +49,7 @@
 | `ts/util/processCode.ts` | 1 | 本地 PlantUML/puml 标签别名 | 保留：统一现有分支，不能引入新 renderer | diagram-fallback |
 | `ts/wysiwyg/afterRenderEvent.ts` | 3 | WYS 原生历史快照取消/调度/提交 | 保留：须同 native-history 调度合同成组 | first-edit-undo、rapid-editor-undo、s5-history-release-gate.mjs |
 | `ts/wysiwyg/highlightToolbarWYSIWYG.ts` | 8 | 持久图片地址、选中面板、语言/表格上下文、历史提交、非空表格维度缩小保护 | 保留：原生控件初始化时绑定共同 geometry/选择策略；非空缩小在原生数字输入更新前拒绝，显式逐行/列删除仍归原生；checkbox 避碰属于本地 context-anchor | image-cross-feature、manual-code-tag、table-keyboard、task-action-strip、frontend-unified-report QA-011 |
-| `ts/wysiwyg/toolbarEvent.ts` | 2 | 已有链接内折叠光标打开属性，链接标签使用文本而非HTML | 保留：原生工具命令获取真实 Range 后、任何插入或解除链接前判断；不改变导航/清理模式 | link-travel-properties、frontend-unified-report QA-018/021 |
+| `ts/wysiwyg/toolbarEvent.ts` | 3 | 已有链接属性、链接标签纯文本、行内代码选区保护 | 完整可证明的字面反引号段落安全转换；无法证明的选区保留原文、提示而非抛出 Range 异常 | link-travel-properties、inline-code-selection、frontend-unified-report QA-018/021 |
 | `ts/wysiwyg/index.ts` | 2 | 行内代码 copy 仅选中字符、任务项复制保留空白 | 保留：真实 copy/cut handler 内部序列化接缝；任务空白处理调用共同 helper | code-paste-fidelity、empty-task-preservation、clipboard-command-contract |
 | `ts/wysiwyg/input.ts` | 1 | 真实输入围栏起始行 | 保留：使用共同 plainFenceOpener，需在原生输入时机拦截 | code-rules |
 | `ts/wysiwyg/processKeydown.ts` | 2 | H6 末尾 Enter 新段并保留内联/历史 | 保留：真实 range 与原生分支接缝，不用词法猜测位置 | heading-split |

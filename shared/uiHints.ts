@@ -13,6 +13,7 @@ export function installUiHints(editorChrome = false) {
   let temporaryName: string | null = null, maskedTitle = false
   let showTimer = 0, leaveTimer = 0, described = false
   let dismissed = false, pointerOwner: HTMLElement | null = null
+  let tipBounds: { left: number; top: number; right: number; bottom: number } | null = null
   const observer = new MutationObserver(records => {
     const el = target
     if (!el) return
@@ -49,7 +50,8 @@ export function installUiHints(editorChrome = false) {
     tip.replaceChildren(caption, meta)
   }
   function hide() {
-    clearTimeout(showTimer); clearTimeout(leaveTimer)
+    clearTimeout(showTimer); clearTimeout(leaveTimer); leaveTimer = 0
+    tipBounds = null
     if (target && described) {
       const ids = (target.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== tip.id)
       if (ids.length) target.setAttribute('aria-describedby', ids.join(' '))
@@ -93,11 +95,13 @@ export function installUiHints(editorChrome = false) {
     const box = target.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight
     const inset = 8, gap = 6, below = box.bottom + gap, above = box.top - gap - h
     const top = below + h <= innerHeight - inset || (above < inset && innerHeight - box.bottom >= box.top) ? below : above
-    tip.style.left = Math.max(inset, Math.min((box.left + box.right - w) / 2, innerWidth - inset - w)) + 'px'
-    tip.style.top = Math.max(inset, Math.min(top, innerHeight - inset - h)) + 'px'
+    const left = Math.max(inset, Math.min((box.left + box.right - w) / 2, innerWidth - inset - w))
+    const y = Math.max(inset, Math.min(top, innerHeight - inset - h))
+    tip.style.left = left + 'px'; tip.style.top = y + 'px'
+    tipBounds = { left, top: y, right: left + w, bottom: y + h }
   }
   function begin(el: HTMLElement | null, delay: number) {
-    clearTimeout(leaveTimer); tip.removeAttribute('data-leaving')
+    keepVisible()
     if (!el) return stop()
     if (el === target) return
     stop()
@@ -124,20 +128,44 @@ export function installUiHints(editorChrome = false) {
       tip.showPopover(); position()
     }, delay)
   }
+  function keepVisible() {
+    clearTimeout(leaveTimer); leaveTimer = 0; tip.removeAttribute('data-leaving')
+  }
+  function overBubble(e: PointerEvent) {
+    const b = tipBounds
+    return b !== null && e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom
+  }
+  function leaveSoon() {
+    if (!target || leaveTimer) return
+    tip.setAttribute('data-leaving','')
+    leaveTimer = window.setTimeout(stop, 180)
+  }
   document.addEventListener('pointerover', e => {
     if (e.pointerType === 'touch' || e.buttons) return
-    if (tip.contains(e.target as Node)) {clearTimeout(leaveTimer); tip.removeAttribute('data-leaving'); return}
     const el = owner(e.target)
     if (el) begin(el, 400)
+    else if (overBubble(e)) keepVisible()
+    else leaveSoon()
     pointerOwner = el
   }, options)
   document.addEventListener('pointerout', e => {
     if (!target || e.pointerType === 'touch') return
     pointerOwner = owner(e.relatedTarget)
-    if (pointerOwner === target || tip.contains(e.relatedTarget as Node | null)) return
-    tip.setAttribute('data-leaving','')
-    clearTimeout(leaveTimer); leaveTimer = window.setTimeout(stop, 110)
+    if (pointerOwner === target || (e.relatedTarget !== null && overBubble(e))) { keepVisible(); return }
+    leaveSoon()
   }, options)
+  // The top-layer hint is deliberately transparent to hit-testing. A mouse
+  // can still dwell over its text; coordinates, not the event target, keep
+  // it open. If another named control is entered, its own hint takes priority.
+  // The movement check only uses cached bounds and runs while a hint is active.
+  document.addEventListener('pointermove', e => {
+    if (!target || e.pointerType === 'touch' || e.buttons) return
+    const el = owner(e.target)
+    if (el && el !== target) begin(el, 400)
+    else if (el === target || overBubble(e)) keepVisible()
+    else leaveSoon()
+    pointerOwner = el
+  }, {...options, passive:true})
   document.addEventListener('focusin', e => {
     if (e.target instanceof Element && e.target.matches(':focus-visible')) begin(owner(e.target), 0)
   }, options)

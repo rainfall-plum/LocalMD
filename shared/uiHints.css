@@ -11,7 +11,7 @@
   background:#40423d;color:#faf9f5;border-color:#ffffff30;box-shadow:0 2px 8px #0004;
 }
 .lmd-ui-hint {
-  position:fixed;inset:auto;margin:0;max-height:calc(100vh - 16px);overflow:auto;
+  position:fixed;inset:auto;margin:0;max-height:calc(100vh - 16px);overflow:hidden;pointer-events:none;
 }
 .lmd-hint-caption,.lmd-hint-detail {display:block}
 .lmd-hint-detail {margin-top:2px;font-size:11px;color:#d1d2c9;font-variant-numeric:tabular-nums}

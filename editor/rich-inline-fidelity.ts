@@ -143,9 +143,19 @@ export function pendingIRInline(pane:HTMLElement,command:string,project:(source:
       nesting=inner.contains(el)
     }
   }
-  // Only plain paragraph caret positions. Existing formatted content uses
-  // Vditor's native toggle/cancel behavior, not this pending state.
-  if(!nesting&&(!(el instanceof HTMLParagraphElement)||el.parentElement!==pane))return false
+  // A freshly opened empty IR document has no paragraph at all: the native
+  // click places its collapsed caret directly in the PRE. Native toolbar
+  // formatting would create untagged empty Markdown delimiters in that case.
+  // Allow this root only when all of its nodes are browser caret placeholders.
+  // Never reinterpret a root caret among existing authored blocks or text.
+  const placeholder=(n:Node)=>n.nodeType===3
+    ? !(n.textContent??'').replace(/\u200b/g,'')
+    : n instanceof HTMLElement&&n.matches('br,wbr')&&!n.attributes.length
+  const soleParagraph=pane.childNodes.length===1&&pane.firstChild instanceof HTMLParagraphElement?pane.firstChild:undefined
+  const emptyRoot=el===pane&&(soleParagraph
+    ? Array.from(soleParagraph.childNodes).every(placeholder)
+    : Array.from(pane.childNodes).every(placeholder))
+  if(!nesting&&!emptyRoot&&(!(el instanceof HTMLParagraphElement)||el.parentElement!==pane))return false
   const template=pane.ownerDocument.createElement('template'),witness='LMDPENDING'
   template.innerHTML=project(marker+witness+marker)
   const span=template.content.querySelector('span[data-type="'+(tag==='strong'?'strong':tag)+'"]'),inner=span?.querySelector(':scope > '+tag)
@@ -155,6 +165,15 @@ export function pendingIRInline(pane:HTMLElement,command:string,project:(source:
   if(!(text instanceof Text)||!text.data.includes(witness))return false
   text.data='\u200b'
   span.setAttribute(pendingFormatAttr,tag)
+  if(emptyRoot){
+    // Build and validate the detached mark above before touching the live
+    // root. Materialize the same paragraph shape Vditor uses for first input.
+    const p=soleParagraph??pane.ownerDocument.createElement('p')
+    if(!soleParagraph){
+      p.dataset.block='0';pane.replaceChildren(p)
+    }
+    r.setStart(p,0);r.collapse(true)
+  }
   r.insertNode(span)
   selection.collapse(text,1)
   return true

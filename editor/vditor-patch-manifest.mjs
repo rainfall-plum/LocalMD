@@ -36,7 +36,7 @@ export const patchManifest = {
   "ts/util/fixBrowserBehavior.ts": ["3054e7a0fbd70f375a5f88818d8591bcb02aa0d7b0696ad247f07ce95ece433f", 18],
   "ts/util/processCode.ts": ["1cfda9545d6280ac6abfec5f342ea088f85d014556db1eccbef2ed6328e88605", 1],
   "ts/wysiwyg/afterRenderEvent.ts": ["8c5ba128da8bfab0e4199d22675c4ec82e68cabe5842830be01e75655f02c3c1", 3],
-  "ts/wysiwyg/toolbarEvent.ts": ["1985bfc5111454182bd6d1fb61d5b676452f77c056b53a358197db349b911fe6", 2],
+  "ts/wysiwyg/toolbarEvent.ts": ["1985bfc5111454182bd6d1fb61d5b676452f77c056b53a358197db349b911fe6", 3],
   "ts/wysiwyg/highlightToolbarWYSIWYG.ts": ["06d044403a74cb54f96da72bea0b45ed8ceb88af3872b017eb6f40add19d5ed8", 8],
   "ts/wysiwyg/index.ts": ["91e7dee13df5de19e5158df4483c7965e9a38d4f1038c2bd617c1b3900b64210", 2],
   "ts/wysiwyg/input.ts": ["6a4f65d61a7ac96fbe2aa80420559b2f46f9912be3f8c0e0646f7db6645eda1d", 1],

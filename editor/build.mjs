@@ -27,6 +27,7 @@ const offline = {
     builder.onResolve({ filter: /^localmd:code-indent$/ }, () => ({path:resolve('editor/code-indent.ts')}))
     builder.onResolve({filter:/^localmd:edit-command$/},()=>({path:resolve('editor/edit-command.ts')}))
     builder.onResolve({filter:/^localmd:table-navigation$/},()=>({path:resolve('editor/table-navigation.ts')}))
+    builder.onResolve({filter:/^localmd:inline-code-selection$/},()=>({path:resolve('editor/inline-code-selection.ts')}))
     builder.onResolve({filter:/^localmd:fold-view$/},()=>({path:resolve('editor/fold-view.ts')}))
     builder.onResolve({filter:/^localmd:native-history$/},()=>({path:resolve('editor/native-history.ts')}))
     builder.onResolve({ filter: /^vditor$/ }, () => ({path: root + '/src/index.ts'}))
@@ -536,7 +537,44 @@ const offline = {
       }
       if (file === 'processCode') return result(edit(original).replace('language === "plantuml"', 'language === "plantuml" || language === "puml"').value)
       if(relative==='wysiwyg/toolbarEvent.ts'){
-        return result(edit(original).replace("let commandName = actionBtn.getAttribute(\"data-type\");","let commandName = actionBtn.getAttribute(\"data-type\");\n    // A caret inside a real existing link edits that link. Never insert an\n    // empty nested anchor or run unlink at a collapsed caret.\n    if(commandName===\"link\"&&range.collapsed){\n        const start=range.startContainer instanceof Element?range.startContainer:range.startContainer.parentElement;\n        const link=start?.closest(\"a[href]\");\n        if(link instanceof HTMLAnchorElement&&vditor.wysiwyg.element.contains(link)){\n            genAPopover(vditor,link,range);\n            vditor.wysiwyg.popover.querySelectorAll(\"input\")[1]?.focus();\n            return;\n        }\n    }").replace('node.innerHTML = range.toString();','node.textContent = range.toString();').value)
+        const inlineSelection = [
+          '            } else if (range.startContainer.nodeType === 3) {',
+          '                const node = document.createElement("code");',
+          '                range.surroundContents(node);',
+          '                range.insertNode(node);',
+          '                setSelectionFocus(range);',
+          '            }'
+        ].join('\n')
+        const inlineReplacement = [
+          '            } else {',
+          '                const plan = planWysInlineCode(vditor.wysiwyg.element, range, getSelection());',
+          '                const protect = () => vditor.tip.show("无法安全将此选区设为行内代码，已保留原文。请分段操作或切到分屏预览。", 4000);',
+          '                if (plan.kind === "whole") {',
+          '                    const node = document.createElement("code");',
+          '                    node.textContent = plan.literal;',
+          '                    node.setAttribute("data-marker", plan.marker);',
+          '                    plan.paragraph.replaceChildren(node);',
+          '                    range.selectNodeContents(node);',
+          '                    setSelectionFocus(range);',
+          '                } else if (plan.kind === "protect" || range.startContainer.nodeType !== Node.TEXT_NODE) {',
+          '                    protect();',
+          '                    return;',
+          '                } else {',
+          '                    const node = document.createElement("code");',
+          '                    // surroundContents rejects a partially selected non-Text',
+          '                    // ancestor BEFORE extracting anything. Never retry by',
+          '                    // flattening a mixed selection or deleting its content.',
+          '                    try { range.surroundContents(node); } catch (error) {',
+          '                        if (!(error instanceof DOMException) || error.name !== "InvalidStateError") throw error;',
+          '                        protect();',
+          '                        return;',
+          '                    }',
+          '                    range.insertNode(node);',
+          '                    setSelectionFocus(range);',
+          '                }',
+          '            }'
+        ].join('\n')
+        return result('import {planWysInlineCode} from "localmd:inline-code-selection";\n'+edit(original.replace(/\r\n/g,'\n')).replace("let commandName = actionBtn.getAttribute(\"data-type\");","let commandName = actionBtn.getAttribute(\"data-type\");\n    // A caret inside a real existing link edits that link. Never insert an\n    // empty nested anchor or run unlink at a collapsed caret.\n    if(commandName===\"link\"&&range.collapsed){\n        const start=range.startContainer instanceof Element?range.startContainer:range.startContainer.parentElement;\n        const link=start?.closest(\"a[href]\");\n        if(link instanceof HTMLAnchorElement&&vditor.wysiwyg.element.contains(link)){\n            genAPopover(vditor,link,range);\n            vditor.wysiwyg.popover.querySelectorAll(\"input\")[1]?.focus();\n            return;\n        }\n    }").replace('node.innerHTML = range.toString();','node.textContent = range.toString();').replace(inlineSelection,inlineReplacement).value)
       }
       if (file === 'highlightToolbarWYSIWYG') {
         // The image popover must edit the durable reference, never a sandbox blob URL.
