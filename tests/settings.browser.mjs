@@ -154,6 +154,14 @@ try{
         await page.keyboard.press('ArrowUp');await panel(names[6]).waitFor()
       }
       await select('编辑与保存')
+      const saving = panel('编辑与保存').getByRole('region',{name:'保存策略',exact:true})
+      const writing = panel('编辑与保存').getByRole('region',{name:'编辑偏好',exact:true})
+      assert.equal(await saving.getByRole('radiogroup').count(),2)
+      await writing.getByRole('radiogroup',{name:'子级有序列表编号',exact:true}).waitFor()
+      await select('工作区')
+      const shortcuts=panel('工作区').getByRole('group',{name:'工作区操作',exact:true})
+      assert.deepEqual(await shortcuts.getByRole('button').allTextContents(),['后退','前进','生成或更新目录'])
+      await select('编辑与保存')
       await panel('编辑与保存').getByText(/每篇 73 个版本/).waitFor()
       await select('文档目录')
       const local=panel('文档目录'), policy=local.getByRole('region',{name:'本机配置（只读）'})
@@ -164,6 +172,11 @@ try{
       const headingGroup=local.getByRole('radiogroup',{name:'目录页标题大小',exact:true})
       const headingNames=['H1','H2','H3','H4','H5','H6']
       assert.equal(await headingGroup.count(),1)
+      if(width<=560){
+        const desc=local.locator('[data-setting=directoryHeading] .settings-conversion-help')
+        const h=await desc.boundingBox(),g=await headingGroup.boundingBox()
+        assert.ok(h&&g&&g.y>=h.y+h.height-1&&h.width>=120,'long option groups keep their label readable on narrow screens')
+      }
       assert.equal(await local.getByRole('radio').count(),headingNames.length)
       assert.equal(await headingGroup.getByRole('radio').count(),headingNames.length)
       assert.equal(await dialog.getByRole('radio').count(),headingNames.length)
@@ -352,7 +365,7 @@ try{
     await dialog.getByRole('radio',{name:'浅色',exact:true}).click()
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
     await dialog.getByText(/浏览器未保存/).waitFor()
-    assert.equal(await dialog.getByText(/界面偏好只保存在此浏览器/).count(),0,'failed storage replaces the default note')
+    assert.equal(await dialog.getByText(/界面偏好仅保存在此浏览器/).count(),0,'failed storage replaces the default note')
     await dialog.getByRole('tab',{name:'编辑区宽度',exact:true}).click()
     await dialog.getByRole('switch',{name:'全宽显示'}).click()
     assert.equal(await dialog.getByText(/浏览器未保存/).count(),0,'unrelated width category has no theme write error')

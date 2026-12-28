@@ -27,7 +27,7 @@ export function DocumentWidthRange({id,p,change}:{id:string;p:WorkspacePreferenc
         {p.fullWidth?'；关闭全宽显示后可调整正文宽度。':''}</span>
       <button type="button" className="plain settings-width-reset" disabled={p.fullWidth||p.documentWidthPercent===null} onClick={()=>change(null)}>恢复推荐</button>
     </div>
-    <p className="settings-detail">按可用编辑区计算，过窄时自动保留必要边距。分屏仅调整右侧渲染预览，源码区域宽度不变。</p>
+    <p className="settings-detail">宽度按可用空间计算并保留页边距。分屏时只调整右侧预览。</p>
   </section>
 }
 
@@ -71,6 +71,6 @@ export function WidthTransparencyRange({id,value,change}:{id:string;value:number
           The decorative tick must not receive pointer events or focus. */}
       <span className="settings-transparency-detent" style={{left:'calc('+ratio*100+'% - '+(16*ratio-8)+'px)'}} aria-hidden="true">{previewDetent}%</span>
     </div>
-    <p className="settings-detail" id={id+'-help'}>整个设置窗（含文字与控件）同步变透明，最高 95%。单击 85% 附近可吸附；拖动或使用键盘仍可逐级调整。离开此分类后恢复不透明。</p>
+    <p className="settings-detail" id={id+'-help'}>预览时整窗透明，最高 95%；离开本页恢复不透明。点按 85% 附近可吸附，拖动或方向键可微调。</p>
   </section>
 }

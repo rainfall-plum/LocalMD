@@ -41,6 +41,9 @@ dialog.md-panel-settings {
   margin:0 0 4px; color:var(--text-muted); font-size:12px; line-height:1.5; font-weight:600;
 }
 
+.md-panel-settings .settings-pref-section + .settings-pref-section,
+.md-panel-settings .settings-shortcuts:not(:first-child) {margin-block-start:14px;padding-block-start:12px;border-block-start:1px solid var(--border-subtle)}
+.md-panel-settings .settings-category-title + .settings-shortcuts {margin-block:0 10px;padding-block:0 8px;border:0;border-block-end:1px solid var(--border-subtle)}
 .md-panel-settings .settings-row {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
   min-height: 48px; padding: 4px 0;
@@ -205,6 +208,10 @@ dialog.md-panel-settings {
   .md-panel-settings .settings-row { flex-wrap:wrap; gap:5px 12px; padding:7px 0; }
   .md-panel-settings .settings-row-label { flex:1 1 auto; }
   .md-panel-settings .settings-conversion-label { flex:1; }
+  /* Long segmented choices must not squeeze their explanation into a column of single characters. */
+  .md-panel-settings .settings-row:has(> .settings-conversion-label + .settings-options) {
+    display:grid;grid-template-columns:minmax(0,1fr);align-items:start;justify-items:start;
+  }
   .md-panel-settings .settings-switch { height:44px; }
   .md-panel-settings .settings-option { min-height:44px; }
   .md-panel-settings .settings-support, .md-panel-settings .settings-reset-link { min-height:44px; }
@@ -243,7 +250,10 @@ dialog.md-panel-settings {
 .md-panel-settings .lh-startup-choice .choice-trigger{width:100%}
 .md-panel-settings .settings-route-link{display:flex;align-items:center;justify-content:space-between;gap:9px;width:100%;min-height:41px;padding:5px 6px;text-align:start;color:var(--text-primary);font-size:13px}
 .md-panel-settings .settings-route-link svg{color:var(--text-muted)}
-.md-panel-settings .settings-doc-actions{display:flex;flex-wrap:wrap;gap:3px 7px}
+.md-panel-settings .settings-doc-actions{display:flex;flex-wrap:wrap;gap:3px 10px}
+.md-panel-settings .settings-doc-actions button {background:transparent;border:0;border-radius:4px;min-width:0}
+.md-panel-settings .settings-doc-actions button:first-child {margin-inline-start:-7px}
+.md-panel-settings .settings-doc-actions button:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
 @media(max-width:640px){.md-panel-settings .settings-doc-actions button,.md-panel-settings .settings-route-link,.md-panel-settings .settings-row-tools > button:not(.settings-switch){min-height:44px}}
 
 /* Composite the width preview once, as a whole native dialog: the fonts,

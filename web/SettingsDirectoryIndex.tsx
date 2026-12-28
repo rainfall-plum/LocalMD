@@ -29,7 +29,7 @@ export default function SettingsDirectoryIndex(){
         </button>
       </div>
     </div>
-    <p className="settings-detail" id={id+'-help'}>自底向上更新已生成索引的目录树，并补齐其中新增的子目录。未生成索引的独立目录不会创建文件；同名冲突或外部改写的文件不会覆盖。</p>
+    <p className="settings-detail" id={id+'-help'}>先更新子目录，再更新父目录，并补齐新子目录的索引。未生成索引的独立目录不会创建文件；同名或已被外部修改的文件不会覆盖。</p>
     {state.kind==='running'&&<p className="settings-footnote" role="status">正在更新目录索引，可切换其他设置。</p>}
     {state.kind==='unconfirmed'&&<p role="alert" className="settings-footnote" data-error="">更新结果未确认：{state.message}。部分目录可能已经更新，核对后可重试。</p>}
     {result&&problems&&<>

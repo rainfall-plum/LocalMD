@@ -24,6 +24,10 @@ export function useWorkspacePreferences(){
 function Row({label,children}:{label:string;children:ReactNode}){
   return <div className="settings-row"><span className="settings-row-label">{label}</span><div className="settings-row-tools">{children}</div></div>
 }
+function Shortcuts({title,children}:{title:string;children:ReactNode}){
+  return <section className="settings-shortcuts" aria-label={title}><h4 className="settings-section-label">{title}</h4>
+    <div className="settings-doc-actions" role="group" aria-label={title}>{children}</div></section>
+}
 export function WorkspaceSettings({state,done}:{state:ReturnType<typeof useWorkspacePreferences>;done:()=>void}){
   const start=state.start
   const options=[
@@ -34,8 +38,11 @@ export function WorkspaceSettings({state,done}:{state:ReturnType<typeof useWorks
   return <>
     <Row label="启动时"><ChoiceSelect label="启动时" className="lh-startup-choice" matchTriggerWidth value={start} options={options} onChange={state.updateStart}/></Row>
     {state.errors.startup&&<p role="alert" className="panel-error-text">{state.errors.startup}</p>}
-    <Row label="文档导航"><button disabled={!ws.back.length} onClick={()=>{done();void ws.travel(-1)}}><ArrowLeft/>后退</button><button disabled={!ws.forward.length} onClick={()=>{done();void ws.travel(1)}}>前进<ArrowRight/></button></Row>
-    <Row label="文档目录"><button disabled={!ws.active?.editable||ws.active.saving||ws.active.tocInProgress} onClick={()=>{done();void ws.makeToc()}}><ListTree/>生成或更新目录</button></Row>
+    <Shortcuts title="工作区操作">
+      <button type="button" disabled={!ws.back.length} onClick={()=>{done();void ws.travel(-1)}}><ArrowLeft aria-hidden="true"/>后退</button>
+      <button type="button" disabled={!ws.forward.length} onClick={()=>{done();void ws.travel(1)}}>前进<ArrowRight aria-hidden="true"/></button>
+      <button type="button" disabled={!ws.active?.editable||ws.active.saving||ws.active.tocInProgress} onClick={()=>{done();void ws.makeToc()}}><ListTree aria-hidden="true"/>生成或更新目录</button>
+    </Shortcuts>
   </>
 }
 export function WritingSettings({state,done}:{state:ReturnType<typeof useWorkspacePreferences>;done:()=>void}){
@@ -51,7 +58,7 @@ export function WritingSettings({state,done}:{state:ReturnType<typeof useWorkspa
 export function DocumentActions({open,returnAction,returnRef}:{open:(action:SettingsAction)=>void; returnAction?:SettingsAction;returnRef:RefObject<HTMLButtonElement|null>}){
   const writable=ws.catalog.roots.some(r=>r.access==='edit')
   const actions=[{action:'create',label:'新建文档',Icon:FilePlus2},{action:'folder',label:'新建文件夹',Icon:FolderPlus},{action:'search',label:'全文搜索',Icon:Search}] as const
-  return <div className="settings-doc-actions" role="group" aria-label="文档操作">{actions.map(({action,label,Icon})=>
+  return <Shortcuts title="文档操作">{actions.map(({action,label,Icon})=>
     <button type="button" key={action} ref={returnAction===action?returnRef:undefined} disabled={action!=='search'&&!writable} data-settings-action={action} onClick={()=>open(action)}><Icon aria-hidden="true"/>{label}</button>
-  )}</div>
+  )}</Shortcuts>
 }

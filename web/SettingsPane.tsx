@@ -8,7 +8,7 @@ import type { ToolbarMode } from './navPrefs'
 import { workspace as ws, type FileReceipt } from './workspace'
 import { CopyPath } from './filePaths'
 import { LanSettings, useLanStatus, type LanStatus } from './lanControls'
-import { policyLabels, preferenceLabels, settingsCategories, type CategoryId, type PolicyId, type PreferenceId } from './settingsIndex'
+import { editorPreferenceGroups, policyLabels, preferenceLabels, settingsCategories, type CategoryId, type PolicyId, type PreferenceId } from './settingsIndex'
 
 import { Panel } from './Panel'
 import { FileTools } from './LibraryFileActions'
@@ -144,7 +144,7 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
       <div className="settings-row"><span className="settings-row-label" id={id}>{item.label}</span>
         <Choice id={id} value={ws.persistenceMode} options={persistenceModes} disabled={ws.navigationPending||modePending} groupRef={modeControl}
           describedBy={id+'-help'} set={value=>void requestPersistenceMode(value)}/>
-      </div><p className="settings-support" id={id+'-help'}>本窗口生效，新工作区沿用此选择。草稿模式支持多标签；直写模式只编辑当前一篇文档。历史草稿不会自动写入原文件。</p>
+      </div><p className="settings-support" id={id+'-help'}>草稿模式支持多标签，直写模式只编辑当前一篇文档。新工作区沿用此选择；已有草稿不会自动写入原文件。</p>
       {modePending&&<p className="settings-mode-progress" role="status">正在核对编辑内容和保存状态…</p>}
       {modeError&&<p className="panel-error-text" role="alert">{modeError}</p>}
     </div>
@@ -153,8 +153,8 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
         <Choice id={id} value={ws.saveTriggerOverride??'inherit'} options={saveTriggers}
           describedBy={id+'-help'} disabled={ws.navigationPending||modePending} set={value=>change(key,ws.setSaveTrigger(value==='inherit'?null:value),'保存时机：'+(value==='inherit'?'继承本机配置':value==='auto'?'自动':'手动'))}/>
       </div><div className="settings-support settings-save-help" id={id+'-help'}>
-        <p>{ws.persistenceMode==='draft'?'草稿模式先保留独立草稿；草稿不会改写原文件。':'直写模式不生成普通草稿。'}{ws.saveTrigger==='auto'?<>停笔 {number.format(ws.session.save.idleMs/1000)} 秒后自动写入原文件，也可按 Ctrl + S 或点击保存按钮。</>:'按 Ctrl + S 或点击保存按钮写入原文件。'}{ws.persistenceMode==='direct'?' 切换或关闭文档前须确认原文件保存成功，失败时保留当前文档。':''}</p>
-        {ws.persistenceMode==='direct'&&<p>恢复副本用于异常恢复，不是普通草稿，也不表示原文件已保存。意外退出前未确认的最后改动仍可能丢失。</p>}
+        <p>{ws.persistenceMode==='draft'?'编辑先存为独立草稿。':'直写原文件，不生成普通草稿。'}{ws.saveTrigger==='auto'?<>停笔 {number.format(ws.session.save.idleMs/1000)} 秒后自动写入原文件，也可按 Ctrl + S 或点击保存按钮。</>:'按 Ctrl + S 或点击保存按钮写入原文件。'}{ws.persistenceMode==='direct'?' 切换或关闭文档前须确认原文件保存成功；失败时保留当前编辑。':''}</p>
+        {ws.persistenceMode==='direct'&&<p>恢复副本不表示原文件已保存；意外退出时，未确认的最后改动仍可能丢失。</p>}
       </div>
     </div>
     if(item.id==='width') return <div className="settings-row" key={item.id} data-setting={item.id}>
@@ -167,13 +167,14 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
     if(item.id==='documentWidthPercent') return <DocumentWidthRange key={key} id={id} p={p} change={value=>change(key,p.setDocumentWidthPercent(value),value===null?'已恢复推荐正文宽度':'正文宽度：'+value+'%')}/>
     if(item.id==='widthPreviewTransparency') return <WidthTransparencyRange key={key} id={id} value={p.widthPreviewTransparency} change={value=>change(key,p.setWidthPreviewTransparency(value),'设置背景透明度：'+value+'%')}/>
     if(item.id==='directoryHeading')return <div className="settings-row" key={key} data-setting={key}>
-      <span className="settings-row-label" id={id}>{item.label}</span>
-      <Choice id={id} value={String(ws.directoryHeading)} options={(['1','2','3','4','5','6'] as const).map(n=>[n,'H'+n] as const)}
+      <div className="settings-conversion-label"><span className="settings-row-label" id={id}>{item.label}</span>
+        <span className="settings-conversion-help" id={id+'-help'}>只调整目录页标题，不改笔记中的标题。</span></div>
+      <Choice id={id} describedBy={id+'-help'} value={String(ws.directoryHeading)} options={(['1','2','3','4','5','6'] as const).map(n=>[n,'H'+n] as const)}
         set={v=>change(key,ws.setDirectoryHeading(Number(v)),'目录页标题大小：H'+v)}/>
     </div>
     if(item.id==='nestedOrderedMarkers')return <div className="settings-row" key={key} data-setting={key}>
       <div className="settings-conversion-label"><span id={id} className="settings-row-label">{item.label}</span>
-        <span className="settings-conversion-help" id={id+'-help'}>仅用于新建的子列表。已有列表保留原样，续写沿用当前列表的编号。</span></div>
+        <span className="settings-conversion-help" id={id+'-help'}>只改变新建子列表。已有列表及续写内容保留原编号。</span></div>
       <Choice id={id} value={ws.nestedOrderedMarkers} options={nestedOrderedOptions} describedBy={id+'-help'}
         set={(v,label)=>change(key,ws.setNestedOrderedMarkers(v),'子级有序列表编号：'+label)}/>
     </div>
@@ -212,7 +213,7 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
     return <div className="settings-block" key={item.id}>
       {row}
       <div className="settings-support">
-        <span id={helpId}>地址可选择是否包含当前文档。</span>
+        <span id={helpId}>文档链接可直接打开当前笔记；工作区首页不指定文档。</span>
         <button type="button" className={'settings-reset-link'+(ws.documentLinkOverride===null?' is-hidden':'')}
           tabIndex={ws.documentLinkOverride===null?-1:undefined} onClick={resetLinks}>使用配置默认值</button>
       </div>
@@ -285,14 +286,19 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
               </button>}
             </div>}
           </>}
-          {category.id==='width'?<div className="settings-width-controls">{category.preferences.map(preferenceRow)}</div>:category.preferences.map(preferenceRow)}
+          {category.id==='editor'?editorPreferenceGroups.map(({id,title,keys})=>
+            <section className="settings-pref-section" key={id} aria-label={title}>
+              <h4 className="settings-section-label">{title}</h4>
+              {keys.map(preferenceRow)}
+              {id==='writing'&&<WritingSettings state={prefs} done={done}/>}
+            </section>
+          ):category.id==='width'?<div className="settings-width-controls">{category.preferences.map(preferenceRow)}</div>:category.preferences.map(preferenceRow)}
           {category.id==='documents'&&<SettingsDirectoryIndex/>}
-          {category.id==='editor'&&<WritingSettings state={prefs} done={done}/>}
           {category.id==='workspace'&&<WorkspaceSettings state={prefs} done={done}/>}
           {category.id==='storage'&&<SettingsStorage done={done} categoryButton={()=>tabRefs.current.storage??null} setWriteBusy={setStorageBusy} logs={logs} scrollArea={content}/>}
           {'hostControl' in category&&category.hostControl==='lanAccess'&&<LanSettings state={lan}/>}
           {category.preferences.length>0&&<p className="settings-footnote" role="status" data-error={storageError?'':undefined}>
-            {storageError||<>界面偏好只保存在此浏览器，不会写入 <code translate="no">localmd.yaml</code>。</>}
+            {storageError||'界面偏好仅保存在此浏览器。'}
           </p>}
           {category.policies.length>0&&<section className="settings-policy" aria-label="本机配置（只读）">
             <h4 className="settings-policy-title">本机配置 <span>只读</span></h4>
