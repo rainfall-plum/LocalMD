@@ -1,8 +1,8 @@
 // Clipboard MIME flavours describe the same selection. Only byte-backed pictures
 // can become local files. Unresolved references are kept as explicit slots.
 export interface MissingPicture {alt:string;link?:string}
-export type PictureFragment={files:File[];render:(paths:readonly string[])=>string;pure:boolean}
-export interface PicturePlan {count:number;missing:MissingPicture[];complete:(extra:readonly File[]|'links')=>PictureFragment}
+export type PictureFragment={files:File[];render:(paths:readonly string[])=>string;pure:boolean;notice?:string}
+export interface PicturePlan {count:number;hasText:boolean;missing:MissingPicture[];complete:(extra:readonly File[]|'links'|'available')=>PictureFragment}
 const limit=64*1024*1024,formats=/^image\/(?:png|jpeg|webp|gif)$/i
 export const usableClipboardPicture=(f:File)=>!!f.size&&f.size<=limit&&formats.test(f.type)
 const fail=()=>new Error('图片数据不完整或格式不支持，未修改文档。请使用 PNG、JPEG、GIF 或 WebP 图片重试。')
@@ -19,11 +19,12 @@ function safeUrl(raw:string,picture=false){
     return u.href.replace(/[()\\<>|]/g,c=>'%'+c.charCodeAt(0).toString(16))
   }catch{return}
 }
+export const clipboardPictureLink=(raw:string)=>safeUrl(raw,true)
 // Untrusted HTML is parsed only in a detached template. The rich converter is
 // given a newly constructed whitelist tree; it never receives an image URL,
 // style, event, source-set, or unknown attribute that could trigger a load.
-export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:string)=>string,ordered=false,supplement=false):PicturePlan|undefined{
-  if(!/<img[\s/>]/i.test(html))return
+export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:string)=>string,ordered=false,supplement=false,textOnly=false,allowSingle=true):PicturePlan|undefined{
+  if(!textOnly&&!/<img[\s/>]/i.test(html))return
   if(html.length>limit*1.4)throw new Error('图文片段过大，未修改文档。请分段粘贴。')
   const template=document.createElement('template');template.innerHTML=html
   const safe=document.createElement('div'),photos:HTMLImageElement[]=[],parts:(string|number)[]=[]
@@ -65,7 +66,7 @@ export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:
     }
   }
   for(const n of template.content.childNodes)visit(n,safe,0)
-  if(!photos.length)return
+  if(!photos.length&&!textOnly)return
   const binary=items.filter(usableClipboardPicture)
   const files:File[]=[],index:number[]=[],alts:string[]=[],cache=new Map<string,number>()
   const missing:MissingPicture[]=[]
@@ -87,7 +88,7 @@ export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:
   }
   // Native files and RTF are alternate representations. Equal counts alone
   // do not establish HTML order. Only our own generated slots are ordered.
-  const aligned=binary.length===1&&photos.length===1||ordered&&binary.length===photos.length
+  const aligned=allowSingle&&binary.length===1&&photos.length===1||ordered&&binary.length===photos.length
   for(const [i,img] of photos.entries()){
     const src=sources[i],alt=(img.getAttribute('alt')||'image').replace(/[\u0000-\u001f]/g,' ').slice(0,512)
     alts.push(alt)
@@ -95,23 +96,47 @@ export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:
     if(aligned&&binary.length){
       const file=binary[i],k=files.indexOf(file);index.push(k<0?take(file):k)
     }else{
-      const k=~missing.length;missing.push({alt,link:/^https?:/i.test(src)?safeUrl(src,true):undefined});index.push(k);if(src&&!binary.length)cache.set(src,k)
+      const k=~missing.length;missing.push({alt,link:/^https?:/i.test(src)?clipboardPictureLink(src):undefined});index.push(k);if(src&&!binary.length)cache.set(src,k)
     }
   }
   // The simple path preserves inline boundary whitespace and literal text
   // exactly. For lists, tables, marks and fences use the editor's own converter.
   const rich=hasStructure&&!supplement?toMarkdown(safe.innerHTML).replace(/^\n+|\n+$/g,''):null
   if(rich!==null&&photos.some((_,i)=>rich.split(slot(i)).length!==2))throw new Error('无法完整保留图文顺序，未修改文档。请分段粘贴。')
-  return {count:photos.length,missing,complete(extra){
-    if(extra==='links'){if(missing.some(m=>!m.link))throw fail()}
+  const hasText=parts.some(p=>typeof p==='string'&&p.trim())
+  return {count:photos.length,hasText,missing,complete(extra){
+    if(extra==='available'){/* Missing slots may become ordinary links; never load their URLs. */}
+    else if(extra==='links'){if(missing.some(m=>!m.link))throw fail()}
     else if(extra.length!==missing.length||extra.some(f=>!usableClipboardPicture(f))||size+extra.reduce((n,f)=>n+f.size,0)>limit)throw fail()
-    const linkOnly=extra==='links',all=linkOnly?files:[...files,...extra]
-    return {files:all,pure:!linkOnly&&!hasStructure&&!parts.some(p=>typeof p==='string'&&p.trim()),render:paths=>{
+    const linkOnly=extra==='links',available=extra==='available',all=typeof extra==='string'?files:[...files,...extra]
+    const hasLink=missing.some(m=>m.link)
+    return {files:all,pure:!linkOnly&&!hasStructure&&!hasText&&!(available&&hasLink),render:paths=>{
+      // Empty formatting/list markers must never replace an existing selection.
+      if(!hasText&&!paths.some(Boolean)&&!(hasLink&&(available||linkOnly)))return ''
       const md=(i:number)=>{const n=index[i],label=escapeText(alts[i])
-        if(n<0&&linkOnly)return '['+label+']('+missing[~n].link+')'
-        return '!['+label+']('+paths[n>=0?n:files.length+(~n)]+')'
+        if(n<0&&(linkOnly||available)){const link=missing[~n].link;return link?'['+label+']('+link+')':''}
+        const path=paths[n>=0?n:files.length+(~n)]
+        return path?'!['+label+']('+path+')':''
       }
-      return rich===null?parts.map(p=>typeof p==='string'?p:md(p)).join(''):rich.replace(new RegExp(token+'(\\d+)Z','g'),(_,i)=>md(Number(i)))
+      const pattern=new RegExp(token+'(\\d+)Z','g')
+      const simple=()=>parts.map(p=>typeof p==='string'?p:md(p)).join('')
+      if(rich===null)return simple()
+      if(!photos.some((_,i)=>!md(i)))return rich.replace(pattern,(_,i)=>md(Number(i)))
+      // Remove failed slots in the inert whitelist tree *before* converting
+      // marks. Replacing Markdown markers afterwards could turn an empty bold
+      // image into "****" (a horizontal rule), or leave an empty link.
+      const copy=safe.cloneNode(true) as HTMLElement,walker=document.createTreeWalker(copy,NodeFilter.SHOW_TEXT)
+      const emptied=new Set<Element>()
+      for(let node=walker.nextNode();node;node=walker.nextNode()){
+        const before=node.nodeValue||'',after=before.replace(pattern,(match,i)=>md(Number(i))?match:'')
+        if(before!==after){node.nodeValue=after;for(let p=node.parentElement;p&&p!==copy;p=p.parentElement)emptied.add(p)}
+      }
+      for(const el of Array.from(emptied).reverse()){
+        if(!el.textContent?.trim()&&!el.querySelector('input,br,hr')&&!el.matches('td,th,tr,thead,tbody,tfoot,table'))el.remove()
+      }
+      const reduced=toMarkdown(copy.innerHTML).replace(/^\n+|\n+$/g,'')
+      if(photos.some((_,i)=>md(i)&&reduced.split(slot(i)).length!==2))return simple()
+      return reduced.replace(pattern,(_,i)=>md(Number(i)))
     }}
   }}
 }
@@ -124,7 +149,7 @@ export function addSeparatePictureText(fragment:PictureFragment,text:string,orde
   const literal=escapeText(text.replace(/\r\n?/g,'\n'))
   return {...fragment,pure:false,render:(paths:readonly string[])=>{
     const pictures=fragment.render(paths)
-    return order==='text-first'?literal+'\n\n'+pictures:pictures+'\n\n'+literal
+    return (order==='text-first'?[literal,pictures]:[pictures,literal]).filter(s=>s.trim()).join('\n\n')
   }}
 }
 export function addSeparatePictures(fragment:PictureFragment,extra:readonly File[],where:'before'|'after'){
@@ -133,26 +158,8 @@ export function addSeparatePictures(fragment:PictureFragment,extra:readonly File
   const files=first?[...extra,...fragment.files]:[...fragment.files,...extra]
   if(files.length>64||files.reduce((sum,f)=>sum+f.size,0)>limit)throw fail()
   return {files,pure:false,render:(paths:readonly string[])=>{
-    const separate=(refs:readonly string[])=>extra.map((file,i)=>'!['+escapeText(file.name.replace(/\.[^.]+$/,'')||'image')+']('+refs[i]+')').join('\n\n')
-    return first?separate(paths.slice(0,extra.length))+'\n\n'+fragment.render(paths.slice(extra.length)):
-      fragment.render(paths.slice(0,fragment.files.length))+'\n\n'+separate(paths.slice(fragment.files.length))
+    const separate=(refs:readonly string[])=>extra.flatMap((file,i)=>refs[i]?['!['+escapeText(file.name.replace(/\.[^.]+$/,'')||'image')+']('+refs[i]+')']:[]).join('\n\n')
+    return (first?[separate(paths.slice(0,extra.length)),fragment.render(paths.slice(extra.length))]:
+      [fragment.render(paths.slice(0,fragment.files.length)),separate(paths.slice(fragment.files.length))]).filter(s=>s.trim()).join('\n\n')
   }}
-}
-// Without an HTML IMG anchor the clipboard has no interleaving/order signal.
-// Never discard a meaningful independent text flavour, nor guess where it was.
-export function unorderedClipboardPictures(html:string,text:string,files:File[],convert:(s:string)=>string){
-  if(!files.length||!files.every(usableClipboardPicture)||/<img[\s/>]/i.test(html))return
-  const visible=text.trim()
-  if(!visible&&!html.trim()||!html.trim()&&files.length===1&&
-    ['image',files[0].name.toLowerCase(),files[0].name.replace(/\.[^.]+$/,'').toLowerCase()].includes(visible.toLowerCase()))return
-  if(files.length>64||files.reduce((s,f)=>s+f.size,0)>limit||text.length>8*1024*1024||html.length>limit*1.4)throw fail()
-  const esc=(v:string)=>v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
-  const tags=files.map((f,i)=>'<p><img src="cid:localmd-slot-'+i+'" alt="'+esc(f.name.replace(/\.[^.]+$/,'')||'image')+'"></p>').join('')
-  const body=html.trim()||text.replace(/\r\n?/g,'\n').split('\n').map(s=>'<div>'+esc(s)+'</div>').join('')
-  return (order:PictureOrder)=>{
-    const withOrder=order==='pictures-only'?tags:order==='text-first'?body+tags:tags+body
-    const p=pictureFragment(withOrder,files,convert,true)
-    if(!p||p.missing.length)throw fail()
-    return p.complete([])
-  }
 }

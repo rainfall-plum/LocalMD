@@ -1,4 +1,4 @@
-import {updateStandaloneImages} from './standalone-images'
+import {isStandalone,updateStandaloneImages} from './standalone-images'
 
 // Only ordinary top-level paragraphs are split into image blocks. Native
 // insertion is kept inside code, formatted/range selections, nested lists,
@@ -26,6 +26,22 @@ function atStart(p:HTMLElement){
   selection.removeAllRanges();selection.addRange(r)
   // Scroll just enough to reveal the newly available typing line.
   p.scrollIntoView({block:'nearest',inline:'nearest'})
+}
+
+// A mixed paste whose final block really is an image needs the same typing
+// line as an image-only paste. Never move the caret for an inline image or
+// to an unrelated paragraph just because it references the same archive.
+export function landBelowTrailingImage(pane:HTMLElement,expected:string){
+  const selection=pane.ownerDocument.getSelection()
+  if(!selection?.isCollapsed||!selection.rangeCount)return
+  const {endContainer:node,endOffset}=selection.getRangeAt(0)
+  const element=node===pane?pane.childNodes[endOffset-1]:node
+  const p=(element instanceof Element?element:element?.parentElement)?.closest('p')
+  if(!p||p.parentElement!==pane||!isStandalone(p)||p.querySelector('img')?.getAttribute('data-lmd-src')!==expected)return
+  const following=p.nextElementSibling
+  const next=following instanceof HTMLParagraphElement&&!isStandalone(following)?following:paragraph()
+  if(next!==following)p.after(next)
+  pane.focus({preventScroll:true});atStart(next)
 }
 
 export function insertImageBlocks(pane:HTMLElement,markdown:string,project:(md:string)=>string,beforeEdit:()=>void):boolean {

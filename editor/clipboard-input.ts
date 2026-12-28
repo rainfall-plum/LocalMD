@@ -140,10 +140,11 @@ export async function clipboardPictures({files,rtf,rtfFallback,fileReadError}:Cl
   boundPictures(files)
   const native=(await Promise.all(files.map(rasterPicture))).filter((f):f is File=>!!f)
   const images=native.slice()
-  let nonempty=native.length>0,conflict=false
+  let nonempty=native.length>0,conflict=false,damaged=false
   for(const value of new Set([rtf,rtfFallback])){
     if(!value)continue
-    const embedded=clipboardRtfImages(value)
+    const embedded=clipboardRtfImages(value,()=>{damaged=true})
+    if(!embedded.length&&value.includes('\\pict'))damaged=true
     // Alternate MIME flavours can carry the same images at different wrapper
     // positions. Preserve repetitions in each flavour and surface ambiguity.
     const extra=await unmatchedClipboardPictures(embedded,images)
@@ -152,7 +153,7 @@ export async function clipboardPictures({files,rtf,rtfFallback,fileReadError}:Cl
     boundPictures(images)
     nonempty=images.length>0
   }
-  return {images,conflict,rejected:fileReadError||native.length!==files.length}
+  return {images,conflict,rejected:fileReadError||damaged||native.length!==files.length}
 }
 // A supplement is one picture, never the first entry of an ambiguous list.
 export async function supplementalPicture(data:ClipboardPayload){

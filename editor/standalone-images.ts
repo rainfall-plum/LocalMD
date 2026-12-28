@@ -4,7 +4,7 @@ export const standaloneImageAttr='data-lmd-standalone-image'
 const resource='img[data-lmd-src]'
 const marked='['+standaloneImageAttr+']'
 const rendered='.vditor-wysiwyg > .vditor-reset,.vditor-ir > .vditor-reset,.vditor-preview > .vditor-reset'
-function isStandalone(p:Element){
+export function isStandalone(p:Element){
   let found=false
   for(const node of p.childNodes){
     if(node.nodeType===Node.TEXT_NODE){

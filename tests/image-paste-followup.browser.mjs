@@ -94,17 +94,8 @@ try{
       const paste=async (data,text)=>{
         const priorCount=await pane().locator('img[data-lmd-paste-scale]').count()
         await clipboard(data,text)
-        const beforeUploads=rec.requests.filter(r=>r.method==='POST'&&r.url.endsWith('/images')).length
-        let sent
-        if(text!==undefined){
-          // A clipboard that provides text and pixels but no structural HTML
-          // cannot define their ordering. Explicitly choose the old image-only
-          // outcome, never silently discard the independent text flavor.
-          await p.keyboard.press('Control+v')
-          const order=frame().getByRole('dialog',{name:'选择图文顺序'});await order.waitFor()
-          assert.equal(rec.requests.filter(r=>r.method==='POST'&&r.url.endsWith('/images')).length,beforeUploads)
-          sent=uploadResult();await order.getByRole('button',{name:'仅插入图片',exact:true}).click()
-        }else{sent=uploadResult();await p.keyboard.press('Control+v')}
+        const sent=uploadResult();await p.keyboard.press('Control+v')
+        assert.equal(await frame().getByRole('dialog').count(),0)
         const ref=(await (await sent).json()).path
         await pane().locator('img[data-lmd-paste-scale]').nth(priorCount).waitFor()
         const image=blobImage(ref+marker).last();await image.waitFor();await image.evaluate(im=>im.decode())
@@ -152,10 +143,10 @@ try{
   })
   await run('mixed',async a=>{
     await a.start('Mixed');await a.end('MIXED');a.rec.stage='actual-clipboard-png-plus-text'
-    const ref=await a.paste(png,'TEXT-FLAVOR-SHOULD-NOT-BE-DUPLICATED')
+    const ref=await a.paste(png,'MIXED-TEXT-ONCE')
     const events=await a.trustedEvents();assert.ok(events.some(e=>e.trusted&&e.files===1&&e.types.includes('text/plain')),'Chrome delivered both clipboard flavors')
     await a.page().keyboard.type('TAIL')
-    await a.save('Mixed','MIXED\n\n'+md(ref)+'\n\nTAIL\n')
+    await a.save('Mixed','MIXED\n\nMIXED-TEXT-ONCE\n\n'+md(ref)+'\n\nTAIL\n')
   })
   await run('duplicate',async a=>{
     await a.start('Dup');await a.end('DUP')

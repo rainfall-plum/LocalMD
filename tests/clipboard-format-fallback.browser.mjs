@@ -17,8 +17,8 @@ import {loadConfig} from '../dist/server/config.js'
 import {createServer} from '../dist/server/server.js'
 const exec=promisify(execFile),base=await fs.mkdtemp(path.join(os.tmpdir(),'localmd-clipboard-formats-')),notes=path.join(base,'notes'),images=path.join(base,'images')
 const modes={wys:'所见即所得',ir:'即时渲染',sv:'分屏预览'},args=process.argv.slice(2)
-const kinds=['partial-rtf','unmatched','unmatched-cancel','image-only-text','empty-html','bad-file-text','table-html','markdown-only','uri-only','supplement-race','preview-limit','supplement-switch',...(process.platform==='win32'?['windows-html-bitmap','windows-text-bitmap']:[])]
-const shapes=[[13,7],[7,11],[9,5]],colors=['2389d1','c34836','328746'];let app,browser
+const kinds=['partial-rtf','unmatched','none-usable','image-only-text','empty-html','bad-file-text','table-html','markdown-only','uri-only','second-paste','large-unordered','navigate-inflight','middle-upload-fails','lease-denied','formatted-missing','damaged-rtf','opaque-label','duplicate-url',...(process.platform==='win32'?['windows-html-bitmap','windows-text-bitmap']:[])]
+const shapes=[[13,7],[7,11],[9,5],[1800,1600]],colors=['2389d1','c34836','328746','1255af'];let app,browser
 const source='BEFORE\n\nTARGET\n\nAFTER\n'
 const img=(src,alt)=>'<img src="'+src+'" alt="'+alt+'">'
 const contentOf=async f=>(await fs.readFile(f,'utf8')).replace(/\r\n/g,'\n')
@@ -28,7 +28,7 @@ try{
  await fs.mkdir(notes)
  const pics=await Promise.all(colors.map((c,i)=>sharp({create:{width:shapes[i][0],height:shapes[i][1],channels:3,background:'#'+c}}).png().toBuffer()))
  const picPaths=await Promise.all(pics.map(async(b,i)=>{const f=path.join(base,'photo-'+i+'.png');await fs.writeFile(f,b);return f}))
- const big=await sharp({create:{width:1800,height:1600,channels:3,background:'#1255af'}}).png().toBuffer()
+ const big=pics[3]
  const data=i=>'data:image/png;base64,'+pics[i].toString('base64')
  const nativeScript=path.join(base,'write-synthetic-clipboard.ps1'),nativeJson=path.join(base,'sample.json')
  // CF_HTML offsets are byte counts, not UTF-16 indices.
@@ -66,10 +66,10 @@ try{
   if(args.length&&!args.includes(mode)&&!args.includes(id)&&!args.includes(mode+'-'+id))continue
   const context=await browser.newContext({viewport:headed?null:undefined,permissions:['clipboard-read','clipboard-write']})
   try{
-   const file=mode+'-'+id,f=path.join(notes,file+'.md'),p=await context.newPage(),errors=[],foreign=[],posts=[]
-   p.setDefaultTimeout(10000)
+   const file=mode+'-'+id,f=path.join(notes,file+'.md'),p=await context.newPage(),errors=[],foreign=[],posts=[],contentWrites=[]
+   p.setDefaultTimeout(10000);await p.route(url=>/^https?:/.test(url.href)&&url.origin!==app.origin,route=>route.abort())
    p.on('pageerror',e=>errors.push(e.message))
-   p.on('request',r=>{if(/^https?:/.test(r.url())&&new URL(r.url()).origin!==app.origin)foreign.push(r.url());if(r.method()==='POST'&&r.url().endsWith('/images'))posts.push(r.url())})
+   p.on('request',r=>{if(/^https?:/.test(r.url())&&new URL(r.url()).origin!==app.origin)foreign.push(r.url());if(r.method()==='POST'&&r.url().endsWith('/images'))posts.push(r.url());if(r.method()==='PUT'&&r.url().endsWith('/content'))contentWrites.push(r.url())})
    await p.addInitScript(()=>{if(window===top)localStorage.setItem('localmd.ui.startup','"blank"');else window.addEventListener('paste',e=>{window.pasteEvidence={trusted:e.isTrusted,types:[...e.clipboardData.types],files:[...e.clipboardData.files].map(x=>[x.type,x.size]),items:[...e.clipboardData.items].map(x=>[x.kind,x.type]),htmlImages:(e.clipboardData.getData('text/html').match(/<img[\s/>]/gi)||[]).length}},true)})
    await p.goto(app.ticket());await p.getByRole('button',{name:/搜索/}).first().waitFor();await p.keyboard.press('Control+k');await p.getByRole('combobox').first().fill(file+'.md');await p.getByRole('option').filter({has:p.getByText(file+'.md',{exact:true})}).first().click()
    const ready=()=>p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
@@ -80,39 +80,34 @@ try{
    const view=()=>pane.evaluate(el=>el instanceof HTMLTextAreaElement?el.value:el.textContent)
    const initial=await view()
    const html=src=>'<p>FIRST '+img(src,'A')+' LAST</p>'
-   const order=()=>frame.getByRole('dialog',{name:'选择图文顺序'})
-   const supplement=()=>frame.getByRole('dialog',{name:'补全粘贴的图片'})
-   const extras=()=>frame.getByRole('dialog',{name:'确认额外剪贴板内容'})
-   const click=async(d,label)=>{await d.waitFor();assert.equal(posts.length,0,'no upload before user chooses');await d.getByRole('button',{name:label,exact:true}).click()}
+   const notice=frame.locator('.lmd-paste-notice[role=status]')
    const synthetic=async(formats,files=[])=>pane.evaluate((el,{formats,files})=>{const dt=new DataTransfer();for(const [type,v] of Object.entries(formats))dt.setData(type,v);for(const {bytes,type,name} of files)dt.items.add(new File([new Uint8Array(bytes)],name,{type}));el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}))},{formats,files})
    const fileData=(i,type='')=>({bytes:[...pics[i]],type,name:'photo-'+i+'.png'})
-   let pix=[],words=[],absent=[],cancel=false,osNative=false,switched=false,priorTrace
+   let pix=[],words=[],absent=[],unchanged=false,osNative=false,switched=false,priorTrace,expectedAttempts,expectWarning=false
    switch(id){
     case 'partial-rtf':{
       await synthetic({'text/plain':'FIRST BETWEEN LAST','text/html':'<p>FIRST '+img('file:///QA-NO-READ/one.png','RED')+' BETWEEN '+img('cid:other','BLUE')+' LAST</p>','text/rtf':'{\\rtf1 FIRST '+rtfImage(pics[0])+' BETWEEN '+rtfImage(pics[1])+' LAST}'},[fileData(0,'application/octet-stream')])
-      const d=supplement();await d.waitFor();await d.locator('.paste-picture-gallery img').nth(1).waitFor();assert.equal(await d.locator('.paste-picture-gallery img').count(),2)
-      await d.getByRole('combobox',{name:'第 1 处使用的图片'}).selectOption('1');await d.getByRole('combobox',{name:'第 2 处使用的图片'}).selectOption('0')
-      await click(d,'插入完整图文');pix=[1,0];words=['FIRST','BETWEEN','LAST'];break
+      // Multiple independent picture flavors have no proven slot alignment.
+      pix=[0,1];words=['FIRST','BETWEEN','LAST'];expectWarning=true;break
     }
-    case 'unmatched': case 'unmatched-cancel':{
+    case 'unmatched':{
       await synthetic({'text/plain':'FIRST LAST','text/html':html(data(0)),'text/rtf':'{\\rtf1 '+rtfImage(pics[0])+rtfImage(pics[1])+rtfImage(pics[2])+'}'},[fileData(1)])
-      const d=extras();await d.waitFor();assert.match(await d.innerText(),/2 张图片/)
-      if(id.endsWith('cancel')){await click(d,'取消');cancel=true;break}
-      await click(d,'额外图片在后');pix=[0,1,2];words=['FIRST','LAST'];break
+      pix=[0,1,2];words=['FIRST','LAST'];break
+    }
+    case 'none-usable':{
+      await synthetic({'text/html':'<img src="cid:missing">'});unchanged=true;expectWarning=true;break
     }
     case 'image-only-text':{
-      // Browser ClipboardItem uses native OS clipboard and a trusted paste.
       osNative=true;await p.evaluate(async({html,text})=>navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([html],{type:'text/html'}),'text/plain':new Blob([text],{type:'text/plain'})})]),{html:img('https://qa.invalid/missing.png','A'),text:'INDEPENDENT TEXT'})
       await pane.press('Control+v')
-      const d=supplement();await d.waitFor();const chooser=p.waitForEvent('filechooser');await d.getByRole('button',{name:'选择图片文件'}).click();await (await chooser).setFiles(picPaths[0]);await click(d,'插入完整图文')
-      await click(order(),'文字在前');pix=[0];words=['INDEPENDENT TEXT'];break
+      words=['INDEPENDENT TEXT'];expectWarning=true;break
     }
     case 'empty-html':{
-      await synthetic({'text/plain':'INDEPENDENT TEXT','text/html':'<p><br></p><span hidden>NOTVISIBLE</span>'},[fileData(0,'image/jpeg')]);await click(order(),'图片在前')
+      await synthetic({'text/plain':'INDEPENDENT TEXT','text/html':'<p><br></p><span hidden>NOTVISIBLE</span>'},[fileData(0,'image/jpeg')])
       pix=[0];words=['INDEPENDENT TEXT'];absent=['NOTVISIBLE'];break
     }
     case 'bad-file-text':{
-      await synthetic({'text/plain':'ONLY TEXT'},[{bytes:[65,66,67],type:'image/png',name:'invalid.png'}]);await click(order(),'仅粘贴文字');words=['ONLY TEXT'];break
+      await synthetic({'text/plain':'ONLY TEXT'},[{bytes:[65,66,67],type:'image/png',name:'invalid.png'}]);words=['ONLY TEXT'];expectWarning=true;break
     }
     case 'markdown-only':{
       await synthetic({'text/markdown':'**MARKDOWN WORDS**'});words=['MARKDOWN WORDS'];break
@@ -123,28 +118,59 @@ try{
     case 'table-html':{
       await synthetic({'text/html':'<table><tr><th>CELL H1</th><th>CELL H2</th></tr><tr><td>DATA1</td><td>DATA2</td></tr></table>'});words=['CELL H1','CELL H2','DATA1','DATA2'];break
     }
-    case 'supplement-race':{
-      await synthetic({'text/plain':'FIRST LAST','text/html':html('cid:unavailable')})
-      const d=supplement();await d.waitFor();const input=d.locator('input[type=file]')
-      await input.setInputFiles(picPaths[0]);await d.getByText(/已提供/).waitFor();await input.setInputFiles(picPaths[1]);await d.getByText(/photo-1.png/).waitFor();await click(d,'插入完整图文');pix=[1];words=['FIRST','LAST'];break
+    case 'second-paste':{
+      await synthetic({'text/plain':'FIRST LAST','text/html':html('cid:missing')});await notice.waitFor()
+      await wait(view,s=>s.includes('LAST'),'first partial paste missing')
+      assert.equal(await pane.evaluate(el=>el===document.activeElement||el.contains(document.activeElement)),true)
+      await synthetic({'text/plain':'SECOND'});await wait(view,s=>s.includes('SECOND'),'second paste blocked by notice')
+      await p.keyboard.press('Control+z');await wait(view,s=>s.includes('LAST')&&!s.includes('SECOND'),'undo second paste')
+      words=['FIRST','LAST'];expectWarning=true;break
     }
-    case 'preview-limit':{
+    case 'large-unordered':{
       await synthetic({'text/plain':'FIRST LAST','text/html':html('cid:missing')},[{bytes:[...big],type:'image/png',name:'large-preview.png'},fileData(0)])
-      const d=supplement();await d.waitFor();await d.getByText(/large-preview.png.*无预览/).waitFor()
-      await d.locator('.paste-picture-gallery img').first().waitFor();assert.equal(await d.locator('.paste-picture-gallery img').count(),1)
-      await d.getByRole('combobox',{name:'第 1 处使用的图片'}).selectOption('1');await click(d,'插入完整图文')
-      await click(extras(),'仅保留已识别图文');pix=[0];words=['FIRST','LAST'];break
+      pix=[3,0];words=['FIRST','LAST'];expectWarning=true;break
     }
-    case 'supplement-switch':{
-      await synthetic({'text/plain':'FIRST LAST','text/html':html('cid:missing')})
-      const d=supplement();await d.waitFor();await d.locator('input[type=file]').setInputFiles(picPaths[0])
-      // The host owns document navigation even if the iframe has an open
-      // chooser. The pending promise must never revive the old selection.
-      priorTrace=await p.frames().find(fr=>fr.url().includes('/editor.html')).evaluate(()=>window.pasteEvidence);const other=mode+'-partial-rtf'
-      const quick=p.locator('aside.sidebar input[role=combobox]');await quick.click();await quick.fill(other+'.md')
-      await p.getByRole('option').filter({has:p.getByText(other+'.md',{exact:true})}).first().click()
-      await p.waitForFunction(n=>document.title===n,other);await ready();await d.waitFor({state:'hidden'})
-      switched=true;cancel=true;break
+    case 'middle-upload-fails':{
+      let attempt=0;await p.route('**/images',route=>route.request().method()==='POST'&&++attempt===2?route.fulfill({status:507,contentType:'application/json',body:'{"message":"QA middle write refused"}'}):route.continue())
+      await synthetic({'text/html':'<p>FIRST '+img(data(0),'RED')+' BETWEEN '+img(data(1),'BLUE')+' STILL '+img(data(2),'GREEN')+' LAST</p>'})
+      pix=[0,2];words=['FIRST','BETWEEN','STILL','LAST'];expectWarning=true;expectedAttempts=3;break
+    }
+    case 'formatted-missing':{
+      await synthetic({'text/html':'<p>FIRST <strong><img src="cid:missing"></strong> BETWEEN <a href="https://example.test/x"><img src="file:///QA-NO-READ/missing"></a> STILL <b>STRONG</b> LAST</p>'})
+      words=['FIRST','BETWEEN','STILL','STRONG','LAST'];expectWarning=true;break
+    }
+    case 'damaged-rtf':{
+      const broken=Buffer.from(pics[1]);broken[0]=0
+      await synthetic({'text/plain':'FIRST LAST','text/html':html('cid:missing'),'text/rtf':'{\\rtf1 '+rtfImage(pics[0])+rtfImage(broken)+rtfImage(pics[2])+'}'})
+      pix=[0,2];words=['FIRST','LAST'];expectWarning=true;break
+    }
+    case 'opaque-label':{
+      const src='file:///QA-NO-READ/Synthetic-Only.png';await synthetic({'text/plain':src,'text/html':img(src,'')});unchanged=true;expectWarning=true;break
+    }
+    case 'duplicate-url':{
+      const src='https://example.test/unique-clipboard-image.png'
+      await synthetic({'text/plain':src,'text/html':img(src,'UNIQUE-LINK')});words=['UNIQUE-LINK'];expectWarning=true;break
+    }
+    case 'lease-denied':{
+      let attempt=0;await p.route('**/images',route=>route.request().method()==='POST'&&++attempt===2?route.fulfill({status:423,contentType:'application/json',body:'{"message":"QA lease refused"}'}):route.continue())
+      await synthetic({'text/html':'<p>FIRST '+img(data(0),'RED')+' BETWEEN '+img(data(1),'BLUE')+' LAST</p>'});unchanged=true;expectWarning=true;expectedAttempts=2;break
+    }
+    case 'navigate-inflight':{
+      let entered,release;const started=new Promise(r=>entered=r),gate=new Promise(r=>release=r)
+      await p.route('**/images',async route=>{if(route.request().method()==='POST'){entered();await gate}try{await route.continue()}catch{}})
+      await synthetic({'text/html':html(data(0))});await Promise.race([started,new Promise((_,j)=>{setTimeout(()=>j(Error('upload did not start')),5000).unref()})])
+      priorTrace=await p.frames().find(fr=>fr.url().includes('/editor.html')).evaluate(()=>window.pasteEvidence);const other=mode+'-partial-rtf',otherFile=path.join(notes,other+'.md'),before=await fs.readFile(otherFile)
+      const attemptOpen=async()=>{
+        const quick=p.locator('aside.sidebar input[role=combobox]');await quick.click();await quick.fill(other+'.md')
+        await p.getByRole('option').filter({has:p.getByText(other+'.md',{exact:true})}).first().click()
+      }
+      // Existing workspace guard refuses navigation while a real image write
+      // is in flight. Its completion must never replay into the next document.
+      const finished=p.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/images'))
+      try{await attemptOpen();assert.equal(await p.title(),file);await p.getByText('图片正在写入，请稍后切换文档。',{exact:true}).first().waitFor()}finally{release()}
+      await (await finished).finished();await p.getByText('正在上传图片…',{exact:true}).waitFor({state:'hidden'})
+      await attemptOpen();await p.waitForFunction(n=>document.title===n,other);await ready();await p.waitForTimeout(300);assert.deepEqual(await fs.readFile(otherFile),before)
+      assert.equal(await contentOf(f),source);switched=true;unchanged=true;expectedAttempts=1;break
     }
     case 'windows-html-bitmap':case 'windows-text-bitmap':{
       osNative=true;const withHtml=id==='windows-html-bitmap'
@@ -155,30 +181,36 @@ try{
       const trace=await sandbox.evaluate(()=>window.pasteEvidence)
       console.log('NATIVE WINDOWS',id,mode,trace)
       assert.equal(trace.trusted,true)
-      if(withHtml){
-        if(trace.htmlImages>0&&!trace.files.length&&!trace.types.some(t=>t.includes('rtf'))){
-          const d=supplement();await d.waitFor();await d.locator('input[type=file]').setInputFiles(picPaths[0]);await click(d,'插入完整图文')
-        }else if(!trace.htmlImages){await click(order(),'文字在前')}
-        words=['FIRST','LAST']
-      }else{await click(order(),'文字在前');words=['INDEPENDENT TEXT']}
-      pix=[0];break
+      words=withHtml?['FIRST','LAST']:['INDEPENDENT TEXT']
+      const pixels=trace.files.length>0||trace.types.some(t=>t.includes('rtf'));pix=pixels?[0]:[];expectWarning=!!(trace.htmlImages&&!pixels);break
     }
    }
    const sandbox=p.frames().find(fr=>fr.url().includes('/editor.html'));if(!switched)await sandbox.waitForFunction(()=>!!window.pasteEvidence)
    const trace=priorTrace??await sandbox.evaluate(()=>window.pasteEvidence);assert.equal(trace.trusted,osNative)
-   if(cancel){await supplement().waitFor({state:'hidden'});if(!switched)assert.equal(await view(),initial);assert.equal(await contentOf(f),source);assert.deepEqual(posts,[])}
-   else{
+   if(expectWarning){await notice.waitFor();const state=await notice.evaluate(el=>({click:getComputedStyle(el).pointerEvents,focus:el.contains(document.activeElement),tab:el.tabIndex}));assert.deepEqual(state,{click:'none',focus:false,tab:-1})}
+   assert.equal(await frame.getByRole('dialog').count(),0,'paste must not demand a modal choice')
+   if(unchanged){
+     if(!switched){assert.equal(await view(),initial);assert.equal(await pane.evaluate(el=>el instanceof HTMLTextAreaElement?el.value.slice(el.selectionStart,el.selectionEnd):String(getSelection())),'TARGET')
+       const timing=await notice.evaluate(async el=>{const start=performance.now();let faded=false;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;while(el.isConnected&&performance.now()-start<6200){const opacity=Number(getComputedStyle(el).opacity);if(opacity>0&&opacity<1)faded=true;await new Promise(r=>setTimeout(r,15))}return {removed:!el.isConnected,elapsed:performance.now()-start,fade:faded||reduced}})
+       assert.ok(timing.removed&&timing.elapsed>2000&&timing.elapsed<6200&&timing.fade,JSON.stringify(timing));assert.equal(await view(),initial)}
+     assert.equal(await contentOf(f),source);assert.equal(posts.length,expectedAttempts??0);assert.deepEqual(contentWrites,[])
+   }else{
      await wait(view,s=>words.every(w=>s.includes(w)),'pasted words missing')
      await pane.focus();await p.keyboard.press('Control+z');await wait(view,s=>s===initial,'undo did not restore text')
      await p.keyboard.press('Control+y');await wait(view,s=>words.every(w=>s.includes(w)),'redo did not restore text')
      const put=p.waitForResponse(r=>r.ok()&&r.request().method()==='PUT'&&r.url().endsWith('/content'))
      await p.keyboard.press('Control+s');await (await put).finished()
-     const md=await contentOf(f)
+     assert.equal(contentWrites.length,1,'exactly one original-file save');const md=await contentOf(f)
      assert.ok(md.indexOf('BEFORE')<md.indexOf(words[0])&&md.indexOf(words.at(-1))<md.indexOf('AFTER'),md)
      assert.doesNotMatch(md,/TARGET/);for(const w of words)assert.ok(md.includes(w),md);for(const w of absent)assert.ok(!md.includes(w),md)
-     const refs=[...md.matchAll(/!\[[^\]]*\]\(([^)]+?)#localmd-scale=85\)/g)].map(m=>m[1]);assert.equal(refs.length,pix.length,md);assert.equal(posts.length,pix.length)
-     if(id==='image-only-text')assert.ok(md.indexOf('INDEPENDENT TEXT')<md.indexOf('!['),md)
-     if(id==='empty-html')assert.ok(md.indexOf('![')<md.indexOf('INDEPENDENT TEXT'),md)
+     const refs=[...md.matchAll(/!\[[^\]]*\]\(([^)]+?)#localmd-scale=85\)/g)].map(m=>m[1]);assert.equal(refs.length,pix.length,md);assert.equal(posts.length,expectedAttempts??pix.length)
+     if(id==='image-only-text'){assert.match(md,/\[A\]\(https:\/\/qa\.invalid\/missing\.png\)/);assert.doesNotMatch(md,/!\[A\]/)}
+     if(id==='empty-html')assert.ok(md.indexOf('INDEPENDENT TEXT')<md.indexOf('!['),md)
+     if(id==='partial-rtf'||id==='large-unordered')assert.ok(md.indexOf('LAST')<md.indexOf('!['),md)
+     if(id==='middle-upload-fails'){assert.ok(md.indexOf(refs[0])<md.indexOf('BETWEEN')&&md.indexOf('STILL')<md.indexOf(refs[1])&&md.indexOf(refs[1])<md.indexOf('LAST'),md)}
+     if(id==='duplicate-url')assert.equal(md.split('https://example.test/unique-clipboard-image.png').length-1,1,'do not repeat URL in a text flavor and a link')
+     if(id==='damaged-rtf')assert.ok(md.indexOf('LAST')<md.indexOf(refs[0]),md)
+     if(id==='formatted-missing'){assert.match(md,/\*\*STRONG\*\*/);assert.doesNotMatch(md,/\*{3,}|\[\]\(|example\.test\/x|cid:|QA-NO-READ/)}
      if(id==='table-html')assert.match(md,/\|\s*CELL H1\s*\|\s*CELL H2/)
      if(id==='markdown-only')assert.match(md,/\*\*MARKDOWN WORDS\*\*/)
      for(const [i,ref] of refs.entries()){

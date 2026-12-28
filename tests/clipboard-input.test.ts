@@ -117,7 +117,7 @@ describe('clipboard format capture and image selection',()=>{
     // Exercise the asynchronous supplement decision independently of HTML
     // parsing (which the browser fixtures cover).
     const decoded=make('image/png'),spy=vi.spyOn(pictures,'pictureFragment').mockReturnValue({
-      count:1,missing:[],complete:()=>({files:[decoded],pure:true,render:()=>''})
+      count:1,hasText:false,missing:[],complete:()=>({files:[decoded],pure:true,render:()=>''})
     } as ReturnType<typeof pictures.pictureFragment>)
     try{
       const html={'text/html':'<img src="data:image/png;base64,test">'}

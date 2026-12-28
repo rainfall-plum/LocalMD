@@ -17,7 +17,7 @@ function signature(b:Uint8Array,kind:'png'|'jpeg'){
   return b.length>=45&&[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82].every((v,i)=>b[i]===v)&&
     [0,0,0,0,73,69,78,68,174,66,96,130].every((v,i)=>b[b.length-12+i]===v)
 }
-export function clipboardRtfImages(rtf:string):File[]{
+export function clipboardRtfImages(rtf:string,skipDamaged?:()=>void):File[]{
   if(!rtf||rtf.length>maxChars||!rtf.startsWith('{\\rtf1')||!rtf.includes('\\pict'))return []
   const stack:Scope[]=[], pictures:Scope[]=[]
   let total=0,closed=false
@@ -110,7 +110,12 @@ export function clipboardRtfImages(rtf:string):File[]{
       const digit=hex(rtf.charCodeAt(i));if(digit<0)continue
       if(high<0)high=digit;else{buf[j++]=(high<<4)|digit;high=-1}
     }
-    if(!signature(buf,p.kind!))return []
+    if(!signature(buf,p.kind!)){
+      // With a validated group boundary, other embedded raster bytes remain
+      // usable as independent blocks, never as positional replacements.
+      if(skipDamaged){skipDamaged();continue}
+      return []
+    }
     out.push(new File([buf],'clipboard.'+(p.kind==='jpeg'?'jpg':'png'),{type:'image/'+p.kind}))
   }
   return out

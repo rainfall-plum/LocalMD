@@ -11,7 +11,7 @@ const args=process.argv.slice(2), source='LEFT pick RIGHT\n', modes={wys:'所见
 const line=(buf)=>buf.toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n')
 try{
   await fs.mkdir(notes)
-  const configs=Object.keys(modes).flatMap(mode=>['selection','paragraphs','file','type','literal'].map(shape=>({mode,shape}))).concat(['failure','cancel','unavailable'].map(shape=>({mode:'wys',shape})))
+  const configs=Object.keys(modes).flatMap(mode=>['selection','paragraphs','file','type','literal','failure','unavailable'].map(shape=>({mode,shape}))).concat([{mode:'wys',shape:'cancel'}])
   for(const {mode,shape} of configs)await fs.writeFile(path.join(notes,mode+'-'+shape+'.md'),'\ufeff'+source.replace('\n','\r\n'))
   const cfg=loadConfig('localmd.example.yaml')
   cfg.roots=[{id:'qa',path:notes,access:'edit'}];Object.assign(cfg.storage,{stateDir:path.join(root,'state'),imageDir:images})
@@ -91,13 +91,11 @@ try{
         if(shape==='cancel')await p.keyboard.type('X')
         release()
       }
-      if(['cancel','failure','unavailable'].includes(shape)){
-        const message=shape==='failure'?'QA image write failed':shape==='cancel'?'未插入图文':'未粘贴'
-        if(shape==='unavailable'){const recovery=frame.getByRole('dialog',{name:'补全粘贴的图片'});await recovery.waitFor();await recovery.getByRole('button',{name:'取消'}).click()}
-        else await p.getByText(message,{exact:false}).first().waitFor({timeout:4500})
-        assert.equal((await viewText()).trim(),shape==='cancel'?'LEFT X RIGHT':'LEFT pick RIGHT')
-        assert.equal(line(await fs.readFile(file)),source)
-        assert.equal(await pane.locator('img').count(),0)
+      const notice=frame.locator('.lmd-paste-notice[role=status]')
+      if(['failure','unavailable'].includes(shape)){await notice.waitFor();assert.equal(await frame.getByRole('dialog').count(),0);assert.ok(await pane.evaluate(el=>el===document.activeElement||el.contains(document.activeElement)))}
+      if(shape==='cancel'){
+        await notice.waitFor({timeout:4500});assert.match(await notice.textContent(),/变化|未插入|重试|重新粘贴/)
+        assert.equal((await viewText()).trim(),'LEFT X RIGHT');assert.equal(line(await fs.readFile(file)),source);assert.equal(await pane.locator('img').count(),0)
       }else{
         for(let i=0;i<140&&!/OMEGA/.test(await viewText());i++)await p.waitForTimeout(35)
         assert.match(await viewText(),/OMEGA/)
@@ -114,10 +112,15 @@ try{
         const actual=line(await fs.readFile(file)),md=(i,alt)=>'!['+alt+']('+refs[i]+'#localmd-scale=85)'
         const expected=shape==='literal'?'LEFT A\\_HEAD'+md(0,'first')+'B\\_MID'+md(1,'second')+'C\\_TAIL OMEGA RIGHT\n':shape==='file'?'LEFT ALPHA '+md(0,'first')+' OMEGA RIGHT\n':shape==='selection'||shape==='type'?'LEFT ALPHA '+md(0,'first')+' MIDDLE '+md(1,'second')+' OMEGA'+(shape==='type'?'!':'')+' RIGHT\n':
           'ALPHA\n\n'+md(0,'first')+'\n\nMIDDLE\n\n'+md(0,'first')+'\n\nOMEGA'+(mode==='sv'?'':'\n')
-        assert.equal(actual,expected);assert.equal(refs.length,['selection','type','literal'].includes(shape)?2:1)
-        const imgPath=path.resolve(notes,refs[0]);assert.ok(!path.relative(images,imgPath).startsWith('..'))
-        const m=await sharp(await fs.readFile(imgPath)).metadata();assert.equal(m.width,3);assert.equal(m.height,4)
-        if(mode!=='sv')assert.equal(await pane.locator('img[data-lmd-src]').count(),shape==='file'?1:2)
+        const n=shape==='unavailable'?0:['selection','type','literal'].includes(shape)?2:1
+        assert.equal(refs.length,n)
+        if(shape==='failure'){
+          assert.equal(requests,2);assert.match(actual,/^LEFT ALPHA /);assert.ok(actual.includes(md(0,'first')));assert.match(actual,/ MIDDLE [^\n]* OMEGA RIGHT\n$/);assert.doesNotMatch(actual,/!\[second\]/)
+        }else if(shape==='unavailable'){assert.equal(actual,'LEFT ALPHA [first](https://unavailable.invalid/p.png) OMEGA RIGHT\n')}
+        else assert.equal(actual,expected)
+        if(n){const imgPath=path.resolve(notes,refs[0]);assert.ok(!path.relative(images,imgPath).startsWith('..'))
+          const m=await sharp(await fs.readFile(imgPath)).metadata();assert.equal(m.width,3);assert.equal(m.height,4)}
+        if(mode!=='sv')assert.equal(await pane.locator('img[data-lmd-src]').count(),shape==='paragraphs'?2:n)
         assert.equal(receipts.length,1)
         if(shape==='literal'){
           await p.reload();await ready()

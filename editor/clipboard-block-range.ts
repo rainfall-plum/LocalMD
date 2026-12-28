@@ -44,8 +44,17 @@ export function insertBlockPicturesAtRange(pane:HTMLElement,md:string,render:(s:
   }else end.setStartAfter(last)
   end.collapse(true);sel.removeAllRanges();sel.addRange(end);commit(blocks);return true
 }
-export function separatedSourcePictures(el:HTMLTextAreaElement,md:string){
+// Only a standalone Markdown image on the final pasted line gets a typing
+// line, not a trailing inline image, code literal, or pre-existing image.
+export function trailingPicturePath(md:string,paths:readonly string[]){
+  const last=md.trimEnd(),line=last.slice(last.lastIndexOf('\n')+1)
+  const match=/^!\[(?:\\.|[^\]\\])*\]\(([^()\s]+)\)$/.exec(line)
+  return match&&paths.includes(match[1])?match[1]:undefined
+}
+export function insertSeparatedSourcePictures(el:HTMLTextAreaElement,md:string,tail:boolean,insert:(s:string)=>void){
   const before=el.value.slice(0,el.selectionStart),after=el.value.slice(el.selectionEnd)
-  return (before?'\n'.repeat(Math.max(0,2-(before.match(/\n*$/)?.[0].length||0))):'')+md+
-    (after?'\n'.repeat(Math.max(0,2-(after.match(/^\n*/)?.[0].length||0))):'')
+  const existing=after.match(/^\n{0,2}/)![0].length
+  insert((before?'\n'.repeat(Math.max(0,2-(before.match(/\n*$/)?.[0].length||0))):'')+md+
+    (after||tail?'\n'.repeat(2-existing):''))
+  if(tail){const end=el.selectionEnd+existing;el.setSelectionRange(end,end)}
 }

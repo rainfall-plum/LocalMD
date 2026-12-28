@@ -400,7 +400,17 @@ function IsolatedEditor(props: EditorProps) {
               client.postMessage({type: 'reply', id, result})
             }
           } catch (e) {
-            if (port.current === client) client.postMessage({type: 'reply', id, error: e instanceof Error ? e.message : '读取资源失败'})
+            if (port.current === client) {
+                const status=e instanceof Error&&'status' in e&&typeof e.status==='number'?e.status:undefined
+                const live=latest.current,snapshot=live.getHistorySnapshot?.()
+                // Preserve the distinction between a rejected image/temporary
+                // storage failure and loss of authority over the document.
+                const skipImage=kind==='upload'&&current.docId===live.docId&&!live.readOnly&&!holdRef.current&&
+                  snapshot?.editorEditable!==false&&snapshot?.editable!==false&&
+                  (!current.history||current.history.domain===snapshot?.domain)&&
+                  (status!==undefined&&![401,403,404,409,410,423].includes(status)||e instanceof TypeError)
+                client.postMessage({type:'reply',id,error:e instanceof Error?e.message:'读取资源失败',skipImage})
+              }
           }
         }
       }
