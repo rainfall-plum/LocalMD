@@ -26,6 +26,10 @@ try{
     if(args.length&&!args.includes(mode)&&!args.includes(shape)&&!args.includes(mode+'-'+shape))continue
     context=await browser.newContext({permissions:['clipboard-read','clipboard-write']})
     const p=await context.newPage(), donor=await context.newPage(),errors=[],refs=[],receipts=[]
+    // Each independent context should only open its own fixture: startup=latest
+    // can acquire another pending fixture's lease, and context.close() may leave
+    // a valid server lease until TTL without the normal tab-close handshake.
+    await p.addInitScript(()=>{if(window===top)localStorage.setItem('localmd.ui.startup','"blank"')})
     p.setDefaultTimeout(6500)
     await p.route(url=>/^https?:/.test(url.href)&&url.origin!==app.origin,r=>{errors.push('external request');return r.abort()})
     p.on('pageerror',e=>errors.push(e.message))
@@ -36,7 +40,7 @@ try{
     let stage='open'
     try{
       await p.goto(app.ticket());const ready=()=>p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
-      await ready();await p.keyboard.press('Control+k');await p.getByRole('combobox').first().fill(name+'.md')
+      await p.getByRole('button',{name:/搜索/}).first().waitFor();await p.keyboard.press('Control+k');await p.getByRole('combobox').first().fill(name+'.md')
       await p.getByRole('option').filter({has:p.getByText(name+'.md',{exact:true})}).first().click()
       await p.waitForFunction(n=>document.title===n,name);await ready()
       if(mode!=='wys'){await p.getByRole('button',{name:modes[mode],exact:true}).click();await ready()}
@@ -59,7 +63,11 @@ try{
         await donor.locator('main').evaluate(el=>{const r=new Range();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)})
         await donor.keyboard.press('Control+c')
       }
-      await p.bringToFront();if(mode==='sv')await pane.click();else await pane.getByText(source.trim(),{exact:true}).first().click();await pane.evaluate(el=>{
+      await p.bringToFront()
+      // iframe ready means rendering is complete, not that the async edit lease has been acquired.
+      await frame.locator(mode==='sv'?'#editor:not(.locked) textarea.vditor-sv:not([readonly]):not([disabled]):visible':'#editor:not(.locked) .vditor-'+(mode==='wys'?'wysiwyg':'ir')+' > .vditor-reset[contenteditable=true]:visible').waitFor()
+      assert.equal(await pane.isEditable(),true,'paste requires an editable target')
+      if(mode==='sv')await pane.click();else await pane.getByText(source.trim(),{exact:true}).first().click();await pane.evaluate(el=>{
         el.focus()
         if(el instanceof HTMLTextAreaElement){const at=el.value.indexOf('pick');assertPosition(at);el.setSelectionRange(at,at+4)}
         else{const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;while(n=walk.nextNode()){const at=n.data.indexOf('pick');if(at>=0){const r=new Range();r.setStart(n,at);r.setEnd(n,at+4);getSelection().removeAllRanges();getSelection().addRange(r);break}}}

@@ -29,11 +29,13 @@ try{
    const ctx=await browser.newContext({permissions:['clipboard-read','clipboard-write']})
    try{
      const p=await ctx.newPage(),d=await ctx.newPage(),errors=[],external=[],posts=[];p.setDefaultTimeout(7000)
+     // Start blank so the independent case never holds another fixture's lease.
+     await p.addInitScript(()=>{if(window===top)localStorage.setItem('localmd.ui.startup','"blank"')})
      p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>{if(/^https?:/.test(r.url())&&new URL(r.url()).origin!==app.origin)external.push(r.url())})
      p.on('response',r=>{if(r.ok()&&r.request().method()==='POST'&&r.url().endsWith('/images'))posts.push(r.status())})
      await p.addInitScript(()=>window.addEventListener('paste',e=>{if(!window.incoming)window.incoming={trusted:e.isTrusted,types:[...e.clipboardData.types],files:e.clipboardData.files.length,source:e.clipboardData.getData('text/html').match(/<img[^>]*src="([^"]+)/i)?.[1]?.slice(0,70)}},true))
      await p.goto(app.ticket());const ready=()=>p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
-     await ready();const file=mode+'-'+shape,position=['start','end','mid','span','cell','list'].includes(shape);await p.keyboard.press('Control+k');await p.getByRole('combobox').first().fill(file+'.md')
+     await p.getByRole('button',{name:/搜索/}).first().waitFor();const file=mode+'-'+shape,position=['start','end','mid','span','cell','list'].includes(shape);await p.keyboard.press('Control+k');await p.getByRole('combobox').first().fill(file+'.md')
      await p.getByRole('option').filter({has:p.getByText(file+'.md',{exact:true})}).first().click();await p.waitForFunction(n=>document.title===n,file);await ready()
      if(mode!=='wys'){await p.getByRole('button',{name:modes[mode],exact:true}).click();await ready()}
      const frame=p.frameLocator('iframe.lmd-editor'),pane=frame.locator(mode==='sv'?'textarea.vditor-sv:visible':'.vditor-'+(mode==='wys'?'wysiwyg':'ir')+' > .vditor-reset:visible')
@@ -45,7 +47,10 @@ try{
        // with no HTML or implied order; this is not a claim about a native Office app.
        await d.evaluate(async bytes=>navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob(['独立文字内容'],{type:'text/plain'}),'image/png':new Blob([new Uint8Array(bytes)],{type:'image/png'})})]),[...pics[0]])
      }else{await d.getByText('项目说明').click();await d.keyboard.press('Control+a');await d.keyboard.press('Control+c')}
-     await p.bringToFront();await pane.click()
+     await p.bringToFront()
+     // Rendering can finish before the edit lease arrives.
+     await frame.locator(mode==='sv'?'#editor:not(.locked) textarea.vditor-sv:not([readonly]):not([disabled]):visible':'#editor:not(.locked) .vditor-'+(mode==='wys'?'wysiwyg':'ir')+' > .vditor-reset[contenteditable=true]:visible').waitFor()
+     assert.equal(await pane.isEditable(),true,'paste requires an editable target');await pane.click()
      if(position){await pane.evaluate((el,shape)=>{
        const str=shape==='cell'?'CELL':shape==='list'?'LISTA':'LEFT-MID-RIGHT'
        const start=shape==='start'?0:shape==='end'?str.length:shape==='mid'||shape==='span'?4:1
