@@ -38,7 +38,8 @@
   font:12px/1.4 var(--sans);overflow-wrap:anywhere;white-space:normal;
 }
 #lmd-action-tooltip kbd:not([hidden]){
-  display:block;font:11px/1.4 var(--mono);opacity:.88;margin-top:2px;overflow-wrap:anywhere;
+  display:block;width:fit-content;margin-top:3px;padding:0 4px;border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:3px;
+  font:10.5px/1.45 var(--mono);opacity:.86;overflow-wrap:anywhere;
 }
 
 #editor .vditor-hint:not(.vditor-panel--arrow){

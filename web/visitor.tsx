@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
+import {installUiHints} from '../shared/uiHints'
+import '../shared/uiHints.css'
 import { ChevronRight, FileText, Folder, FolderOpen, PanelLeftOpen, Search, Settings2, X } from 'lucide-react'
 import { incomingDocument } from './document-links'
 import {nestedOrderedOptions,isNestedOrderedMarkers,type NestedOrderedMarkers} from '../shared/listMarkerStyle'
@@ -130,6 +132,7 @@ function useMedia(query: string) {
   return matches
 }
 function GuestApp() {
+  useEffect(() => installUiHints(), [])
   const catalog = useSharedCatalog()
   const [id, setId] = useState(incomingDocument)
   const [jump, setJump] = useState<{ id: string; anchor: string; seq: number }>()

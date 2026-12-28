@@ -16,6 +16,7 @@ import {insertImageBlocks,insertImageSource,landBelowTrailingImage} from './imag
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import { planMarkdownListPaste } from './list-paste'
+import {insertPastedWebsite} from './website-links'
 import { planMarkdownParagraphPaste,wholePastePane } from './block-paste'
 import {bindRenderedImageCopy} from './image-copy'
 import {executeClipboardMutation} from './clipboard-command'
@@ -1704,6 +1705,10 @@ for (const name of ['paste', 'drop'] as const) {
           // The existing detached Markdown witness declined this candidate,
           // without changing the DOM. Preserve the ordinary fallback below.
         }
+      }
+      if(!drop&&!composing&&!table&&(mode==='wysiwyg'||mode==='ir')&&insertPastedWebsite(
+        editor.vditor[mode]!.element,mode,content,md=>mode==='ir'?editor!.vditor.lute.Md2VditorIRDOM(md):editor!.vditor.lute.Md2VditorDOM(md))){
+        flush();return
       }
       const fallback:CommandDecision<{md:string;useMarkdown:boolean}> = table?
         {kind:'mutation',owner:'table',command:'table.pasteSpreadsheet',consume:true,plan:{md:table,useMarkdown:true}}:

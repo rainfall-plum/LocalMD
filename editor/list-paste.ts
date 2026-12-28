@@ -1,3 +1,4 @@
+import {nestedListLines} from './nested-list-lines'
 import {styleNewList} from './nested-markers'
 import type {CommandDecision} from './edit-command'
 import {emptyTaskSourceAttr,singleExplicitEmptyTask} from './empty-task-preservation'
@@ -11,6 +12,13 @@ const heading='h1,h2,h3,h4,h5,h6'
 const elem=(node:Node)=>node instanceof Element?node:node.parentElement
 export function planMarkdownListPaste(pane:HTMLElement,source:string,parse:(md:string)=>string):
     CommandDecision<ClipboardMutation<HTMLElement[]>> {
+  if(/[\r\n]/.test(source)&&!/(?:\u0000|\u200b)|^(?: {4}|\t| {0,3}(?:[-+*] |\d{1,9}[.)] |#|>|~~~|\x60\x60\x60|\|))/m.test(source)){
+    const sel=pane.ownerDocument.getSelection()
+    if(sel?.rangeCount===1){
+      const plan=nestedListLines(pane,sel.getRangeAt(0),source.replace(/\r\n?/g,'\n').split('\n'))
+      if(plan)return {kind:'mutation',owner:'list',command:'list.paste',consume:true,plan}
+    }
+  }
   const single=singleExplicitEmptyTask(source)
   if(!/^\ufeff? {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+\S/.test(source)||
      !single&&!/[\r\n][ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+\S/.test(source)||/[\u0000\u200b]/.test(source))return delegate()

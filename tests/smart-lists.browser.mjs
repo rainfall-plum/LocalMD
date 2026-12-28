@@ -69,6 +69,7 @@ try{
    for(const key of c.keys){if(key.startsWith('at:'))await place(key.slice(3),0);else if(key==='copy-quote'){
     await p.keyboard.press('Control+c');rec.clipboard=await p.evaluate(()=>navigator.clipboard.readText())
     assert.match(rec.clipboard,/^\\?> Q$/u,'copy lost the visible literal')
+   }else if(key.startsWith('paste:')&&process.env.LIST_PASTE_EVENT==='1'){await scope.evaluate((el,text)=>{const data=new DataTransfer();data.setData('text/plain',text);el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))},key.slice(6))
    }else if(key.startsWith('paste:')){await p.evaluate(t=>navigator.clipboard.writeText(t),key.slice(6));await p.keyboard.press('Control+v')}else if(key.startsWith('type:'))await p.keyboard.type(key.slice(5),{delay:15});else if(key.startsWith('insert:'))await p.keyboard.insertText(key.slice(7));else await p.keyboard.press(key)}
    rec.after=await getPos();await p.waitForTimeout(220);if(process.env.LIST_DEBUG)rec.afterDom=await scope.evaluate(e=>e.innerHTML)
    // A disk read alone can succeed on the previous version while Ctrl+S is still in flight.

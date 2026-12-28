@@ -2,6 +2,7 @@ import {styleNewList} from './nested-markers'
 import {richListItemAt} from './edit-context-rich'
 import {decisionConsumes,type CommandDecision} from './edit-command'
 export {decisionConsumes} from './edit-command'
+export {splitNestedLabel} from './nested-list-lines'
 
 // A plan references only live nodes observed for this synchronous key/menu
 // invocation. It is not a reusable document revision, snapshot or source map.

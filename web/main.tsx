@@ -4,6 +4,8 @@ import { FolderView } from './DirectoryBrowser'
 import { Pin } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
+import {installUiHints} from '../shared/uiHints'
+import '../shared/uiHints.css'
 import { BrandMark } from './BrandMark'
 import { PathConflictNotice } from './PathConflictNotice'
 import {
@@ -177,6 +179,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const showHost=large||!!(warning&&!doc.text)||view.reading||view.toolbar==='hidden'
   return <>
     <Notices doc={doc} />
+    {ws.persistenceMode==='direct'&&doc.dirty&&doc.checkpointCovered&&doc.recoverySeq===doc.seq&&doc.recoveryAt>0&&<div className="banner recovery-notice" role="status" title={'恢复副本已保存，原文件未保存 · '+clock(doc.recoveryAt)}>恢复副本已保存，原文件未保存</div>}
     {note&&showHost&&<div className="owner-access-bar" aria-label="文档权限"><span>{note}</span><Copy doc={doc}/>{canTakeover&&<button type="button" className="text-button" onClick={takeover}>接管编辑</button>}</div>}
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
@@ -196,10 +199,6 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
           onComposing={active => doc.setComposing(active)}
           onError={error => ws.notify(error, true)} />}
     </div>
-    <footer className="status"><span>{view.reading ? '阅读模式' : (ws.persistenceMode==='direct'?'直写模式':'草稿模式')+' · '+(ws.saveTrigger==='auto'?'自动保存':'手动保存')}</span>
-      {ws.persistenceMode==='direct'&&doc.dirty&&doc.checkpointCovered&&doc.recoverySeq===doc.seq&&doc.recoveryAt>0&&<span className="truncate" role="status" title={'恢复副本已保存，原文件未保存 · '+clock(doc.recoveryAt)}>恢复副本已保存，原文件未保存</span>}
-      <span className="push">{doc.text.length.toLocaleString('zh-CN')} 字符</span>
-    </footer>
   </>
 }
 
@@ -245,6 +244,7 @@ function Empty({search}:{search:()=>void}) {
 
 const minWidth=204,maxWidth=420,initialWidth=250
 function App(){
+  useEffect(() => installUiHints(), [])
   useSyncExternalStore(ws.subscribe,ws.snapshot)
   const input=useRef<HTMLInputElement>(null)
   const [narrow,setNarrow]=useState(()=>matchMedia('(max-width:799px)').matches)
@@ -399,9 +399,10 @@ function App(){
         onKeyDown={e=>{if(['Home','End','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();changeWidth(e.key==='Home'?minWidth:e.key==='End'?maxWidth:width+(e.key==='ArrowRight'?8:-8)*(e.shiftKey?4:1),true)}}}/>}
     </>}
     <main inert={narrow&&show || undefined}>
-      <header className="document-bar">
+      <header className="document-bar" data-save-mode={ws.persistenceMode}>
         {!show&&<button className="icon expand" onClick={()=>showSidebar(true)} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen/></button>}
         <Breadcrumb doc={doc} onNavigate={documentOpened}/>
+        {doc&&!ws.directory&&<span className="document-character-count">{doc.text.length.toLocaleString('zh-CN')} 字符</span>}
         <div className="top-controls">
           {focusMode&&<button className="plain" title="退出专注（Esc）" aria-keyshortcuts="Escape" disabled={ws.navigationPending||!!ws.modeReview} onClick={()=>setFocusMode(false)}>退出专注</button>}
           {doc&&<>

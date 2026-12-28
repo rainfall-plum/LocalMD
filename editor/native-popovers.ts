@@ -1,3 +1,4 @@
+import {authorLinkTarget} from '../shared/websiteAddress'
 import {installActionTooltip} from './action-tooltip'
 import {anchorPanel,trackPanels,bindTableMoves} from './context-anchor'
 import {languagePicker} from './code-languages'
@@ -6,7 +7,7 @@ import type {HeadingAction} from './heading-levels'
 // Adapt only Vditor-owned chrome, never Markdown or the rendered content.
 const describe = {
   heading: {title:'标题属性', fields:[['标题锚点','例如：overview']]},
-  a: {title:'链接属性', fields:[['显示文字',''],['链接地址','例如：#overview'],['悬停说明（可选）','']]},
+  a: {title:'链接属性', fields:[['显示文字',''],['链接地址','网址、文档路径或标题锚点'],['悬停说明（可选）','']]},
   image: {title:'图片属性', fields:[['图片路径','例如：images/photo.png'],['替代文字','用于描述图片内容'],['图片标题（可选）','']]},
   table: {title:'表格设置', fields:[['行数',''],['列数','']]},
   'footnotes-ref':{title:'脚注引用',fields:[['脚注标记','例如：note-1']]},
@@ -72,6 +73,20 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, noti
       else field.removeAttribute('placeholder')
       // This note describes existing behaviour, not a new key binding.
       if(key)wrap.dataset.lmdShortcut=key
+    }
+  }
+  if(kind==='a'){
+    const field=panel.querySelector<HTMLInputElement>(':scope > span[data-lmd-field="链接地址"] > input')
+    if(field&&!field.hasAttribute('data-lmd-link-commit')){
+      field.dataset.lmdLinkCommit='yes'
+      // Only normalize when the edit is committed, never halfway through a
+      // URL or IME composition. Reuse Vditor's existing update/undo pipeline.
+      const commit=()=>{
+        const value=authorLinkTarget(field.value)
+        if(value!==field.value){field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}))}
+      }
+      field.addEventListener('change',commit)
+      field.addEventListener('keydown',e=>{if(!e.isComposing&&(e.key==='Enter'||e.key==='Tab'||(e.key.toLowerCase()==='s'&&(e.ctrlKey||e.metaKey))))commit()},true)
     }
   }
   if(kind==='code-block'){

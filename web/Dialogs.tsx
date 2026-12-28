@@ -482,6 +482,7 @@ export function DocumentInfo({ doc, onDismiss }: { doc: BufferDoc; onDismiss: ()
     <div className="dialog-content"><dl className="panel-details">
       <dt>文件名</dt><dd>{nameOf(doc.file)}</dd>
       <dt>文件路径</dt><dd><CopyPath path={path} action="复制文件路径" /></dd>
+      <dt>字符数</dt><dd>{doc.text.length.toLocaleString('zh-CN')}</dd>
       <dt>磁盘大小</dt><dd>{sizeOf(doc.file.size)}</dd>
       <dt>最后修改</dt><dd>{dateTime(timestamp(doc.file.mtimeNs))}</dd>
       <dt>编码 / 换行</dt><dd>{format ? (format.bom ? 'UTF-8 BOM' : 'UTF-8') + ' · ' + (format.eol === '\r\n' ? 'CRLF' : format.eol === '\r' ? 'CR' : 'LF') : '不可用'}</dd>

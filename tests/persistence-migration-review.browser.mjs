@@ -47,7 +47,7 @@ try{
  await p.unroute(sourceFile)
  await rb.getByRole('radio',{name:'保留草稿',exact:true}).check()
  await button('确认切换',review).click();await review.waitFor({state:'hidden'})
- await wait(async()=>await p.locator('footer.status').textContent().then(x=>x.includes('直写模式')),'direct migration complete')
+ await wait(async()=>await p.locator('.document-bar').getAttribute('data-save-mode').then(x=>x==='direct'),'direct migration complete')
  await settingsPanel.waitFor();assert.equal(await settingsPanel.getAttribute('id'),panelId);assert.ok(await settings.getByRole('radio',{name:'直写模式',exact:true}).isChecked());assert.ok(await settings.getByRole('radio',{name:'直写模式',exact:true}).evaluate(el=>el===document.activeElement));await p.keyboard.press('Escape')
  assert.equal(puts.filter(x=>x.includes('/'+aid+'/')).length,1);assert.equal(puts.filter(x=>x.includes('/'+bid+'/')).length,1)
  assert.equal(await fs.readFile(path.join(notes,'B.md'),'utf8'),originals['B.md'])

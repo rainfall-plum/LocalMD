@@ -141,7 +141,7 @@ try{
   // clean tab. Fill the actual editable SV textarea, never a mock host state.
   await area(page).fill(primary+suffix)
   assert.equal(await area(page).inputValue(),primary+suffix)
-  await page.locator('footer.status .push').filter({hasText:(primary+suffix).length.toLocaleString('zh-CN')+' 字符'}).waitFor()
+  await page.locator('.document-character-count').filter({hasText:(primary+suffix).length.toLocaleString('zh-CN')+' 字符'}).waitFor()
   const clean=await pageIn(ctx);await clean.goto(origin);await area(clean).waitFor()
   assert.equal(await area(clean).inputValue(),primary)
   assert.equal(await area(page).inputValue(),primary+suffix)

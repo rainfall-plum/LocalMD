@@ -33,7 +33,7 @@ try{
   try{
    const p=await ctx.newPage();p.setDefaultTimeout(12000);p.on('pageerror',e=>errors.push(e.message))
    const btn=(name,scope=p)=>scope.getByRole('button',{name,exact:true}),dlg=()=>p.locator('dialog[open]'),radio=(name,scope=dlg())=>scope.getByRole('radio',{name,exact:true}),sv=()=>p.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible')
-   const crumb=p.locator('.breadcrumb [aria-current=page]'),footer=p.locator('footer.status')
+   const crumb=p.locator('.breadcrumb [aria-current=page]'),bar=p.locator('.document-bar')
    const shot=async label=>{if(evidence)await p.screenshot({path:path.join(evidence,tag+'-'+label+'.png')})}
    async function openSettings(page=p){
     const directButton=page.getByRole('button',{name:'设置',exact:true})
@@ -69,7 +69,7 @@ try{
    await shot('settings-draft')
    // Native keyboard radio traversal selects direct mode. The original document is clean.
    await radio('草稿模式',settings).focus();await p.keyboard.press('ArrowRight')
-   await until(async()=>await footer.textContent().then(v=>v.includes('直写模式')),'direct mode activated')
+   await until(async()=>await bar.getAttribute('data-save-mode').then(v=>v==='direct'),'direct mode activated')
    await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).waitFor();assert.equal(await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).getAttribute('id'),panelId);assert.equal(await settings.getAttribute('data-same-settings-probe'),'original','clean migration keeps original settings dialog')
    assert.ok(await radio('直写模式',settings).isChecked());assert.ok(await radio('直写模式',settings).evaluate(el=>el===document.activeElement));assert.equal(await p.locator('#localmd-open-tabs').count(),0)
    await p.keyboard.press('Escape');await dlg().waitFor({state:'hidden'})
@@ -77,7 +77,7 @@ try{
      await second.bringToFront();const peer=await openSettings(second)
      assert.ok(await peer.getByRole('radio',{name:'草稿模式',exact:true}).isChecked(),'already-open peer does not silently change')
      await second.keyboard.press('Escape');await second.close();await p.bringToFront()
-     const fresh=await ctx.newPage();await fresh.goto(svc.origin+'/?doc='+bid);await until(async()=>await fresh.locator('footer.status').textContent().then(v=>v.includes('直写模式')),'new workspace preference');await fresh.close();await p.bringToFront()
+     const fresh=await ctx.newPage();await fresh.goto(svc.origin+'/?doc='+bid);await until(async()=>await fresh.locator('.document-bar').getAttribute('data-save-mode').then(v=>v==='direct'),'new workspace preference');await fresh.close();await p.bringToFront()
    }
    settings=await openSettings();assert.ok(await radio('直写模式',settings).isChecked())
    const after=await geometry(settings);assert.ok(after.inside&&after.scrollWidth<=after.clientWidth+2,JSON.stringify(after))
@@ -92,7 +92,7 @@ try{
    await sv().click();await sv().press('Control+End');const text='DIRTY-'+tag;await p.keyboard.insertText(text)
    await until(async()=>await p.locator('.save-state').getAttribute('aria-label').then(v=>v.includes('原文件未保存')),'raw dirty status')
    if(width===390){
-     await footer.getByText('恢复副本已保存，原文件未保存',{exact:true}).waitFor({timeout:25000})
+     await p.locator('.recovery-notice[role=status]').filter({hasText:'恢复副本已保存，原文件未保存'}).waitFor({timeout:25000})
      assert.equal(await fs.readFile(af,'utf8'),A)
      const recovery=(await (await p.request.get(svc.origin+'/api/docs/'+aid)).json()).drafts
      assert.ok(recovery.some(d=>d.kind==='recovery'&&d.text.includes(text)))
@@ -108,7 +108,7 @@ try{
      for(let i=0;i<12;i++){await p.keyboard.press('Tab');assert.ok(await review.evaluate(el=>el.contains(document.activeElement)),'modal focus escaped')}
      await shot('reverse-review');await p.keyboard.press('Escape');await review.waitFor({state:'hidden'});settings=p.getByRole('dialog',{name:'设置',exact:true});await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).waitFor();assert.equal(await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).getAttribute('id'),reversePanelId);assert.ok(await radio('直写模式',settings).isChecked());assert.ok(await radio('直写模式',settings).evaluate(el=>el===document.activeElement))
      await radio('草稿模式',settings).click();await review.waitFor();await until(()=>radio('转为草稿',review).isEnabled(),'review ready after escape');await btn('确认切换',review).click()
-     await review.waitFor({state:'hidden'});await until(async()=>await footer.textContent().then(v=>v.includes('草稿模式')),'draft mode restored');await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).waitFor();assert.equal(await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).getAttribute('id'),reversePanelId);assert.ok(await radio('草稿模式',settings).isChecked());assert.ok(await radio('草稿模式',settings).evaluate(el=>el===document.activeElement));await p.keyboard.press('Escape');await dlg().waitFor({state:'hidden'})
+     await review.waitFor({state:'hidden'});await until(async()=>await bar.getAttribute('data-save-mode').then(v=>v==='draft'),'draft mode restored');await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).waitFor();assert.equal(await settings.getByRole('tabpanel',{name:'编辑与保存',exact:true}).getAttribute('id'),reversePanelId);assert.ok(await radio('草稿模式',settings).isChecked());assert.ok(await radio('草稿模式',settings).evaluate(el=>el===document.activeElement));await p.keyboard.press('Escape');await dlg().waitFor({state:'hidden'})
      assert.ok((await sv().inputValue()).includes(text));assert.equal(await fs.readFile(af,'utf8'),A)
      const retained=(await (await p.request.get(svc.origin+'/api/docs/'+aid)).json()).drafts
      assert.ok(retained.some(d=>d.kind!=='recovery'&&d.text.includes(text)))

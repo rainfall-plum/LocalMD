@@ -1,3 +1,4 @@
+import {installUiHints} from '../shared/uiHints'
 /** The editor's property panels can scroll. A tooltip drawn inside one
  * cannot cross its clipping boundary, even with position:fixed or z-index. */
 const targetSelector=[
@@ -8,6 +9,7 @@ const closestTarget=(value:EventTarget|null)=>value instanceof Element?value.clo
 const clamp=(n:number,min:number,max:number)=>Math.max(min,Math.min(n,max))
 
 export function installActionTooltip(root:HTMLElement) {
+  installUiHints(true)
   const layer=document.createElement('div')
   layer.id='lmd-action-tooltip'
   // The button already announces its action. This extra layer is visual and

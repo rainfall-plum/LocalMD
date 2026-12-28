@@ -1,3 +1,4 @@
+import {websiteAddress} from '../shared/websiteAddress'
 import {imageCopyHost,imageCopyFailed} from './image-copy'
 import type {NestedOrderedMarkers} from '../shared/listMarkerStyle'
 import {isContentWidthMetrics,type ContentWidthMetrics,type DocumentWidthPercent} from '../shared/documentWidth'
@@ -325,6 +326,14 @@ function IsolatedEditor(props: EditorProps) {
           return
         case 'accessCopy': if(current.readOnly && current.accessNote) current.onAccessCopy?.(); return
         case 'accessTakeover': if(current.readOnly && current.accessNote) current.onAccessTakeover?.(); return
+        case 'openWebsite': {
+          // The opaque iframe cannot open windows itself. Revalidate on the
+          // authenticated current channel, during the user's actual gesture.
+          const url=websiteAddress(data.href)
+          if(url && frameRef.current?.contentWindow===target && document.hasFocus() &&
+             navigator.userActivation?.isActive)window.open(url,'_blank','noopener,noreferrer')
+          return
+        }
         case 'follow': if(typeof data.href==='string')current.onFollow?.(data.href);return
         case 'exitMode':current.onExitMode?.();return
         case 'fullSearch':current.onFullSearch?.();return

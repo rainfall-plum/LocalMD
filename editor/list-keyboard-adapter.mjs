@@ -5,7 +5,7 @@ export function adaptListKeys(source, {edit, expect}) {
   const first=source.indexOf('export const listIndent ='), after=source.indexOf('export const setTableAlign =',first)
   if(first<0 || after<0 || !source.slice(first,after).includes('liParentElement.querySelectorAll("li")'))
     throw new Error('Vditor list move implementation changed')
-  source='import {planListSelection,executeListPlan,decisionConsumes,moveListSelection,planSoftListBreak,executeSoftListBreak} from "localmd:list-keyboard";\n'+source.slice(0,first)+`
+  source='import {planListSelection,executeListPlan,decisionConsumes,moveListSelection,planSoftListBreak,executeSoftListBreak,splitNestedLabel} from "localmd:list-keyboard";\n'+source.slice(0,first)+`
 // A collapsed native undo bookmark can split a Text node in the same list
 // label. Recheck the exact local text and logical UTF-16 point, never a guessed
 // DOM path or a flattened nested subtree. Noncollapsed native snapshotting
@@ -83,6 +83,15 @@ export const listOutdent=(vditor: IVditor, _li: HTMLElement, range: Range, _pare
 `+source.slice(after)
   expect(source, 'export const fixList =')
   expect(source.slice(source.indexOf('export const fixList =')), '        if (!isCtrl(event) && !event.altKey && event.key === "Tab") {')
+  const listHead=source.indexOf('    if (liElement) {',source.indexOf('export const fixList ='))
+  if(listHead<0)throw new Error('Vditor list entry changed')
+  const cursor=listHead+'    if (liElement) {'.length
+  source=source.slice(0,cursor)+`
+        if (event.key==="Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && event.keyCode!==229 &&
+            splitNestedLabel(vditor[vditor.currentMode].element,range)) {
+            execAfterRender(vditor);event.preventDefault();return true;
+        }
+`+source.slice(cursor)
   const start=source.indexOf('        if (!isCtrl(event) && !event.altKey && event.key === "Tab") {',source.indexOf('export const fixList ='))
   const end=source.indexOf('\n    }\n    return false;',start)
   expect(source.slice(start,end), 'listOutdent(vditor, liElement, range, liElement.parentElement)')

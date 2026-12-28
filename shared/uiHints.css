@@ -1,0 +1,25 @@
+/* Neutral floating labels share a surface across the host, guest and editor.
+   Native popovers sit above native dialogs and are never clipped by a rail. */
+.lmd-ui-hint, #lmd-action-tooltip, #lmd-outline-title {
+  box-sizing:border-box;width:max-content;max-width:min(300px,calc(100vw - 16px));
+  padding:5px 9px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:6px;
+  background:var(--bg-tooltip);color:var(--text-on-tooltip);
+  box-shadow:0 2px 7px #17171324;
+  font:normal 12px/1.45 var(--font-ui,var(--sans,system-ui));
+  text-align:start;white-space:normal;overflow-wrap:anywhere;
+}
+.lmd-ui-hint {
+  position:fixed;inset:auto;margin:0;max-height:calc(100vh - 16px);overflow:auto;
+}
+@media(prefers-reduced-motion:no-preference) {
+  .lmd-ui-hint:popover-open {opacity:1;transition:opacity 100ms ease-out}
+  .lmd-ui-hint[data-leaving]:popover-open {opacity:0}
+  @starting-style {.lmd-ui-hint:popover-open {opacity:0}}
+  #lmd-action-tooltip:not([hidden]), #lmd-outline-title:not([hidden]) {
+    animation:lmd-hint-in 100ms ease-out;
+  }
+  @keyframes lmd-hint-in {from{opacity:0}to{opacity:1}}
+}
+@media(forced-colors:active) {
+  .lmd-ui-hint, #lmd-action-tooltip, #lmd-outline-title {color:CanvasText;background:Canvas;border:1px solid CanvasText;box-shadow:none}
+}

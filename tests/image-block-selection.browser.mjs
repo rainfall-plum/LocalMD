@@ -12,7 +12,8 @@ import {createServer} from '../dist/server/server.js'
 
 const tmp=await mkdtemp(path.join(tmpdir(),'localmd-picture-block-')),notes=path.join(tmp,'notes'),file=path.join(notes,'Picture.md')
 const fixture=['# Alpha','Before','![solo](sample.png "Selected")','After','X ![inline](sample.png) Y',
-  '> Before quote\n>\n> ![inside](sample.png)\n>\n> After quote','End'].join('\n\n')+'\n'
+  '> Before quote\n>\n> ![inside](sample.png)\n>\n> After quote',
+  'Chain start','![one](sample.png)','![two](sample.png)','Chain end','End'].join('\n\n')+'\n'
 const bytes=s=>Buffer.from('\ufeff'+s.replaceAll('\n','\r\n'))
 const port=async()=>{const s=net.createServer().listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise(r=>s.close(r));return p}
 let browser,service
@@ -60,7 +61,11 @@ try{
   const matched=alt=>f.locator('#lmd-image-selection:visible')
   const line=t=>pane.getByText(t,{exact:true}),caret=()=>pane.evaluate(()=>{
     const s=getSelection(),n=s.anchorNode
-    return {collapsed:s.isCollapsed,text:(n?.nodeType===3?n.parentElement:n)?.closest('p,h1')?.textContent?.trim(),offset:s.anchorOffset}
+    const block=(n?.nodeType===3?n.parentElement:n)?.closest('p,h1')
+    // Vditor may split a text node and leave an empty sibling at its end.
+    // Compare the real position in the paragraph, not an arbitrary node offset.
+    const prefix=document.createRange();prefix.selectNodeContents(block);prefix.setEnd(n,s.anchorOffset)
+    return {collapsed:s.isCollapsed,text:block.textContent.trim(),offset:prefix.toString().replace(/\u200b/g,'').length}
   })
   const save=async()=>{const ok=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname.endsWith('/content')&&r.ok());await page.keyboard.press('Control+s');await ok}
   await pane.locator('p[data-lmd-standalone-image] > img[alt=solo][src^="blob:"]').waitFor()
@@ -93,6 +98,36 @@ try{
   await img('solo').click();await page.keyboard.press('ArrowLeft')
   assert.deepEqual(await caret(),{collapsed:true,text:'Before',offset:6})
   steps.push('selected block arrows land in a text paragraph, not after the image')
+
+  const selectedByKey=async alt=>{
+    await matched(alt).waitFor()
+    assert.ok(await img(alt).evaluate(im=>{
+      const s=getSelection(),r=s.getRangeAt(0)
+      return !s.isCollapsed&&r.startContainer===im.parentNode&&r.endContainer===im.parentNode&&
+        r.endOffset===r.startOffset+1&&r.startContainer.childNodes[r.startOffset]===im
+    }),alt+' selected as one real image node, not a collapsed caret')
+  }
+  await line('Before').click();await page.keyboard.press('End')
+  await page.keyboard.press('ArrowLeft')
+  assert.deepEqual(await caret(),{collapsed:true,text:'Before',offset:5})
+  await page.keyboard.press('ArrowRight')
+  assert.deepEqual(await caret(),{collapsed:true,text:'Before',offset:6})
+  await page.keyboard.press('ArrowRight');await selectedByKey('solo')
+  await page.keyboard.press('ArrowRight')
+  assert.deepEqual(await caret(),{collapsed:true,text:'After',offset:0})
+  await page.keyboard.press('ArrowLeft');await selectedByKey('solo')
+  await page.keyboard.press('ArrowLeft')
+  assert.deepEqual(await caret(),{collapsed:true,text:'Before',offset:6})
+  await page.keyboard.press('Shift+ArrowRight')
+  assert.equal(await matched('solo').count(),0,'shift selection stays native')
+  await line('Chain start').click();await page.keyboard.press('End')
+  for(const alt of ['one','two']){await page.keyboard.press('ArrowRight');await selectedByKey(alt)}
+  await page.keyboard.press('ArrowRight')
+  assert.deepEqual(await caret(),{collapsed:true,text:'Chain end',offset:0})
+  for(const alt of ['two','one']){await page.keyboard.press('ArrowLeft');await selectedByKey(alt)}
+  await page.keyboard.press('ArrowLeft')
+  assert.deepEqual(await caret(),{collapsed:true,text:'Chain start',offset:11})
+  steps.push('native arrows select only standalone pictures from both sides; consecutive pictures remain reachable')
 
   // Single-clicking an inline image remains the native image-properties path.
   await img('inline').click()
@@ -206,6 +241,9 @@ try{
         steps.push('Blank guard preserves source; actual editing saves two blank paragraphs and changed text exactly')
       }
       await edge.click();await matched('edge').waitFor()
+      if(name==='Only'){
+        for(const key of ['ArrowLeft','ArrowRight']){await page.keyboard.press(key);await selectedByKey('edge')}
+      }
       await page.keyboard.press(key);await edge.waitFor({state:'detached'});await save()
       const saved=await readFile(edgeFile)
       assert.deepEqual(saved,want,name+' exact whole-block deletion: '+JSON.stringify(saved.toString('utf8')))

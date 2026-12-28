@@ -34,7 +34,7 @@ const lines=[
  '[Go cross](%E7%9B%AE%E6%A0%87%20%232.md#cross-dest)','',
  '[Go absent](%E4%B8%8D%E5%AD%98%E5%9C%A8.md)','',
  '[Go outside](../../outside/Outside.md)','',
- '[Web blocked](https://localmd-qa.invalid/link)','',
+ '[Visit website](https://localmd-qa.invalid/link)','',
  '[Script blocked](javascript:window.__qaExecuted=11)','',
  '![legal-local](local.png)','',
  '![legal-parent](../parent.png)','',
@@ -140,10 +140,11 @@ try{
     const h=pane.locator('h2').filter({hasText:'Destination'}).first()
     await linkLocator(pane,key,'Go local').click({modifiers:modifiers(key)});assert.ok(await inside(h));assert.equal(new URL(p.url()).searchParams.get('doc'),docId);assert.equal(ctx.pages().length,1)
    })
-   await check('external link is inert within offline app',async()=>{
-    const before=external.length
-    await linkLocator(pane,key,'Web blocked').click({modifiers:modifiers(key)});await paint()
-    assert.equal(new URL(p.url()).searchParams.get('doc'),docId);assert.equal(ctx.pages().length,1);assert.equal(external.length,before,'external request was attempted (blocked by QA)')
+   await check('an ordinary click or synthetic modifier-click cannot navigate to an external website',async()=>{
+    const before=external.length,web=linkLocator(pane,key,'Visit website')
+    await web.click();await paint()
+    await web.dispatchEvent('click',{button:0,ctrlKey:true,bubbles:true});await paint()
+    assert.equal(new URL(p.url()).searchParams.get('doc'),docId);assert.equal(ctx.pages().length,1);assert.equal(external.length,before,'unrequested external navigation')
    })
    await check('clicking rendered script-link label cannot execute a script',async()=>{
     const before=external.length,unsafe=pane.getByText('Script blocked',{exact:true}).first()

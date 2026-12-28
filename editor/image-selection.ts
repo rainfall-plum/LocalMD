@@ -1,6 +1,8 @@
 import {standaloneImageAttr} from './standalone-images'
 
 const block='p['+standaloneImageAttr+']'
+const textBlock='p,h1,h2,h3,h4,h5,h6'
+const imageOf=(p:Element|null)=>p?.matches(block)?p.querySelector<HTMLImageElement>(':scope > img[data-lmd-src]'):null
 const blank=/^[\u200b\r\n]*$/
 const element=(node:Node|null)=>node instanceof Element?node:node?.parentElement
 const adjacent=(p:Element,back:boolean)=>back?p.previousElementSibling:p.nextElementSibling
@@ -15,12 +17,15 @@ function exactImage(image:HTMLImageElement){
   const r=sel.getRangeAt(0),p=image.parentNode
   return r.startContainer===p&&r.endContainer===p&&r.endOffset===r.startOffset+1&&p?.childNodes[r.startOffset]===image
 }
-function atEdge(range:Range,p:Element,back:boolean){
+function atEdge(range:Range,p:Element,back:boolean,arrow=false){
   const part=document.createRange();part.selectNodeContents(p)
   if(back)part.setEnd(range.startContainer,range.startOffset)
   else part.setStart(range.startContainer,range.startOffset)
   // Do not treat an inline image or other atomic inline as an empty string.
   const content=part.cloneContents()
+  // An authored soft break is a real arrow stop; a sole BR in an empty P
+  // is the browser's editable placeholder.
+  if(arrow&&content.querySelector('br')&&!(p.childNodes.length===1&&p.firstElementChild?.matches('br')))return false
   return blank.test(content.textContent||'')&&!content.querySelector('img,input,code,svg,[contenteditable=false]')
 }
 function focusBeside(p:Element,end:boolean){
@@ -82,6 +87,40 @@ export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,c
   }
   function validate(){if(selected&&(!getPane()?.contains(selected)||!exactImage(selected)))clear();else schedulePaint()}
   document.addEventListener('selectionchange',validate)
+  function selectImage(pane:HTMLElement,image:HTMLImageElement,reveal=false){
+    sizes.disconnect()
+    pane.focus({preventScroll:true})
+    const range=document.createRange();range.selectNode(image);setRange(range)
+    selected=image;sizes.observe(pane);sizes.observe(image)
+    if(reveal)image.scrollIntoView({block:'nearest',inline:'nearest'})
+    paint()
+  }
+  // Native horizontal movement enters an IMG-only paragraph at offset 0/1
+  // and paints an image-height caret rather than a block selection.
+  function arrowInto(pane:HTMLElement,back:boolean){
+    const s=document.getSelection()
+    if(!s?.isCollapsed||s.rangeCount!==1||!s.anchorNode||!pane.contains(s.anchorNode))return false
+    const r=s.getRangeAt(0),n=r.startContainer,p=element(n)?.closest(textBlock)
+    let image:HTMLImageElement|null|undefined
+    if(p&&pane.contains(p)&&!p.closest('[contenteditable=false]')){
+      image=imageOf(p)
+      if(!image){
+        image=imageOf(adjacent(p,back))
+        if(!image)return false
+        // Ordinary text navigation must not clone a long paragraph per key.
+        if(n instanceof Text){
+          const char=n.data[back?r.startOffset-1:r.startOffset]
+          if(char&&!blank.test(char))return false
+        }
+        if(!atEdge(r,p,back,true))return false
+      }
+    }else if(n===pane){
+      const child=n.childNodes[r.startOffset-(back?1:0)]
+      image=imageOf(child instanceof Element?child:null)
+    }
+    if(!image)return false
+    selectImage(pane,image,true);return true
+  }
   window.addEventListener('pointerdown',e=>{
     pointerStart=e.isPrimary&&e.button===0?{x:e.clientX,y:e.clientY}:undefined
     if(e.target!==selected)clear()
@@ -103,9 +142,7 @@ export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,c
     if(!image?.matches(block+' > img[data-lmd-src]'))return
     // Keep the standard image-properties click and double-click viewer; only
     // replace the stale browser Selection, not the editable media element.
-    pane.focus({preventScroll:true})
-    const range=document.createRange();range.selectNode(image);setRange(range)
-    selected=image;sizes.observe(pane);sizes.observe(image);paint()
+    selectImage(pane,image)
   },true)
   function boundary(pane:HTMLElement,key:string){
     const sel=document.getSelection()
@@ -130,7 +167,15 @@ export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,c
        !(e.target instanceof Node)||!pane.contains(e.target))return
     if(selected&&pane.contains(selected)&&exactImage(selected)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
       const p=selected.parentElement!
-      if(around(p,e.key==='ArrowLeft'||e.key==='ArrowUp'))clear()
+      const back=e.key==='ArrowLeft'||e.key==='ArrowUp',horizontal=e.key==='ArrowLeft'||e.key==='ArrowRight'
+      const other=adjacent(p,back),next=horizontal&&imageOf(other)
+      if(next)selectImage(pane,next,true)
+      else if(horizontal&&other?.matches(textBlock)&&!other.matches(block)&&!other.querySelector('input,[contenteditable=false]')){
+        focusBeside(other,back);clear();other.scrollIntoView({block:'nearest',inline:'nearest'})
+      }else if(around(p,back))clear()
+      e.preventDefault();e.stopImmediatePropagation();return
+    }
+    if((e.key==='ArrowLeft'||e.key==='ArrowRight')&&arrowInto(pane,e.key==='ArrowLeft')){
       e.preventDefault();e.stopImmediatePropagation();return
     }
     if(e.key!=='Delete'&&e.key!=='Backspace')return

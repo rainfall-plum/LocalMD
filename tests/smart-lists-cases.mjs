@@ -106,3 +106,14 @@ for(const mark of ['[ ]','[x]']) {
  const id=mark==='[ ]'?'task-shift-home-open':'task-shift-home-checked'
  add(id,'- '+mark+' PARENT\n  - [ ] Sub\n- [ ] Tail','PARENT',3,['Shift+Home','type:New'],'- '+mark+' NewENT\n  - [ ] Sub\n- [ ] Tail')
 }
+// A non-empty child continues at the same depth; the source pane remains literal.
+add('nested-enter-ul','- ROOT\n  - CHILD\n- LAST','CHILD',5,['Enter','type:More'],'- ROOT\n  - CHILD\n  - More\n- LAST',{raw:'- ROOT\n  - CHILD\nMore\n- LAST'})
+add('nested-enter-ol','1. ROOT\n   1. CHILDSUFFIX\n2. LAST','CHILDSUFFIX',5,['Enter','type:More'],'1. ROOT\n   1. CHILD\n   2. MoreSUFFIX\n2. LAST',{raw:'1. ROOT\n   1. CHILD\nMoreSUFFIX\n2. LAST'})
+add('nested-paste-ul','- ROOT\n  - CHILDSUFFIX\n- LAST','CHILDSUFFIX',5,['paste:One\nTwo'],'- ROOT\n  - CHILDOne\n  - TwoSUFFIX\n- LAST',{raw:'- ROOT\n  - CHILDOne\nTwoSUFFIX\n- LAST'})
+add('nested-paste-task','- ROOT\n  - [x] CHILDSUFFIX\n- LAST','CHILDSUFFIX',5,['paste:One\nTwo'],'- ROOT\n  - [x] CHILDOne\n  - [ ] TwoSUFFIX\n- LAST',{raw:'- ROOT\n  - [x] CHILDOne\nTwoSUFFIX\n- LAST'})
+add('nested-paste-ol','1. ROOT\n   1. CHILDSUFFIX\n2. LAST','CHILDSUFFIX',5,['paste:1. One\n2. Two'],'1. ROOT\n   1. CHILDOne\n   2. TwoSUFFIX\n2. LAST',{raw:'1. ROOT\n   1. CHILD1. One\n2. TwoSUFFIX\n2. LAST'})
+add('fresh-child-enter','- ROOT\n- CHILD\n- LAST','CHILD',5,['Tab','Enter','type:More'],'- ROOT\n  - CHILD\n  - More\n- LAST')
+// WYS/IR normalize these optional blank lines even on ordinary typing. Assert exact persisted sibling/parent structure.
+add('loose-child-enter','- ROOT\n\n  - CHILD\n\n  - PEER\n\n- LAST','CHILD',5,['Enter','type:More'],'- ROOT\n\n  - CHILD\n  - More\n  - PEER\n- LAST',{raw:'- ROOT\n\n  - CHILD\nMore\n\n  - PEER\n\n- LAST'})
+add('nested-blank-paste','- ROOT\n  - CHILDSUFFIX\n- LAST','CHILDSUFFIX',5,['paste:One\n\nTwo'],'- ROOT\n  - CHILDOne\n  -\n  - TwoSUFFIX\n- LAST',{raw:'- ROOT\n  - CHILDOne\n\nTwoSUFFIX\n- LAST'})
+add('nested-tail-enter','- ROOT\n  - CHILD\n    - LEAF\n- LAST','CHILD',5,['Enter','type:More'],'- ROOT\n  - CHILD\n    - LEAF\n  - More\n- LAST',{raw:'- ROOT\n  - CHILD\nMore\n    - LEAF\n- LAST'})
