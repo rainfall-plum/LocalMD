@@ -1,75 +1,136 @@
-// Clipboard MIME flavors are alternatives, not a list of things to append.
-// HTML describes the order; byte-backed IMG nodes are imported as local assets.
-// Parse only in a detached template (even a DOMParser document may load images).
-export type PictureFragment={files:File[]; render:(paths:readonly string[])=>string; pure:boolean}
-const limit=64*1024*1024, formats=/^image\/(?:png|jpe?g|webp|gif)$/i
-const fail=()=>new Error('未粘贴：剪贴板没有提供可用的图片数据。请复制包含图片的内容，或用 Ctrl+Shift+V 只粘贴文字。')
-const skip=new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','IFRAME','OBJECT','SVG','MATH','HEAD','META','LINK'])
+// Clipboard MIME flavours describe the same selection. Only byte-backed pictures
+// can become local files. Unresolved references are kept as explicit slots.
+export interface MissingPicture {alt:string;link?:string}
+export type PictureFragment={files:File[];render:(paths:readonly string[])=>string;pure:boolean}
+export interface PicturePlan {missing:MissingPicture[];complete:(extra:readonly File[]|'links')=>PictureFragment}
+const limit=64*1024*1024,formats=/^image\/(?:png|jpeg|webp|gif)$/i
+export const usableClipboardPicture=(f:File)=>!!f.size&&f.size<=limit&&formats.test(f.type)
+const fail=()=>new Error('图片数据不完整或格式不支持，未修改文档。请使用 PNG、JPEG、GIF 或 WebP 图片重试。')
+const skip=new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','IFRAME','OBJECT','SVG','MATH','HEAD','META','LINK','SELECT','TEXTAREA','BUTTON'])
 const paragraph=new Set(['P','DIV','SECTION','ARTICLE','LI','BLOCKQUOTE','PRE','H1','H2','H3','H4','H5','H6','TR','FIGURE','FIGCAPTION'])
+const allowed=new Set('p div section article h1 h2 h3 h4 h5 h6 blockquote em i strong b s del u sub sup a ul ol li pre code table tbody thead tfoot th td tr br hr figure figcaption'.split(' '))
 function escapeText(value:string){
-  // Treat HTML text nodes as text, not author-supplied Markdown/HTML.
   return value.replace(/[\\*\x60_\[\]<>|~!#]/g,'\\$&').replace(/(^|\n)([ \t]*)([-+=]|(\d+)([.)]))(?=\s)/g,(_,line,pad,mark,n,end)=>line+pad+(n?n+'\\'+end:'\\'+mark))
 }
-export function pictureFragment(html:string,items:readonly File[]):PictureFragment|undefined{
+function safeUrl(raw:string,picture=false){
+  try{
+    const u=new URL(raw)
+    if(!/^https?:$/.test(u.protocol)&&(picture||u.protocol!=='mailto:')||u.username||u.password||u.href.length>8192)return
+    return u.href.replace(/[()\\<>|]/g,c=>'%'+c.charCodeAt(0).toString(16))
+  }catch{return}
+}
+// Untrusted HTML is parsed only in a detached template. The rich converter is
+// given a newly constructed whitelist tree; it never receives an image URL,
+// style, event, source-set, or unknown attribute that could trigger a load.
+export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:string)=>string):PicturePlan|undefined{
   if(!/<img[\s/>]/i.test(html))return
   if(html.length>limit*1.4)throw new Error('图文片段过大，未修改文档。请分段粘贴。')
   const template=document.createElement('template');template.innerHTML=html
-  const photos:HTMLImageElement[]=[],parts:(string|number)[]=[]
-  let pending=0,seen=0,size=0
-  const append=(part:string|number)=>{
-    if(pending&&parts.length)parts.push('\n'.repeat(pending))
-    pending=0;parts.push(part)
-  }
-  const visit=(node:Node,depth:number,verbatim=false)=>{
+  const safe=document.createElement('div'),photos:HTMLImageElement[]=[],parts:(string|number)[]=[]
+  const token='LMDIMG'+Array.from(crypto.getRandomValues(new Uint32Array(3)),x=>x.toString(36)).join('')+'Q'
+  const slot=(n:number)=>token+n+'Z';let hasStructure=false,pending=0,seen=0,size=0
+  const append=(part:string|number)=>{if(pending&&parts.length)parts.push('\n'.repeat(pending));pending=0;parts.push(part)}
+  const visit=(node:Node,parent:HTMLElement,depth:number,verbatim=false)=>{
     if(++seen>20000||depth>128)throw new Error('图文片段结构过大，未修改文档。请分段粘贴。')
     if(node.nodeType===Node.TEXT_NODE){
       const value=node.nodeValue||'',text=verbatim?value:value.replace(/[\t\r\n ]+/g,' ')
+      parent.append(document.createTextNode(value))
       if(text&&!(text===' '&&(pending||/[\r\n]/.test(value))))append(escapeText(text))
     }else if(node instanceof Element){
       if(skip.has(node.tagName)||node.namespaceURI!=='http://www.w3.org/1999/xhtml'||node.hasAttribute('hidden'))return
       if(node.tagName==='IMG'){
         if(photos.length>=64)throw new Error('单次图文粘贴最多支持 64 张图片。')
-        append(photos.length);photos.push(node as HTMLImageElement);return
+        parent.append(document.createTextNode(slot(photos.length)));append(photos.length);photos.push(node as HTMLImageElement);return
       }
-      if(node.tagName==='BR'){pending=Math.min(2,pending+1);return}
-      const block=paragraph.has(node.tagName)
+      if(node.tagName==='INPUT'){
+        if(node.getAttribute('type')?.toLowerCase()==='checkbox'){
+          const cb=document.createElement('input');cb.type='checkbox';if(node.hasAttribute('checked'))cb.setAttribute('checked','')
+          parent.append(cb);hasStructure=true
+        }
+        return
+      }
+      if(node.tagName==='BR'){parent.append(document.createElement('br'));pending=Math.min(2,pending+1);return}
+      const block=paragraph.has(node.tagName),tag=node.localName
+      let dest=parent
+      if(allowed.has(tag)){
+        const el=document.createElement(tag);parent.append(el);dest=el
+        if(!['p','div','section','article','figure','figcaption'].includes(tag))hasStructure=true
+        if(tag==='a'){const url=safeUrl(node.getAttribute('href')||'');if(url)el.setAttribute('href',url)}
+        if(tag==='ol'&&/^\d{1,8}$/.test(node.getAttribute('start')||''))el.setAttribute('start',node.getAttribute('start')!)
+        if(tag==='code'){const lang=Array.from(node.classList).find(c=>/^language-[\w+#.-]{1,40}$/i.test(c));if(lang)el.className=lang}
+      }
       if(block)pending=2
-      for(const child of node.childNodes)visit(child,depth+1,verbatim||node.tagName==='PRE')
+      for(const child of node.childNodes)visit(child,dest,depth+1,verbatim||tag==='pre')
       if(block)pending=2
     }
   }
-  for(const n of template.content.childNodes)visit(n,0)
+  for(const n of template.content.childNodes)visit(n,safe,0)
   if(!photos.length)return
-  const binary=items.filter(f=>formats.test(f.type))
-  const unresolved=photos.filter(el=>!/^data:/i.test(el.getAttribute('src')||'')).length
-  if(unresolved&&binary.length!==photos.length&&binary.length!==unresolved)throw fail()
-  const files:File[]=[],index:number[]=[],alts:string[]=[],cache=new Map<string,number>();let next=0
-  for(const [i,img] of photos.entries()){
-    const src=img.getAttribute('src')||''
-    let key:number,file:File
-    alts.push((img.getAttribute('alt')||'image').replace(/[\r\n\u0000-\u001f]/g,' ').slice(0,512))
-    if(/^data:/i.test(src)){
-      if(cache.has(src)){index.push(cache.get(src)!);continue}
-      const comma=src.indexOf(','),match=/^data:(image\/(?:png|jpeg|gif|webp));base64$/i.exec(src.slice(0,comma))
-      if(!match||comma<0)throw fail()
-      const encoded=src.slice(comma+1)
-      if(!encoded||encoded.length/4*3+size>limit+2)throw fail()
-      let raw:string
-      try{raw=atob(encoded)}catch{throw fail()}
-      const bytes=new Uint8Array(raw.length)
-      for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j)
-      file=new File([bytes],'image.'+match[1].split('/')[1],{type:match[1].toLowerCase()})
-      key=files.length;cache.set(src,key)
-    }else{
-      // External/file/blob URLs are not fetched. A clipboard image file may
-      // supply a missing IMG, but only when positional matching is unambiguous.
-      file=binary[binary.length===photos.length?i:next++];key=files.indexOf(file)
-      if(key>=0){index.push(key);continue}
-      key=files.length
-    }
-    size+=file.size;if(!file.size||size>limit)throw fail()
-    files.push(file);index.push(key)
+  const binary=items.filter(usableClipboardPicture)
+  const files:File[]=[],index:number[]=[],alts:string[]=[],cache=new Map<string,number>()
+  const missing:MissingPicture[]=[];let next=0
+  const take=(file:File)=>{if(!usableClipboardPicture(file)||(size+=file.size)>limit)throw fail();files.push(file);return files.length-1}
+  const sources=photos.map(img=>(img.getAttribute('src')||'').trim())
+  // Decode only bounded, supported raster data; SVG, AVIF and malformed data
+  // do not discard the rest of the selection or acquire permission for a URL.
+  for(const src of new Set(sources)){
+    if(!/^data:/i.test(src))continue
+    const comma=src.indexOf(','),match=/^data:(image\/(?:png|jpeg|gif|webp));base64$/i.exec(src.slice(0,comma))
+    if(!match||comma<0)continue
+    const encoded=src.slice(comma+1);if(encoded.length/4*3+size>limit+2)throw fail()
+    let raw:string;try{raw=atob(encoded)}catch{continue}
+    const mime=match[1].toLowerCase()
+    if(!(mime==='image/png'?raw.startsWith('\x89PNG\r\n\x1a\n'):mime==='image/jpeg'?raw.startsWith('\xff\xd8\xff'):
+      mime==='image/gif'?/^GIF8[79]a/.test(raw):raw.startsWith('RIFF')&&raw.slice(8,12)==='WEBP'))continue
+    const bytes=new Uint8Array(raw.length);for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j)
+    cache.set(src,take(new File([bytes],'image.'+mime.split('/')[1],{type:mime})))
   }
-  return {files,pure:!parts.some(p=>typeof p==='string'&&p.trim()),render:paths=>parts.map(p=>typeof p==='string'?p:
-    '!['+escapeText(alts[p])+']('+paths[index[p]]+')').join('')}
+  const unresolved=sources.filter(src=>!cache.has(src)).length
+  const aligned=binary.length===photos.length||binary.length===unresolved
+  for(const [i,img] of photos.entries()){
+    const src=sources[i],alt=(img.getAttribute('alt')||'image').replace(/[\u0000-\u001f]/g,' ').slice(0,512)
+    alts.push(alt)
+    if(src&&cache.has(src)){index.push(cache.get(src)!);continue}
+    if(aligned&&binary.length){
+      const file=binary[binary.length===photos.length?i:next++],k=files.indexOf(file);index.push(k<0?take(file):k)
+    }else{
+      const k=~missing.length;missing.push({alt,link:/^https?:/i.test(src)?safeUrl(src,true):undefined});index.push(k);if(src)cache.set(src,k)
+    }
+  }
+  // The simple path preserves inline boundary whitespace and literal text
+  // exactly. For lists, tables, marks and fences use the editor's own converter.
+  const rich=hasStructure?toMarkdown(safe.innerHTML).replace(/^\n+|\n+$/g,''):null
+  if(rich!==null&&photos.some((_,i)=>rich.split(slot(i)).length!==2))throw new Error('无法完整保留图文顺序，未修改文档。请分段粘贴。')
+  return {missing,complete(extra){
+    if(extra==='links'){if(missing.some(m=>!m.link))throw fail()}
+    else if(extra.length!==missing.length||extra.some(f=>!usableClipboardPicture(f))||size+extra.reduce((n,f)=>n+f.size,0)>limit)throw fail()
+    const linkOnly=extra==='links',all=linkOnly?files:[...files,...extra]
+    return {files:all,pure:!linkOnly&&!hasStructure&&!parts.some(p=>typeof p==='string'&&p.trim()),render:paths=>{
+      const md=(i:number)=>{const n=index[i],label=escapeText(alts[i])
+        if(n<0&&linkOnly)return '['+label+']('+missing[~n].link+')'
+        return '!['+label+']('+paths[n>=0?n:files.length+(~n)]+')'
+      }
+      return rich===null?parts.map(p=>typeof p==='string'?p:md(p)).join(''):rich.replace(new RegExp(token+'(\\d+)Z','g'),(_,i)=>md(Number(i)))
+    }}
+  }}
+}
+
+export type PictureOrder='text-first'|'pictures-first'|'pictures-only'
+// Without an HTML IMG anchor the clipboard has no interleaving/order signal.
+// Never discard a meaningful independent text flavour, nor guess where it was.
+export function unorderedClipboardPictures(html:string,text:string,files:File[],convert:(s:string)=>string){
+  if(!files.length||!files.every(usableClipboardPicture)||/<img[\s/>]/i.test(html))return
+  const visible=text.trim()
+  if(!visible&&!html.trim()||!html.trim()&&files.length===1&&
+    ['image',files[0].name.toLowerCase(),files[0].name.replace(/\.[^.]+$/,'').toLowerCase()].includes(visible.toLowerCase()))return
+  if(files.length>64||files.reduce((s,f)=>s+f.size,0)>limit||text.length>8*1024*1024||html.length>limit*1.4)throw fail()
+  const esc=(v:string)=>v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
+  const tags=files.map((f,i)=>'<p><img src="cid:localmd-slot-'+i+'" alt="'+esc(f.name.replace(/\.[^.]+$/,'')||'image')+'"></p>').join('')
+  const body=html.trim()||text.replace(/\r\n?/g,'\n').split('\n').map(s=>'<div>'+esc(s)+'</div>').join('')
+  return (order:PictureOrder)=>{
+    const withOrder=order==='pictures-only'?tags:order==='text-first'?body+tags:tags+body
+    const p=pictureFragment(withOrder,files,convert)
+    if(!p||p.missing.length)throw fail()
+    return p.complete([])
+  }
 }

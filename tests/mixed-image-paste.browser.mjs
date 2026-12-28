@@ -85,7 +85,8 @@ try{
       }
       if(['cancel','failure','unavailable'].includes(shape)){
         const message=shape==='failure'?'QA image write failed':shape==='cancel'?'未插入图文':'未粘贴'
-        await p.getByText(message,{exact:false}).first().waitFor({timeout:4500})
+        if(shape==='unavailable'){const recovery=frame.getByRole('dialog',{name:'补全粘贴的图片'});await recovery.waitFor();await recovery.getByRole('button',{name:'取消'}).click()}
+        else await p.getByText(message,{exact:false}).first().waitFor({timeout:4500})
         assert.equal((await viewText()).trim(),shape==='cancel'?'LEFT X RIGHT':'LEFT pick RIGHT')
         assert.equal(line(await fs.readFile(file)),source)
         assert.equal(await pane.locator('img').count(),0)

@@ -456,3 +456,13 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 
 /* IR image source escapes stay visible only while the image source is expanded. */
 #editor .vditor-ir__node[data-type=img]:not(.vditor-ir__node--expand)>[data-type=backslash]{display:none}
+
+.lmd-paste-pictures {position:fixed;inset:auto;top:50%;left:50%;transform:translate(-50%,-50%);margin:0;box-sizing:border-box;width:min(510px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;border:1px solid var(--border-divider);border-radius:8px;background:var(--bg-primary);color:var(--text-primary);font:14px/1.5 var(--sans);padding:18px 20px}
+.lmd-paste-pictures[open] {display:flex;flex-direction:column}.lmd-paste-pictures > :not(ol) {flex:none}.lmd-paste-pictures ol {flex:0 1 auto;min-height:32px;overflow:auto;overscroll-behavior:contain}.lmd-paste-pictures::backdrop {background:rgb(0 0 0/.24)}
+.lmd-paste-pictures h2 {margin:0;font-size:18px}.lmd-paste-pictures p {margin:.6em 0;color:var(--text-secondary)}
+.lmd-paste-pictures ol {margin:12px 0;padding-inline-start:1.5rem}
+.lmd-paste-pictures li {padding:6px 0;border-bottom:1px solid var(--border-subtle);overflow-wrap:anywhere}
+.lmd-paste-pictures .paste-picture-state {margin-inline-start:8px;font-size:12px;color:var(--text-muted)}
+.lmd-paste-pictures .paste-picture-tools {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:5px 0}.lmd-paste-pictures input[type=text] {flex:1 1 11em;min-width:6em;padding:4px;border:1px solid var(--border-divider);border-radius:4px;background:var(--bg-primary);color:inherit}.lmd-paste-pictures input[hidden]{display:none!important}
+.lmd-paste-pictures footer {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.lmd-paste-pictures button {font:inherit;color:inherit;background:var(--bg-sidebar);border:1px solid var(--border-divider);border-radius:5px;padding:3px 7px}.lmd-paste-pictures button:disabled {opacity:.45}

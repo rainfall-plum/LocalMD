@@ -14,15 +14,16 @@ function expand(name,seen=[]){
     return alias||command==='npm test'?expand(alias?.[1]??'test',[...seen,name]):[command]
   })
 }
-test('frontend release gate remains last; all 175 original leaves keep order with three explicit clipboard/list regressions',()=>{
+test('frontend release gate remains last; all 175 original leaves keep order with four explicit clipboard/list regressions',()=>{
   const leaves=expand('verify:release'),entry='node tests/frontend-repairs-release-gate.mjs'
-  const newLeaves=['node tests/mixed-image-paste.browser.mjs','node tests/rendered-image-copy.browser.mjs','node tests/nested-marker-mutations.browser.mjs']
-  assert.equal(leaves.length,179)
+  const newLeaves=['node tests/mixed-image-paste.browser.mjs','node tests/rendered-image-copy.browser.mjs','node tests/nested-marker-mutations.browser.mjs','node tests/mixed-clipboard-native.browser.mjs']
+  assert.equal(leaves.length,180)
+  assert.equal(digest(JSON.stringify(leaves.filter(x=>x!=='node tests/mixed-clipboard-native.browser.mjs'))),'3b8129a9b07873b5f3b928d947e705346695dc9c002857fd127b04d0fc911b04')
   for(const added of newLeaves)assert.equal(leaves.filter(x=>x===added).length,1)
   assert.equal(leaves.at(-1),entry)
   assert.equal(leaves.filter(x=>x===entry).length,1)
   assert.equal(digest(JSON.stringify(leaves.slice(0,-1).filter(x=>!newLeaves.includes(x)))),'7bfa643abcd011ff817fbd369c1503900ccfee05d8e0ea1232fe32719f54bbaf')
-  assert.equal(expand('build').length,3);assert.equal(leaves.length-expand('build').length+1,177)
+  assert.equal(expand('build').length,3);assert.equal(leaves.length-expand('build').length+1,178)
   assert.equal(scripts['test:frontend-repairs'],entry)
   assert.deepEqual(frontendEntries,[
     ['frontend-unified-report.browser.mjs','QA_EVIDENCE',26],

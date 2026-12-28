@@ -8,12 +8,15 @@ import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from '
 import {standaloneImageAttr} from './standalone-images'
 import {bindStandaloneImageSelection} from './image-selection'
 import {stripFoldView} from './fold-view'
-import {pictureFragment,type PictureFragment} from './clipboard-pictures'
+import {pictureFragment,unorderedClipboardPictures,type PictureFragment} from './clipboard-pictures'
+import {blockPictureMarkdown,supportedBlockPictureRange,insertBlockPicturesAtRange,separatedSourcePictures} from './clipboard-block-range'
+import {askForPictures,askPictureOrder} from './clipboard-picture-dialog'
+import {clipboardRtfImages} from './clipboard-rtf'
 import {insertImageBlocks,insertImageSource} from './image-paste'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import { planMarkdownListPaste } from './list-paste'
-import { planMarkdownParagraphPaste } from './block-paste'
+import { planMarkdownParagraphPaste,wholePastePane } from './block-paste'
 import {bindRenderedImageCopy} from './image-copy'
 import {executeClipboardMutation} from './clipboard-command'
 import {decisionConsumes,type CommandDecision} from './edit-command'
@@ -791,6 +794,7 @@ function runHeadingAction(action:HeadingAction){
 }
 function permissions() {
   if (!editor) return
+  if (readOnly || blocked || historyReplay || reading) closePendingPictures?.()
   if (readOnly || blocked || historyReplay) {
     editor.disabled()
     if (mode === 'sv') {
@@ -863,6 +867,7 @@ window.addEventListener('keydown',e=>{
      (!modifier&&key.length===1)||((e.ctrlKey||e.metaKey)&&['a','x','z','y'].includes(key)))invalidateUploadIntent()
 },true)
 window.addEventListener('compositionstart',e=>{if(e.isTrusted)invalidateUploadIntent()},true)
+let closePendingPictures:(()=>void)|undefined
 let uploadQueue=Promise.resolve()
 function upload(files: File[], pasted=false,fragment?:PictureFragment) {
   const start=epoch,intent=uploadIntent
@@ -885,6 +890,10 @@ function upload(files: File[], pasted=false,fragment?:PictureFragment) {
         const initialRange=currentMode!=='sv'&&selection?.rangeCount&&pane.contains(selection.anchorNode)&&pane.contains(selection.focusNode)?
           selection.getRangeAt(0).cloneRange():undefined
         const initialOffset=currentMode==='sv'?[(pane as HTMLTextAreaElement).selectionStart,(pane as HTMLTextAreaElement).selectionEnd]:undefined
+        const blockFragment=fragment&&!fragment.pure&&blockPictureMarkdown(fragment.render(files.map(()=> 'asset.png')))
+        if(blockFragment&&currentMode!=='sv'&&!supportedBlockPictureRange(pane)&&!wholePastePane(pane)){
+          throw new Error('此处无法完整保留多段图文的结构。原文未修改，请粘贴到普通段落或分屏源码。')
+        }
         const paths:string[]=[]
         for(const file of group){
           if(start!==epoch||intent!==uploadIntent||readOnly||reading||blocked||loading||composing||editor!==current)
@@ -903,7 +912,7 @@ function upload(files: File[], pasted=false,fragment?:PictureFragment) {
           selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,initialRange)!==0||
           selection.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END,initialRange)!==0))
           throw new Error('光标位置已变化，请重新插入图片')
-        const name = group[0].name.replace(/[\[\]\\\r\n<>]/g, '').replace(/\.[^.]+$/, '') || '图片'
+        const name = (group[0]?.name||'图片').replace(/[\[\]\\\r\n<>]/g, '').replace(/\.[^.]+$/, '') || '图片'
         const md=fragment ? fragment.render(paths) : '![' + name + '](' + paths[0] + ')'
         const mark=()=>{undo?.takePending?.(mode);undo?.addToUndoStack(current.vditor)}
         applyingUpload=true
@@ -916,9 +925,13 @@ function upload(files: File[], pasted=false,fragment?:PictureFragment) {
               if(plan.kind==='mutation'&&plan.command==='paragraph.pasteBlock'){
                 const done=executeClipboardMutation(plan.plan)
                 if(done.kind==='stale')throw new Error('选区已变化，未插入图文。')
-                if(!done.value)current.insertMD(md)
+                if(!done.value){if(blockFragment)throw new Error('图文在此处不能无损转换，原文未修改。');current.insertMD(md)}
+              }else if(blockFragment){
+                const render=(text:string)=>currentMode==='ir'?current.vditor.lute.Md2VditorIRDOM(text):current.vditor.lute.Md2VditorDOM(text)
+                const commit=(nodes:HTMLElement[])=>(current as Vditor & {localCommitBlockPaste(ns:HTMLElement[]):void}).localCommitBlockPaste(nodes)
+                if(!insertBlockPicturesAtRange(pane,md,render,commit))throw new Error('图文不能完整插入此选区，原文未修改。')
               }else current.insertMD(md)
-            }else current.insertMD(md)
+            }else current.insertMD(blockFragment?separatedSourcePictures(pane as HTMLTextAreaElement,md):md)
             mark()
           }else if(mode==='sv'){
             if(!insertImageSource(pane as HTMLTextAreaElement,md,value=>current.insertMD(value)))current.insertMD(md)
@@ -1014,6 +1027,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   const existing = editor?.vditor[mode]!.element
   const ratio = existing ? existing.scrollTop / Math.max(existing.scrollHeight - existing.clientHeight, 1) : 0
   loading = true
+  closePendingPictures?.()
   const localEpoch = ++epoch
   if(state.value!==undefined && state.value!==source)folds.reset()
   commandAstCache.invalidate()
@@ -1240,6 +1254,10 @@ window.addEventListener('unhandledrejection', event => {
   if (loading) channel.postMessage({type:'failed'})
 })
 window.addEventListener('keydown', e => {
+  if(e.target instanceof Element&&e.target.closest('.lmd-paste-pictures')){
+    if(isSaveShortcut(e)){e.preventDefault();e.stopImmediatePropagation()}
+    return
+  }
   if(e.isTrusted&&historyEditable()&&historyShadow.hasPendingListTab())flush()
   if(e.isTrusted&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&['Enter','Backspace','Delete','Tab'].includes(e.key))captureHistory(e.target)
   if (isSaveShortcut(e)) {
@@ -1540,6 +1558,7 @@ for (const name of ['paste', 'drop'] as const) {
   window.addEventListener(name, (e: ClipboardEvent | DragEvent) => {
     // A popover textbox owns its native paste. A retained editor Selection is
     // not the target when the focused link/language field is handling Ctrl+V.
+    if(e.target instanceof Element&&e.target.closest('.lmd-paste-pictures'))return
     nativeQuoteTarget=null
     const data = 'clipboardData' in e ? e.clipboardData : e.dataTransfer
     if (!data) return
@@ -1591,10 +1610,13 @@ for (const name of ['paste', 'drop'] as const) {
       if(!pane&&!(mode==='sv'&&nativeField&&e.target.matches('textarea.vditor-sv')))return
       if(e.dataTransfer&&!data.files.length)e.dataTransfer.dropEffect='copy'
     }
-    if(!drop&&data.types.includes('text/html')){
+    if(!drop&&(data.types.includes('text/html')||data.files.length)){
       try{
-        const fragment=pictureFragment(data.getData('text/html'),Array.from(data.files))
-        if(fragment){
+        const html=data.getData('text/html'),nativeFiles=Array.from(data.files)
+        const items=!nativeFiles.length&&/<img[\s/>]/i.test(html)?clipboardRtfImages(data.getData('text/rtf')||data.getData('application/rtf')):nativeFiles
+        const plan=pictureFragment(html,items,s=>editor!.vditor.lute.HTML2Md(s))
+        const unordered=!plan&&unorderedClipboardPictures(html,data.getData('text/plain'),nativeFiles,s=>editor!.vditor.lute.HTML2Md(s))
+        if(plan||unordered){
           if(mode!=='sv'){
             const pane=editor.vditor[mode]!.element,selection=pane.ownerDocument.getSelection()
             if(!selection?.rangeCount||!(e.target instanceof Node)||!pane.contains(e.target)||
@@ -1610,7 +1632,31 @@ for (const name of ['paste', 'drop'] as const) {
             }
           }
           if(e.isTrusted)captureHistory(e.target)
-          void upload(fragment.files,true,fragment);return
+          if(plan&&!plan.missing.length){const fragment=plan.complete([]);void upload(fragment.files,true,fragment);return}
+          // Show the missing slots before touching either the selection or disk.
+          // Keep the captured target, not whichever pane is focused after the picker.
+          flush()
+          if(blocked||readOnly||reading||loading||composing)return
+          closePendingPictures?.()
+          const owner=editor,pane=owner.vditor[mode]!.element,version=sourceRevision,mountEpoch=epoch,authority=historyAuthority?.domain,intent=uploadIntent
+          const sel=document.getSelection(),range=mode!=='sv'&&sel?.rangeCount?sel.getRangeAt(0).cloneRange():undefined
+          const offsets=mode==='sv'?[(pane as HTMLTextAreaElement).selectionStart,(pane as HTMLTextAreaElement).selectionEnd]:undefined
+          const finishChoice=(make:(()=>PictureFragment)|null)=>{
+            closePendingPictures=undefined
+            if(owner!==editor||mountEpoch!==epoch||authority!==historyAuthority?.domain||version!==sourceRevision||intent!==uploadIntent||
+              readOnly||blocked||reading||loading||composing||!pane.isConnected||range&&(!pane.contains(range.startContainer)||!pane.contains(range.endContainer))){
+              if(make)report(new Error('编辑状态已变化，原文未改动，请重新粘贴。'))
+              return
+            }
+            pane.focus({preventScroll:true})
+            if(offsets)(pane as HTMLTextAreaElement).setSelectionRange(offsets[0],offsets[1])
+            if(range&&sel){sel.removeAllRanges();sel.addRange(range)}
+            if(!make)return
+            try{const fragment=make();void upload(fragment.files,true,fragment)}catch(error){report(error)}
+          }
+          closePendingPictures=plan?askForPictures(plan.missing,choice=>finishChoice(choice?()=>plan.complete(choice):null)):
+            askPictureOrder(nativeFiles.length,order=>finishChoice(order&&unordered?()=>unordered(order):null))
+          return
         }
       }catch(error){report(error);return}
     }

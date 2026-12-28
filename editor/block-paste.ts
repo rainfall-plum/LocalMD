@@ -29,7 +29,7 @@ export function wholePasteParagraph(pane:HTMLElement):HTMLParagraphElement|undef
 // blocks. Prove that neither boundary leaves user content outside the range
 // before replacing the entire pane. A partially selected image/BR/empty
 // structure must not count as just an empty string.
-function wholePastePane(pane:HTMLElement):boolean{
+export function wholePastePane(pane:HTMLElement):boolean{
   const s=pane.ownerDocument.getSelection()
   if(!s||s.rangeCount!==1||!pane.isContentEditable)return false
   const r=s.getRangeAt(0)
