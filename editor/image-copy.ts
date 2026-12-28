@@ -102,7 +102,7 @@ async function png(blob:Blob){
 
 // Host receives only whitelisted markup tokens and IDs of raster resources it
 // has already returned to this document. No raw HTML, URLs or clipboard reads.
-export async function writeRenderedImages(input:unknown,resolve:(id:number)=>Blob|undefined,active:()=>boolean){
+async function writeRenderedImages(input:unknown,resolve:(id:number)=>Blob|undefined,active:()=>boolean){
   if(!Array.isArray(input)||input.length>100000||!active())throw Error('复制请求已失效')
   if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Error('此浏览器不支持复制图片')
   const pieces:(string|{id:number;alt:string})[]=[],plain:string[]=[],images=new Map<number,Blob>()
@@ -123,13 +123,38 @@ export async function writeRenderedImages(input:unknown,resolve:(id:number)=>Blo
   if(!count||!only)throw Error('没有可复制的图片')
   const check=<T,>(v:T)=>{if(!active())throw Error('复制请求已失效');return v}
   const types:Record<string,Blob|Promise<Blob>>={}
-  if(count===1&&!hasText)types['image/png']=png(only).then(check)
-  else types['text/plain']=new Blob([plain.join('').replace(/\n$/,'')],{type:'text/plain'})
-  // Many rich-text targets prefer HTML even for a single picture. Portable
-  // inline data references preserve GIFs, alpha and image/text ordering.
+  if(count===1&&!hasText){
+    // No base64 expansion or second large HTML representation for screenshots.
+    types['image/png']=png(only).then(check)
+  }else{
+    types['text/plain']=new Blob([plain.join('').replace(/\n$/,'')],{type:'text/plain'})
+  // Mixed selections need a single portable representation of the whole selection.
   types['text/html']=(async()=>{
     const encoded=new Map(await Promise.all([...images].map(async([id,b])=>[id,await dataUrl(b)] as const)))
     return check(new Blob([pieces.map(x=>typeof x==='string'?x:'<img alt="'+x.alt+'" src="'+encoded.get(x.id)+'">').join('')],{type:'text/html'}))
   })()
+  }
+  // Denial can happen before the OS consumes a promised representation.
+  for(const value of Object.values(types))if(value instanceof Promise)void value.catch(()=>{})
   await navigator.clipboard.write([new ClipboardItem(types)])
+}
+
+export const imageCopyFailed='未能将图片写入系统剪贴板。请保持页面在前台后重试，或使用浏览器的“复制图片”。'
+export function imageCopyHost(active:(doc:string)=>boolean,report:()=>void){
+  const images=new Map<number,{doc:string;blob:Blob}>()
+  let seq=0
+  return {
+    remember(id:number,doc:string,blob:Blob){images.set(id,{doc,blob})},
+    command(data:{type?:string;id?:number;parts?:unknown},doc:string){
+      if(data?.type==='releaseCopyImage'){if(data.id!==undefined)images.delete(data.id);return true}
+      if(data?.type==='cancelImageCopy'){++seq;return true}
+      if(data?.type!=='copyRenderedImages')return false
+      const ticket=++seq,valid=()=>ticket===seq&&active(doc)
+      if(!valid())return true
+      if(!navigator.userActivation?.isActive){report();return true}
+      void writeRenderedImages(data.parts,id=>{const res=images.get(id);return res?.doc===doc?res.blob:undefined},valid)
+        .catch(()=>{if(valid())report()})
+      return true
+    }
+  }
 }

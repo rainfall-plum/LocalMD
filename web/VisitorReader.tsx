@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import {imageCopyHost,imageCopyFailed} from '../editor/image-copy'
 import type {NestedOrderedMarkers} from '../shared/listMarkerStyle'
 
 type Props = {
@@ -22,6 +23,8 @@ export default function VisitorReader(props: Props) {
   latest.current = props
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [copyError,setCopyError]=useState(0)
+  useEffect(()=>{if(!copyError)return;const id=setTimeout(()=>setCopyError(0),5000);return ()=>clearTimeout(id)},[copyError])
   const [outline, setOutline] = useState(false)
   const current = useRef<MessagePort | null>(null)
   const pending = useRef<MessagePort | null>(null)
@@ -71,6 +74,8 @@ export default function VisitorReader(props: Props) {
     teardown()
     const ports = new MessageChannel()
     const client = ports.port1
+    const imageCopy=imageCopyHost(doc=>current.current===client&&latest.current.docId===doc&&document.hasFocus()&&
+      document.activeElement instanceof HTMLIFrameElement&&document.activeElement.contentWindow===frame,()=>setCopyError(n=>n+1))
     pending.current = client
     const controller = new AbortController()
     resources.current = controller
@@ -79,11 +84,13 @@ export default function VisitorReader(props: Props) {
       if (data?.type === 'hello' && data.challenge === challenge && pending.current === client) {
         pending.current = null
         current.current = client
+        if(window.isSecureContext&&typeof navigator.clipboard?.write==='function')client.postMessage({type:'enableImageCopy'})
         client.postMessage(appearance(false))
         client.postMessage({ type: 'state', mode: 'sv', readOnly: true, value: latest.current.value })
         return
       }
       if (current.current !== client) return
+      if(imageCopy.command(data,latest.current.docId))return
       switch (data?.type) {
         case 'ready': setReady(true); break
         case 'failed': teardown(); setFailed(true); break
@@ -95,12 +102,16 @@ export default function VisitorReader(props: Props) {
           try {
             if (data.kind !== 'image' || typeof data.input !== 'string' || !data.input.length || data.input.length > 4096)
               throw new Error('此资源未共享')
-            const url = '/api/visitor/docs/' + encodeURIComponent(latest.current.docId) + '/images?path=' + encodeURIComponent(data.input)
+            const doc=latest.current.docId
+            const url = '/api/visitor/docs/' + encodeURIComponent(doc) + '/images?path=' + encodeURIComponent(data.input)
             const response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal })
             if (!response.ok || !/^image\/(png|jpeg|gif|webp)\b/i.test(response.headers.get('content-type') ?? ''))
               throw new Error('图片不可用')
             const result = await response.blob()
-            if (current.current === client) client.postMessage({ type: 'reply', id: data.id, result })
+            if (current.current === client){
+              imageCopy.remember(data.id,doc,result)
+              client.postMessage({ type: 'reply', id: data.id, result })
+            }
           } catch {
             if (current.current === client) client.postMessage({ type: 'reply', id: data.id, error: '资源不可用，已保留原文' })
           }
@@ -111,6 +122,6 @@ export default function VisitorReader(props: Props) {
     frame.postMessage({ type: 'connect', challenge }, '*', [ports.port2])
   }
   if (failed) return <section className="guest-fallback"><p role="status">排版暂不可用，以下为只读原文。</p><pre>{props.value}</pre></section>
-  return <iframe className="guest-reader" title="Markdown 阅读器" sandbox="allow-scripts" referrerPolicy="no-referrer"
-    src="/editor.html" aria-busy={!ready} onLoad={e => connect(e.currentTarget.contentWindow)} />
+  return <>{!!copyError&&<p className="guest-notice" role="status">{imageCopyFailed}</p>}<iframe className="guest-reader" title="Markdown 阅读器" sandbox="allow-scripts" referrerPolicy="no-referrer"
+    src="/editor.html" aria-busy={!ready} onLoad={e => connect(e.currentTarget.contentWindow)} /></>
 }
