@@ -46,7 +46,7 @@
 /* Fragment navigation scrolls only inside the existing document pane. */
 .vditor-reset :is(h1,h2,h3,h4,h5,h6),
 .vditor-sv [data-type="heading-marker"] {scroll-margin-block-start:8px}
-.lmd-anchor-intent #editor :is(a[href^="#"],.vditor-ir [data-type="a"],.vditor-sv [data-type="link-text"],.vditor-sv__marker--link):hover,
+.lmd-anchor-intent #editor :is(a[href],.vditor-ir [data-type="a"],.vditor-sv [data-type="link-text"],.vditor-sv__marker--link):hover,
 .lmd-anchor-intent #editor .vditor-ir [data-type="a"]:hover * {cursor:pointer;text-decoration:underline}
 .lmd-anchor-status:not([hidden]) {
   position:fixed;z-index:12;inset:auto auto 12px 50%;transform:translateX(-50%);

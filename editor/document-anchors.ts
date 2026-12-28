@@ -1,5 +1,6 @@
 import {headingKey,headingTargets} from '../shared/headingTargets'
 import {foldedHeadingToken} from './folds'
+import {websiteAddress} from '../shared/websiteAddress'
 
 const headingSelector='h1,h2,h3,h4,h5,h6'
 const ignored='pre:not(.vditor-reset), [data-type^="html-"], .vditor-toc'
@@ -173,6 +174,12 @@ export function installDocumentAnchors(root:HTMLElement,pane:()=>HTMLElement|nul
     const href=a?a.getAttribute('href'):el.closest('.vditor-ir [data-type="a"]')?.querySelector(':scope > .vditor-ir__marker--link')?.textContent
     if(href?.startsWith('#'))return {href,preview:!!el.closest('.vditor-preview'),anchor:a instanceof HTMLAnchorElement?a:null}
   }
+  function navigable(el:Element|null){
+    if(link(el))return true
+    if(!el||!pane()?.contains(el)||el.closest('code,pre:not(.vditor-reset),[data-type^="html-"]'))return false
+    const href=el.closest('a[href]')?.getAttribute('href')??el.closest('.vditor-ir [data-type="a"]')?.querySelector(':scope > .vditor-ir__marker--link')?.textContent
+    return !!(websiteAddress(href)||href&&/^([^:/?#]+\/)*[^:/?#]+\.(md|markdown)(#.*)?$/i.test(href))
+  }
   function shouldJump(e:MouseEvent) {
     if(e.button!==0 || e.shiftKey || e.altKey)return
     const action=link(e.target instanceof Element?e.target:null)
@@ -203,16 +210,16 @@ export function installDocumentAnchors(root:HTMLElement,pane:()=>HTMLElement|nul
   // the live hover target on keydown rather than retaining a detached link.
   function feedback(modified:boolean){
     if(modified && !hover?.isConnected)hover=Array.from(root.querySelectorAll(':hover')).pop()??null
-    html.classList.toggle('lmd-anchor-intent',!!(modified && link(hover)))
+    html.classList.toggle('lmd-anchor-intent',!!(modified && navigable(hover)))
   }
   const pointer=(e:PointerEvent)=>{
     hover=e.target instanceof Element?e.target:null
     feedback(e.ctrlKey||e.metaKey)
   }
-  root.addEventListener('pointerover',pointer)
+  root.addEventListener('pointerover',pointer,true)
   root.addEventListener('pointermove',e=>{
-    if(e.target!==hover || (e.ctrlKey||e.metaKey) && !html.classList.contains('lmd-anchor-intent'))pointer(e)
-  })
+    if(e.target!==hover || (e.ctrlKey||e.metaKey)!==html.classList.contains('lmd-anchor-intent'))pointer(e)
+  },true)
   root.addEventListener('pointerleave',()=>{hover=null;feedback(false)})
   const keyState=(e:KeyboardEvent)=>{if(e.key==='Control'||e.key==='Meta')feedback(e.ctrlKey||e.metaKey)}
   window.addEventListener('keydown',keyState,true);window.addEventListener('keyup',keyState,true)

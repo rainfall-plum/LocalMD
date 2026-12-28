@@ -43,16 +43,29 @@ try{
      }throw Error('missing paste marker '+word)
    },{word,url})
  }
- async function open(link,url){
-   const newPage=ctx.waitForEvent('page',{timeout:4000})
-   await link.click({modifiers:['Control']});const tab=await newPage
-   try{await tab.waitForURL(url);assert.equal(await tab.title(),'Offline URL receipt');assert.equal(await tab.evaluate(()=>window.opener),null)}finally{await tab.close();await p.bringToFront()}
+ async function open(link,url,ctrlFirst=true,focusTarget){
+   // Use native input in sequence, not locator.click({modifiers}), which
+   // positions the pointer before setting the modifier.
+   if(focusTarget){await focusTarget.click();await p.mouse.move(15,15)}else await p.locator('body').click({position:{x:15,y:15}})
+   const box=await link.boundingBox();assert.ok(box)
+   const x=box.x+box.width/2,y=box.y+box.height/2
+   if(!ctrlFirst)await p.mouse.move(x,y)
+   await p.keyboard.down('Control')
+   let pending,tab
+   try{
+     if(ctrlFirst)await p.mouse.move(x,y,{steps:8})
+     assert.equal(await link.evaluate(el=>getComputedStyle(el).cursor),'pointer','Ctrl hover must show navigation intent')
+     pending=ctx.waitForEvent('page',{timeout:4000});pending.catch(()=>{})
+     await p.mouse.down();await p.waitForTimeout(120);await p.mouse.up();await p.keyboard.up('Control')
+     tab=await pending;await tab.waitForURL(url);assert.equal(await tab.title(),'Offline URL receipt');assert.equal(await tab.evaluate(()=>window.opener),null)
+   }finally{await p.keyboard.up('Control');if(tab)await tab.close();await p.bringToFront()}
  }
  await paste('wysiwyg','ONE',website)
  await anchor('wysiwyg',website).waitFor()
  const first=anchor('wysiwyg',website);await first.click();assert.equal(ctx.pages().length,1);assert.deepEqual(calls,[])
  assert.equal(await first.evaluate(a=>a.parentElement.textContent.replace(/\u200b/g,'')),'alpha '+website+' end')
  await open(first,website)
+ await open(first,website,false,pane('wysiwyg').locator('h1'))
  console.log('PASS website paste preserves surrounding text; ordinary click edits, Ctrl+click opens correct isolated tab')
  await paste('wysiwyg','PLACE',host+'/literal')
  assert.equal(await pane('wysiwyg').locator('code a').count(),0)
@@ -62,11 +75,11 @@ try{
  await field.fill(edited);await field.press('Tab');await p.keyboard.press('Escape');await open(anchor('wysiwyg','EDIT SITE'),edited)
  console.log('PASS toolbar/property website and automatic heading #; inline-code URL stays literal')
  await p.getByRole('button',{name:'即时渲染',exact:true}).click();await ready();const ir=host+'/ir'
- await paste('ir','TWO',ir);await open(anchor('ir',ir),ir)
+ await paste('ir','TWO',ir);await open(anchor('ir',ir),ir);await open(anchor('ir',ir),ir,true,pane('ir').locator('h1'))
  await p.getByRole('button',{name:'分屏预览',exact:true}).click();await ready()
  await open(f.locator('.vditor-preview:visible a').filter({hasText:host+'/source'}),host+'/source')
- assert.deepEqual(calls,[website.split('#')[0],edited,ir,host+'/source']);assert.deepEqual(errors,[])
- console.log('PASS IR website paste + Ctrl+click; split preview bare URL; only four deliberate, locally intercepted navigations')
+ assert.deepEqual(calls,[website.split('#')[0],website.split('#')[0],edited,ir,ir,host+'/source']);assert.deepEqual(errors,[])
+ console.log('PASS IR website paste + Ctrl+click; split preview bare URL; only six deliberate, locally intercepted navigations')
 }finally{
  await confirmClosed(ctx,browser,svc,port)
  if(path.dirname(dir)===path.resolve(os.tmpdir())&&path.basename(dir).startsWith('localmd-web-links-'))await fs.rm(dir,{recursive:true,force:true})

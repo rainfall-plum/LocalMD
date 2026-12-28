@@ -23,17 +23,27 @@ export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>b
       e.preventDefault();e.stopImmediatePropagation();send({type:'fullSearch'})
     }
   },true)
+  function clickedHref(el:Element|null){
+    if(!el||!root.contains(el))return
+    return el.closest('a[href]')?.getAttribute('href')??el.closest('[data-type="a"]')?.querySelector('.vditor-ir__marker--link')?.textContent
+  }
+  const modifierClick=(e:MouseEvent,el:Element|null)=>!!(e.isTrusted&&e.button===0&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&el?.closest('.vditor-reset')&&!el.closest('code,pre:not(.vditor-reset),[data-type^="html-"]'))
+  // Guard the press before the native editor moves the caret or replaces an
+  // inactive IR link with its source markers. Opening remains on the real click.
+  window.addEventListener('mousedown',e=>{
+    const el=e.target instanceof Element?e.target:null,href=clickedHref(el)
+    if(document.hasFocus()&&modifierClick(e,el)&&href&&(websiteAddress(href)||/^([^:/?#]+\/)*[^:/?#]+\.(md|markdown)(#.*)?$/i.test(href)))e.preventDefault()
+  },true)
   window.addEventListener('click',e=>{
-    const el=e.target as Element
-    const href=el.closest?.('a')?.getAttribute('href')??el.closest?.('[data-type="a"]')?.querySelector('.vditor-ir__marker--link')?.textContent
-    if(!href||!root.contains(el))return
+    const el=e.target instanceof Element?e.target:null
+    const href=clickedHref(el)
+    if(!href||!el)return
     const web=websiteAddress(href)
     if(web){
       // Never let an authored or synthetic click navigate the sandbox. The
       // editor stays offline until a real, unambiguous modifier-left-click.
       e.preventDefault()
-      if(e.isTrusted&&e.button===0&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&
-         el.closest('.vditor-reset')&&!el.closest('code,pre:not(.vditor-reset),[data-type^="html-"]')){
+      if(modifierClick(e,el)){
         e.stopImmediatePropagation();send({type:'openWebsite',href:web})
       }
       return
