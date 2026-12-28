@@ -87,9 +87,19 @@ export function clipboardRtfImages(rtf:string):File[]{
     }
     s.first=false;s.lastShape=false
     if(s.type==='pict'){
-      if(!s.kind||hex(c)<0||++total>2*maxBytes)return []
+      if(!s.kind||hex(c)<0)return []
       if(s.start<0)s.start=i-1
-      s.end=i;s.digits++
+      // Hex data is by far the largest part of the flavor. Consume the
+      // entire run here instead of re-dispatching the RTF stack for each byte.
+      let digits=1
+      while(i<rtf.length){
+        const n=rtf.charCodeAt(i)
+        if(hex(n)>=0)digits++
+        else if(!white(n))break
+        i++
+      }
+      total+=digits;if(total>2*maxBytes)return []
+      s.end=i;s.digits+=digits
     }
   }
   if(!closed||stack.length||!pictures.length)return []
