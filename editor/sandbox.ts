@@ -13,6 +13,7 @@ import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
 import { planMarkdownListPaste } from './list-paste'
 import { planMarkdownParagraphPaste } from './block-paste'
+import {bindRenderedImageCopy} from './image-copy'
 import {executeClipboardMutation} from './clipboard-command'
 import {decisionConsumes,type CommandDecision} from './edit-command'
 import { crossTocBoundary } from './toc-boundary'
@@ -200,7 +201,9 @@ let tableLayout:TableStyles|undefined
 let ambiguousTableEdit=false
 let latestState: State | undefined
 const pending = new Map<number, {resolve:(value: Reply) => void; reject:(error:Error) => void}>()
-type ResourceEntry = { promise: Promise<string>; url?: string }
+type ResourceEntry = { promise: Promise<string>; url?: string; copyId?:number }
+const copyImages=new Map<string,number>()
+let imageCopyEnabled=false
 const urls = new Map<string, ResourceEntry>()
 const maxCachedResources = 64
 let cleanupTimer: number | undefined
@@ -217,13 +220,15 @@ function cleanupResources() {
       if (urls.size <= maxCachedResources) break
       if (!entry.url || visible.has(entry.url)) continue
       urls.delete(key)
+      if(copyImages.delete(entry.url))channel.postMessage({type:'releaseCopyImage',id:entry.copyId})
       URL.revokeObjectURL(entry.url)
     }
   }, 750)
 }
 const report = (e: unknown) => channel.postMessage({type:'error', message: e instanceof Error ? e.message : String(e)})
-function request(kind: 'image' | 'diagram' | 'upload', input: string | File): Promise<Reply> {
+function request(kind: 'image' | 'diagram' | 'upload', input: string | File, issued?:(id:number)=>void): Promise<Reply> {
   const id = ++serial
+  issued?.(id)
   channel.postMessage({type:'resource', id, kind, input})
   return new Promise((resolve, reject) => {
     pending.set(id, {resolve, reject})
@@ -240,10 +245,12 @@ function resource(kind: 'image' | 'diagram', input: string) {
     urls.set(key, existing)
     return existing.promise
   }
+  let id=0
   const entry: ResourceEntry = {
-    promise: request(kind, input).then(blob => {
+    promise: request(kind, input,n=>{id=n}).then(blob => {
       if (!(blob instanceof Blob) || !/^image\/(png|gif|jpeg|webp)$/i.test(blob.type)) throw new Error('图像格式无效')
       entry.url = URL.createObjectURL(blob)
+      if(kind==='image'){entry.copyId=id;copyImages.set(entry.url,id)}
       cleanupResources()
       return entry.url
     }),
@@ -1151,7 +1158,8 @@ window.addEventListener('message', e => {
   if (channel || e.source !== parent || e.origin !== location.origin || e.data?.type !== 'connect' || !e.ports[0]) return
   channel = e.ports[0]
   channel.onmessage = ({data}) => {
-    if(data.type==='writing'){
+    if(data.type==='enableImageCopy'){imageCopyEnabled=true}
+    else if(data.type==='writing'){
       root.classList.toggle('highlight-line',data.highlight)
       root.dataset.imageAlign=data.align
     }
@@ -1372,6 +1380,7 @@ bindStandaloneImageSelection(()=>mode==='wysiwyg'&&!readOnly&&!blocked&&!reading
     ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
     undo?.addToUndoStack(v);flush()
   })
+bindRenderedImageCopy(root,()=>imageCopyEnabled&&!loading&&!composing,url=>copyImages.get(url),data=>channel.postMessage(data))
 for(const name of ['copy','cut'] as const)root.addEventListener(name,e=>{
   const pane=mode==='wysiwyg'||mode==='ir'?editor?.vditor[mode]?.element:undefined
   if(pane && e.target instanceof Node && pane.contains(e.target))markCopiedListQuote(e,pane)
@@ -1686,5 +1695,5 @@ for (const name of ['paste', 'drop'] as const) {
 window.addEventListener('pagehide', () => {
   clearTimeout(cleanupTimer)
   for (const entry of urls.values()) void entry.promise.then(value => URL.revokeObjectURL(value), () => {})
-  urls.clear()
+  copyImages.clear();urls.clear()
 })

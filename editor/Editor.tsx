@@ -1,3 +1,4 @@
+import {writeRenderedImages} from './image-copy'
 import type {NestedOrderedMarkers} from '../shared/listMarkerStyle'
 import {isContentWidthMetrics,type ContentWidthMetrics,type DocumentWidthPercent} from '../shared/documentWidth'
 import { useEffect, useRef, useState } from 'react'
@@ -279,6 +280,8 @@ function IsolatedEditor(props: EditorProps) {
     const channel = new MessageChannel()
     const challenge = crypto.randomUUID()
     const client = channel.port1
+    const copyImages=new Map<number,{docId:string;blob:Blob}>()
+    let copySeq=0
     client.onmessage = async ({data}) => {
       if(generation!==connection.current)return
       const current = latest.current
@@ -291,6 +294,7 @@ function IsolatedEditor(props: EditorProps) {
       }
       if (data?.type === 'hello' && data.challenge === challenge) {
         port.current = client
+        client.postMessage({type:'enableImageCopy'})
         writingOptions()
         client.postMessage(appearance(current))
         client.postMessage({type:'headingBaseline',...current.headingBaseline})
@@ -301,6 +305,17 @@ function IsolatedEditor(props: EditorProps) {
       }
       if (port.current !== client) return
       switch (data?.type) {
+        case 'releaseCopyImage': copyImages.delete(data.id);return
+        case 'cancelImageCopy': ++copySeq;return
+        case 'copyRenderedImages': {
+          const seq=++copySeq,doc=current.docId
+          const active=()=>copySeq===seq&&port.current===client&&latest.current.docId===doc&&frameRef.current?.contentWindow===target&&
+            document.hasFocus()&&document.activeElement===frameRef.current
+          if(!active()||!navigator.userActivation?.isActive)return
+          try{await writeRenderedImages(data.parts,id=>{const res=copyImages.get(id);return res?.docId===doc?res.blob:undefined},active)}
+          catch{if(active())current.onError('未能将图片写入系统剪贴板。请保持页面在前台后重试，或使用浏览器的“复制图片”。')}
+          return
+        }
         case 'contextPointer': {
           const frame=frameRef.current,{id,x,y,buttons,time}=data
           if(contextWatch.current&&id===contextWatch.current&&frame?.contentWindow===target&&
@@ -389,7 +404,10 @@ function IsolatedEditor(props: EditorProps) {
             else if (kind === 'image' && typeof input === 'string' && input.length <= 4096) result = await current.resolveImage(input)
             else if (kind === 'diagram' && typeof input === 'string') result = await current.renderPlantUML(input)
             else throw new Error('资源请求不符合权限或格式要求')
-            if (port.current === client) client.postMessage({type: 'reply', id, result})
+            if (port.current === client) {
+              if(kind==='image'&&result instanceof Blob)copyImages.set(id,{docId:current.docId,blob:result})
+              client.postMessage({type: 'reply', id, result})
+            }
           } catch (e) {
             if (port.current === client) client.postMessage({type: 'reply', id, error: e instanceof Error ? e.message : '读取资源失败'})
           }
