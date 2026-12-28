@@ -1,15 +1,24 @@
-/* Neutral floating labels share a surface across the host, guest and editor.
-   Native popovers sit above native dialogs and are never clipped by a rail. */
+/* A compact annotation, not a second menu. Dark neutral in either theme. */
 .lmd-ui-hint, #lmd-action-tooltip, #lmd-outline-title {
-  box-sizing:border-box;width:max-content;max-width:min(300px,calc(100vw - 16px));
-  padding:5px 9px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:6px;
-  background:var(--bg-tooltip);color:var(--text-on-tooltip);
-  box-shadow:0 2px 7px #17171324;
+  box-sizing:border-box;width:max-content;max-width:min(320px,calc(100vw - 16px));
+  padding:5px 9px;border:1px solid #ffffff20;border-radius:6px;
+  background:#343531;color:#fcfbf8;
+  box-shadow:0 1px 2px #1618131c,0 3px 9px #1618131f;
   font:normal 12px/1.45 var(--font-ui,var(--sans,system-ui));
   text-align:start;white-space:normal;overflow-wrap:anywhere;
 }
+:root[data-theme=dark] :is(.lmd-ui-hint,#lmd-action-tooltip,#lmd-outline-title) {
+  background:#40423d;color:#faf9f5;border-color:#ffffff30;box-shadow:0 2px 8px #0004;
+}
 .lmd-ui-hint {
   position:fixed;inset:auto;margin:0;max-height:calc(100vh - 16px);overflow:auto;
+}
+.lmd-hint-caption,.lmd-hint-detail {display:block}
+.lmd-hint-detail {margin-top:2px;font-size:11px;color:#d1d2c9;font-variant-numeric:tabular-nums}
+#lmd-action-tooltip:not([hidden]) {display:inline-flex;align-items:center;gap:7px}
+#lmd-action-tooltip kbd:not([hidden]) {
+  flex:none;margin:0;padding:0 4px;border:1px solid #ffffff3d;border-radius:3px;
+  font:11px/1.45 var(--mono,monospace);color:inherit;background:#ffffff0d;opacity:1;
 }
 @media(prefers-reduced-motion:no-preference) {
   .lmd-ui-hint:popover-open {opacity:1;transition:opacity 100ms ease-out}
@@ -21,5 +30,7 @@
   @keyframes lmd-hint-in {from{opacity:0}to{opacity:1}}
 }
 @media(forced-colors:active) {
-  .lmd-ui-hint, #lmd-action-tooltip, #lmd-outline-title {color:CanvasText;background:Canvas;border:1px solid CanvasText;box-shadow:none}
+  :root :is(.lmd-ui-hint,#lmd-action-tooltip,#lmd-outline-title), :root[data-theme=dark] :is(.lmd-ui-hint,#lmd-action-tooltip,#lmd-outline-title) {color:CanvasText;background:Canvas;border:1px solid CanvasText;box-shadow:none}
+  .lmd-hint-detail {color:CanvasText}
+  #lmd-action-tooltip kbd:not([hidden]) {border-color:CanvasText}
 }

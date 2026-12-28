@@ -70,12 +70,13 @@ function relative(ns: string) {
 function FileRow({ file, recent, onOpen, option, context, flatContext }: { file: Entry; recent?: boolean; onOpen: () => void; option?: { index: number; highlighted: boolean; total:number }; context?: string; flatContext?: string }) {
   const selected = ws.active?.id === file.docId || ws.currentFolder?.index?.docId===file.docId
   const name = nameOf(file), filepath = fullPath(file), date = recent ? relative(file.mtimeNs) : undefined
+  const modified = dateTime(timestamp(file.mtimeNs))
   return <button type="button" className={'file-row' + (selected && !recent && !option ? ' selected' : '') + (option?.highlighted ? ' highlighted' : '')} aria-current={selected || undefined}
     data-menu-doc={option ? undefined : file.docId} id={option ? 'quick-result-' + option.index : undefined} role={option ? 'option' : undefined} aria-selected={option?.highlighted} tabIndex={option ? -1 : undefined}
     aria-posinset={option ? option.index+1 : undefined} aria-setsize={option?.total}
     onMouseDown={option ? e=>e.preventDefault() : undefined}
     onClick={() => { void ws.open(file, false, onOpen) }} aria-label={option ? name+' '+filepath : flatContext ? name+' '+filepath+(date?' '+date:'') : date ? name+' '+date : name}
-    title={filepath + ' · ' + dateTime(timestamp(file.mtimeNs))}>
+    title={filepath + ' · ' + modified} data-hint-detail={modified}>
     <FileText size={15} />{option ? <span className="result-text"><FileCaption name={name} /><small className="truncate" aria-hidden="true">{context ?? filepath}</small></span> : flatContext
       ? <span className="flat-file-caption"><FileCaption name={name} /><small className="truncate flat-file-context" aria-hidden="true">{flatContext}</small></span>
       : <FileCaption name={name} />}
