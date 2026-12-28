@@ -5,7 +5,7 @@ import {OutlineDescriptorCache,type OutlineProjectionStamp,type OutlineDescripto
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
-type Appearance = {nestedOrderedMarkers?:unknown;reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
+type Appearance = {legacyOrderedMarkers?:unknown;nestedOrderedMarkers?:unknown;reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
 export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined, projectionStamp:()=>OutlineProjectionStamp) {
   const html=document.documentElement
   const button=(label:string,fn:()=>void) => {
@@ -336,7 +336,8 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     const reader=a.reading?'yes':'no'
     if(html.dataset.reading!==reader)resetHeadings()
     html.dataset.reading=reader
-    html.dataset.nestedOrderedMarkers=a.nestedOrderedMarkers==='lower-alpha'?'lower-alpha':'decimal'
+    html.dataset.newOrderedMarkers=a.nestedOrderedMarkers==='lower-alpha'||a.nestedOrderedMarkers==='lower-roman'||a.nestedOrderedMarkers==='decimal'?a.nestedOrderedMarkers:''
+    html.dataset.legacyOrderedMarkers=a.legacyOrderedMarkers==='lower-alpha'||a.legacyOrderedMarkers==='lower-roman'?a.legacyOrderedMarkers:'decimal'
     html.dataset.theme=a.theme==='dark'?'dark':'light';html.dataset.width=a.fullWidth?'full':'normal'
     setWidthPercent(a.documentWidthPercent)
     const nextToolbar=a.toolbar==='full'||a.toolbar==='hidden'?a.toolbar:'compact'

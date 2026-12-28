@@ -173,7 +173,7 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
     </div>
     if(item.id==='nestedOrderedMarkers')return <div className="settings-row" key={key} data-setting={key}>
       <div className="settings-conversion-label"><span id={id} className="settings-row-label">{item.label}</span>
-        <span className="settings-conversion-help" id={id+'-help'}>仅改变子级编号的显示，Markdown 源码仍使用数字。</span></div>
+        <span className="settings-conversion-help" id={id+'-help'}>仅用于新建的子列表。已有列表保留原样，续写沿用当前列表的编号。</span></div>
       <Choice id={id} value={ws.nestedOrderedMarkers} options={nestedOrderedOptions} describedBy={id+'-help'}
         set={(v,label)=>change(key,ws.setNestedOrderedMarkers(v),'子级有序列表编号：'+label)}/>
     </div>

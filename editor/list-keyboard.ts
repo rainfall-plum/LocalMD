@@ -1,3 +1,4 @@
+import {styleNewList} from './nested-markers'
 import {richListItemAt} from './edit-context-rich'
 import {decisionConsumes,type CommandDecision} from './edit-command'
 export {decisionConsumes} from './edit-command'
@@ -55,6 +56,7 @@ export function executeListPlan(plan:RichListPlan):boolean {
     if(tail?.tagName===list.tagName && tail.getAttribute('data-marker')===list.getAttribute('data-marker')) return tail
     const child=list.cloneNode(false) as Element
     child.removeAttribute('start');child.removeAttribute('id');child.removeAttribute('data-node-id')
+    if(!outdent)styleNewList(child)
     destination.append(child);return child
   }
   if(outdent){

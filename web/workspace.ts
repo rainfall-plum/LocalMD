@@ -58,10 +58,16 @@ class Workspace {
       this.folderMemo={target,catalog:this.catalog,info:folderAt(this.catalog,target)}
     return this.folderMemo.info
   }
-  nestedOrderedMarkers=readPref<NestedOrderedMarkers>('nestedOrderedMarkers','decimal',isNestedOrderedMarkers)
+  private authoredNumbering=readPref<NestedOrderedMarkers|null>('nestedOrderedMarkers',null,isNestedOrderedMarkers)
+  get nestedOrderedMarkers(){return this.authoredNumbering??'decimal'}
+  get newOrderedMarkers(){return this.authoredNumbering??undefined}
+  // Freeze the pre-upgrade browser display choice before editing the new default.
+  // Never rewrite or guess the formatting of old files just because Settings opened.
+  readonly legacyOrderedMarkers=readPref<NestedOrderedMarkers>('legacyOrderedMarkers',this.nestedOrderedMarkers,isNestedOrderedMarkers)
   setNestedOrderedMarkers(value:NestedOrderedMarkers){
     if(!isNestedOrderedMarkers(value))return false
-    this.nestedOrderedMarkers=value;this.update();return tryWritePref('nestedOrderedMarkers',value)
+    const frozen=tryWritePref('legacyOrderedMarkers',this.legacyOrderedMarkers)
+    this.authoredNumbering=value;this.update();return frozen&&tryWritePref('nestedOrderedMarkers',value)
   }
   directoryHeading=readPref<number>('directoryHeading',1,v=>Number.isInteger(v)&&Number(v)>=1&&Number(v)<=6)
   setDirectoryHeading(value:number){

@@ -1,3 +1,4 @@
+import type {OlStyle} from './nested-markers'
 import {inspectSourceList} from './source-list-indent'
 // Read-only evidence from the same compact-list scan used by the SV Tab planner.
 // Ranges are UTF-16 half-open source offsets, not persistent document node IDs.
@@ -51,6 +52,6 @@ export function sourceListContext(inspection:SourceListInspection,start:number,e
     selection,...inspection}
 }
 
-export function readSourceEditContext(text:string,start:number,end:number,direction:SelectionDirection,outdent:boolean,render?:(source:string)=>string,meta?:SourceContextMeta):SourceEditContext{
-  return sourceListContext(inspectSourceList(text,start,end,outdent,render),start,end,direction,meta)
+export function readSourceEditContext(text:string,start:number,end:number,direction:SelectionDirection,outdent:boolean,render?:(source:string)=>string,meta?:SourceContextMeta,style?:OlStyle):SourceEditContext{
+  return sourceListContext(inspectSourceList(text,start,end,outdent,render,style),start,end,direction,meta)
 }

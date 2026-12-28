@@ -1,3 +1,4 @@
+import {newListStyle} from './nested-markers'
 import {readSourceEditContext,type SourceListPlan,type SourceEditContext} from './edit-context-source'
 import type {CommandDecision} from './edit-command'
 import {sourceListProof} from './source-list-indent'
@@ -38,7 +39,7 @@ export function indentSourceArea(area:HTMLTextAreaElement,outdent:boolean,render
   // The existing event owner computes one context/plan and applies at most
   // one source edit. A handled boundary never reaches literal indentation.
   if(area.readOnly||area.disabled)return false
-  const context=readSourceEditContext(value,start,end,direction,outdent,render,{owner:'editor',guards:{readOnly:area.readOnly},editable:!area.readOnly&&!area.disabled})
+  const context=readSourceEditContext(value,start,end,direction,outdent,render,{owner:'editor',guards:{readOnly:area.readOnly},editable:!area.readOnly&&!area.disabled},newListStyle(area.ownerDocument))
   const decision=decideSourceIndent(value,context,outdent)
   if(decision.kind!=='mutation')return false
   const p=decision.plan

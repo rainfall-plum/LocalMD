@@ -1,5 +1,6 @@
 // Recognize only bounded, locally provable list rows. Preserve source bytes
 // rather than round-tripping the document through Lute's normalized DOM.
+import {annotation,type OlStyle} from './nested-markers'
 import type {SourceListInspection,SourceListItemEvidence,SourceListPlan,SourceRange,SourceListReason} from './edit-context-source'
 import {createSourceSnapshot,proveSourceRange,type EventSourceSnapshot,type SourceEdit} from './source-proof'
 type ProvenListEdit=Readonly<{snapshot:EventSourceSnapshot;edit:SourceEdit}>
@@ -75,7 +76,7 @@ function sourceWitness(text:string,row:Row,end:number,render?:(s:string)=>string
     return seen?'literal':'unknown'
   }catch{return 'unknown'}
 }
-export function inspectSourceList(text:string,start:number,end:number,outdent:boolean,render?:(s:string)=>string):SourceListInspection{
+export function inspectSourceList(text:string,start:number,end:number,outdent:boolean,render?:(s:string)=>string,style?:OlStyle):SourceListInspection{
   // undefined permits the ordinary source editor; null consumes a proven
   // structural or explicitly protected boundary without changing text or moving focus.
   const at=lineStart(text,start),initial=text.slice(at,lineEnd(text,at)),quote=quotePrefix(initial),current=header(initial,quote)
@@ -139,13 +140,14 @@ export function inspectSourceList(text:string,start:number,end:number,outdent:bo
     }
   }else if(/^\n[^\s]/.test(rest)||/^\n(?:[ \t]*\n)*[ \t]+\S/.test(rest))return undecided('looseOrAmbiguous')
   const compact=text.slice(lo,hi)
-  if(compact.includes('<!--')||compact.includes(String.fromCharCode(96).repeat(3))||compact.includes('~~~'))return undecided('unsupported')
+  const annotationSuffix=/<!-- localmd:ol:([1ai]) -->(?=[ \t]*\r?$)/
+  if(compact.replace(/<!-- localmd:ol:[1ai] -->(?=[ \t]*\r?$)/gm,'').includes('<!--')||compact.includes(String.fromCharCode(96).repeat(3))||compact.includes('~~~'))return undecided('unsupported')
   const rows:Row[]=[], stack:Row[]=[]
   let pos=lo,first=-1,through=-1,gapBefore:string|undefined
   for(const raw of compact.split('\n')){
     const m=header(raw,quote)
     if(!m){if(!blank(raw,quote)||gapBefore!==undefined)return undecided('looseOrAmbiguous');gapBefore=raw;pos+=raw.length+1;continue}
-    if(!plainStart.test(body(m,raw)))return undecided('unsupported')
+    if(!plainStart.test(body(m,raw).replace(annotationSuffix,'')))return undecided('unsupported')
     while(stack.length&&stack.at(-1)!.indent>=m.indent)stack.pop()
     const parent=stack.at(-1)
     if(parent?m.indent!==parent.indent+parent.width:m.indent!==0)return undecided('looseOrAmbiguous')
@@ -260,7 +262,29 @@ export function inspectSourceList(text:string,start:number,end:number,outdent:bo
     const inserted=index===0?addedGap:opensAdoptedChild?gap(r,z):''
     const shift=(n:number)=>n<r.from?0:inserted.length+(n<r.from+oldPrefix.length?Math.min(replacement.length,n-r.from)-(n-r.from):replacement.length-oldPrefix.length)
     newStart+=shift(start);newEnd+=shift(end)
-    return (index>0&&r.gapBefore!==undefined?r.gapBefore+'\n':inserted)+replacement+r.text.slice(oldPrefix.length)
+    let tailText=r.text.slice(oldPrefix.length)
+    const previousAnnotation=annotationSuffix.exec(tailText)
+    // A promoted list item belongs to its new parent; a trailing adopted
+    // sibling run retains the style of the old list rather than the new default.
+    if(outdent&&top&&previousAnnotation){
+      const at=r.from+oldPrefix.length+previousAnnotation.index,n=previousAnnotation[0].length
+      newStart-=Math.max(0,Math.min(start-at,n));newEnd-=Math.max(0,Math.min(end-at,n))
+      tailText=tailText.replace(annotationSuffix,'')
+    }
+    let stamp:string|undefined
+    if(index===0&&!outdent&&(!lastChild||lastChild.type!==a.type)&&ordered(newType)&&style)stamp=annotation(style)
+    if(outdent&&first+index===normalLimit&&ordered(r)){
+      for(let j=first;j>=0;j--){const row=rows[j];if(row===parent||row.indent<a.indent)break
+        if(row.indent===a.indent){const m=annotationSuffix.exec(row.text);if(m){stamp=m[0];break}}}
+    }
+    if(stamp&&!annotationSuffix.test(tailText)){
+      const at=tailText.endsWith('\r')?tailText.length-1:tailText.length
+      const extra=(at===0&&top?' ':'')+stamp
+      tailText=tailText.slice(0,at)+extra+tailText.slice(at)
+      if(start>r.from+oldPrefix.length+at)newStart+=extra.length
+      if(end>r.from+oldPrefix.length+at)newEnd+=extra.length
+    }
+    return (index>0&&r.gapBefore!==undefined?r.gapBefore+'\n':inserted)+replacement+tailText
   })
   const plan={from:a.from,to:rows[limit-1].from+rows[limit-1].text.length,insert:moved.join('\n'),start:newStart,end:newEnd}
   // S4 first migration: a single proven, non-empty plain list leaf in a

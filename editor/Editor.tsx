@@ -12,6 +12,7 @@ export type ToolbarMode = 'compact' | 'full' | 'hidden'
 export interface EditorAppearance {
   resolvedTheme?: 'light' | 'dark'
   nestedOrderedMarkers?:NestedOrderedMarkers
+  legacyOrderedMarkers?:NestedOrderedMarkers
   reading?: boolean
   fullWidth?: boolean
   documentWidthPercent?:DocumentWidthPercent
@@ -223,12 +224,12 @@ function IsolatedEditor(props: EditorProps) {
     return ()=>window.removeEventListener('localmd:writing',writingOptions)
   },[])
   function appearance(p: EditorProps) {
-    return {type:'appearance', nestedOrderedMarkers:p.nestedOrderedMarkers, reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,documentWidthPercent:p.documentWidthPercent,
+    return {type:'appearance', nestedOrderedMarkers:p.nestedOrderedMarkers, legacyOrderedMarkers:p.legacyOrderedMarkers, reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,documentWidthPercent:p.documentWidthPercent,
       toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch,canExitMode:!!p.onExitMode,accessNote:p.accessNote??'',canAccessCopy:!!p.onAccessCopy,canTakeover:!!p.onAccessTakeover}
   }
   useEffect(() => {
     port.current?.postMessage(appearance(latest.current))
-  }, [props.nestedOrderedMarkers, props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch,!!props.onExitMode,props.accessNote,!!props.onAccessCopy,!!props.onAccessTakeover])
+  }, [props.nestedOrderedMarkers, props.legacyOrderedMarkers, props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch,!!props.onExitMode,props.accessNote,!!props.onAccessCopy,!!props.onAccessTakeover])
 
   // Slider drags are appearance-only and coalesced per animation frame.
   // They never change document state, edit access or the undo stack.

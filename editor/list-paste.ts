@@ -1,3 +1,4 @@
+import {styleNewList} from './nested-markers'
 import type {CommandDecision} from './edit-command'
 import {emptyTaskSourceAttr,singleExplicitEmptyTask} from './empty-task-preservation'
 import {clipboardMutation,type ClipboardMutation} from './clipboard-command'
@@ -85,6 +86,10 @@ export function planMarkdownListPaste(pane:HTMLElement,source:string,parse:(md:s
       }
     }else{
       block.replaceWith(...(hasL?[segment(left,isHeading)]:[]),...lists,...(hasR?[segment(right,isHeading&&!hasL)]:[]))
+    }
+    for(const el of inserted){
+      if(el.matches('li > ol:not([data-lmd-authored-ol])'))styleNewList(el)
+      for(const ol of el.querySelectorAll('li > ol:not([data-lmd-authored-ol])'))styleNewList(ol)
     }
     // Keep the original text-node endpoint before an existing suffix.
     if(endText instanceof Text&&endText.isConnected)sel.collapse(endText,endText.data.replace(/\n$/,'').length)

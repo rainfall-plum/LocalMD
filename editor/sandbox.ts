@@ -1,3 +1,4 @@
+import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
 import {normalizeTaskHome} from './list-keyboard'
 import {prepareRichFidelity,planPlainHardBreak,pendingIRInline,stripPendingInline,pendingFormatAttr} from './rich-inline-fidelity'
 import {trimMarkSelection} from './mark-selection'
@@ -309,7 +310,7 @@ function restore(markup:string,normalizeImageBlank=false,imageHeading?:(h:Elemen
 // Protect only that detached serialization copy, never the live DOM or MD.
 function convertWys(markup:string,serialize:(s:string)=>string,normalizeBlank=false) {
   let witness=''
-  const prepared=restore(markup,normalizeBlank,h=>{
+  const prepared=restore(writeListStyles(markup,false),normalizeBlank,h=>{
     if(!witness)do{witness='LMDIMAGEHEADING'+crypto.randomUUID().replaceAll('-','')}while(markup.includes(witness))
     h.append(witness)
   })
@@ -332,7 +333,7 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
   }
 })
 function clean(markup: string) {
-  const safe = DOMPurify.sanitize(markup, {
+  const safe = DOMPurify.sanitize(readListStyles(markup), {
     ALLOWED_TAGS: ['a','p','div','span','h1','h2','h3','h4','h5','h6','ul','ol','li','hr','br','wbr',
       'img','table','thead','tbody','tfoot','tr','th','td','strong','em','b','i','del','s','mark','sub',
       'sup','ins','pre','code','blockquote','input','section','kbd','small','u','abbr','details','summary'],
@@ -372,6 +373,7 @@ bridge.localLute = lute => {
     const original = lute[name].bind(lute)
     lute[name] = (s: string, ...args: unknown[]) => post(original(pre(s), ...args))
   }
+  const previewListStyles=previewListProjector(lute.Md2VditorDOM.bind(lute))
   for (const [fn,kind] of [['Md2VditorDOM','wysiwyg'],['Md2VditorIRDOM','ir']] as const){
     const raw=lute[fn].bind(lute)
     lute[fn]=(s:string,...args:unknown[])=>{
@@ -382,7 +384,8 @@ bridge.localLute = lute => {
   }
   const mdToHtml=lute.Md2HTML.bind(lute)
   lute.Md2HTML=(s:string,...args:unknown[])=>{
-    const safe=projectEmptyTasks(s,m=>mdToHtml(m,...args),clean,'html').value
+    const html=projectEmptyTasks(s,m=>mdToHtml(m,...args),clean,'html').value
+    const safe=previewListStyles(html,s)
     return hasPossibleHeadingId(s)?previewHeadingIds(safe,lute.RenderJSON(s)):safe
   }
   for (const fn of ['HTML2VditorDOM','HTML2VditorIRDOM']) normalize(fn, restore, clean)
@@ -399,12 +402,12 @@ bridge.localLute = lute => {
     return result.value
   }
   const irSpin=lute.SpinVditorIRDOM.bind(lute)
-  lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(serializeTablePipes(prepareRichFidelity(restore(m),false),h=>irSpin(h,...args),true)))
+  lute.SpinVditorIRDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(serializeTablePipes(prepareRichFidelity(restore(writeListStyles(m,true)),false),h=>irSpin(h,...args),true)))
   const wysSpin=lute.SpinVditorDOM.bind(lute),wysToMd=lute.VditorDOM2Md.bind(lute)
   lute.SpinVditorDOM=(s:string,...args:unknown[])=>keepSpin(s,m=>clean(convertWys(m,h=>wysSpin(h,...args))))
   lute.VditorDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>convertWys(m,h=>wysToMd(h,...args),true))
   const irToMd=lute.VditorIRDOM2Md.bind(lute)
-  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>serializeIrTasks(prepareRichFidelity(stripPendingInline(restore(m)),false),h=>serializeTablePipes(h,j=>irToMd(j,...args),true)))
+  lute.VditorIRDOM2Md=(s:string,...args:unknown[])=>keepSerialized(s,m=>serializeIrTasks(prepareRichFidelity(stripPendingInline(restore(writeListStyles(m,true))),false),h=>serializeTablePipes(h,j=>irToMd(j,...args),true)))
   return lute
 }
 

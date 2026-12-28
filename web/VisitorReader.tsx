@@ -28,7 +28,7 @@ export default function VisitorReader(props: Props) {
   const resources = useRef<AbortController | null>(null)
 
   function appearance(open: boolean) {
-    return { type: 'appearance', nestedOrderedMarkers:latest.current.nestedOrderedMarkers, reading: true, theme: latest.current.theme, fullWidth: latest.current.fullWidth,
+    return { type: 'appearance', legacyOrderedMarkers:latest.current.nestedOrderedMarkers, reading: true, theme: latest.current.theme, fullWidth: latest.current.fullWidth,
       toolbar: 'hidden', canSearch: true, outlineOpen: open }
   }
   function teardown() {
