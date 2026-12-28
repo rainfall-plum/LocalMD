@@ -7,6 +7,7 @@ import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from '
 import {standaloneImageAttr} from './standalone-images'
 import {bindStandaloneImageSelection} from './image-selection'
 import {stripFoldView} from './fold-view'
+import {pictureFragment,type PictureFragment} from './clipboard-pictures'
 import {insertImageBlocks,insertImageSource} from './image-paste'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
@@ -853,14 +854,14 @@ window.addEventListener('keydown',e=>{
 },true)
 window.addEventListener('compositionstart',e=>{if(e.isTrusted)invalidateUploadIntent()},true)
 let uploadQueue=Promise.resolve()
-function upload(files: File[], pasted=false) {
+function upload(files: File[], pasted=false,fragment?:PictureFragment) {
   const start=epoch,intent=uploadIntent
   // Queue rapid successive images instead of letting slower uploads overtake
   // the first insertion and steal the typing line.
   const run=async()=>{
     if(start!==epoch||intent!==uploadIntent||blocked||readOnly||reading||loading||composing||!editor)return
     try {
-      for (const file of files) {
+      for (const group of fragment?[files]:files.map(f=>[f])) {
         const current:Vditor=editor,currentMode=mode
         const undo=current.vditor.undo as typeof current.vditor.undo & {takePending?:(name:string)=>boolean}
         // Settle the preceding native typing/Enter history and synchronous
@@ -874,10 +875,16 @@ function upload(files: File[], pasted=false) {
         const initialRange=currentMode!=='sv'&&selection?.rangeCount&&pane.contains(selection.anchorNode)&&pane.contains(selection.focusNode)?
           selection.getRangeAt(0).cloneRange():undefined
         const initialOffset=currentMode==='sv'?[(pane as HTMLTextAreaElement).selectionStart,(pane as HTMLTextAreaElement).selectionEnd]:undefined
-        const path = await request('upload', file)
-        if (typeof path !== 'string' || /[\r\n<>]/.test(path)) throw new Error('图片路径无效')
-        if (start !== epoch || intent!==uploadIntent || readOnly || reading || blocked || loading || composing || editor!==current)
-          throw new Error('编辑状态已变化，请重新插入图片')
+        const paths:string[]=[]
+        for(const file of group){
+          if(start!==epoch||intent!==uploadIntent||readOnly||reading||blocked||loading||composing||editor!==current)
+            throw new Error('编辑状态已变化，未插入图文，请重新粘贴。')
+          const path=await request('upload',file)
+          if(typeof path!=='string'||/[\r\n<>]/.test(path))throw new Error('图片路径无效')
+          paths.push(pasted?withPastedImageScale(path):path)
+        }
+        if(start!==epoch||intent!==uploadIntent||readOnly||reading||blocked||loading||composing||editor!==current)
+          throw new Error('编辑状态已变化，未插入图文，请重新粘贴。')
         flush()
         if(blocked||source!==prior)throw new Error('编辑状态已变化，请重新插入图片')
         if(initialOffset&&((pane as HTMLTextAreaElement).selectionStart!==initialOffset[0]||(pane as HTMLTextAreaElement).selectionEnd!==initialOffset[1]))
@@ -886,12 +893,24 @@ function upload(files: File[], pasted=false) {
           selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,initialRange)!==0||
           selection.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END,initialRange)!==0))
           throw new Error('光标位置已变化，请重新插入图片')
-        const name = file.name.replace(/[\[\]\\\r\n<>]/g, '').replace(/\.[^.]+$/, '') || '图片'
-        const md='![' + name + '](' + (pasted?withPastedImageScale(path):path) + ')'
+        const name = group[0].name.replace(/[\[\]\\\r\n<>]/g, '').replace(/\.[^.]+$/, '') || '图片'
+        const md=fragment ? fragment.render(paths) : '![' + name + '](' + paths[0] + ')'
         const mark=()=>{undo?.takePending?.(mode);undo?.addToUndoStack(current.vditor)}
         applyingUpload=true
         try{
-          if(mode==='sv'){
+          if(fragment&&!fragment.pure){
+            mark()
+            if(mode!=='sv'){
+              const insert=(md:string,paragraph:HTMLElement)=>(current as Vditor & {localInsertMarkdownBlock(md:string,p:HTMLElement):boolean}).localInsertMarkdownBlock(md,paragraph)
+              const plan=planMarkdownParagraphPaste(pane,md,undefined,false,insert)
+              if(plan.kind==='mutation'&&plan.command==='paragraph.pasteBlock'){
+                const done=executeClipboardMutation(plan.plan)
+                if(done.kind==='stale')throw new Error('选区已变化，未插入图文。')
+                if(!done.value)current.insertMD(md)
+              }else current.insertMD(md)
+            }else current.insertMD(md)
+            mark()
+          }else if(mode==='sv'){
             if(!insertImageSource(pane as HTMLTextAreaElement,md,value=>current.insertMD(value)))current.insertMD(md)
           }else if(insertImageBlocks(pane,md,value=>mode==='ir'?current.vditor.lute.Md2VditorIRDOM(value):current.vditor.lute.Md2VditorDOM(value),mark)){
             // The existing DOM-only render adapter refreshes outline, previews
@@ -1559,6 +1578,29 @@ for (const name of ['paste', 'drop'] as const) {
       }
       if(!pane&&!(mode==='sv'&&nativeField&&e.target.matches('textarea.vditor-sv')))return
       if(e.dataTransfer&&!data.files.length)e.dataTransfer.dropEffect='copy'
+    }
+    if(!drop&&data.types.includes('text/html')){
+      try{
+        const fragment=pictureFragment(data.getData('text/html'),Array.from(data.files))
+        if(fragment){
+          if(mode!=='sv'){
+            const pane=editor.vditor[mode]!.element,selection=pane.ownerDocument.getSelection()
+            if(!selection?.rangeCount||!(e.target instanceof Node)||!pane.contains(e.target)||
+                !pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))return
+            const literal=(n:Node|null)=>{
+              // Vditor's editable surface itself is a PRE, not a code fence.
+              const code=(n instanceof Element?n:n?.parentElement)?.closest('pre,code')
+              return !!code&&code!==pane&&pane.contains(code)
+            }
+            if(literal(selection.anchorNode)||literal(selection.focusNode)){
+              editor.tip('未修改代码选区：图文请粘贴到正文；要粘贴纯文本，请按 Ctrl+Shift+V。',4200)
+              return
+            }
+          }
+          if(e.isTrusted)captureHistory(e.target)
+          void upload(fragment.files,true,fragment);return
+        }
+      }catch(error){report(error);return}
     }
     if (data.files.length){if(drop)invalidateUploadIntent();void upload(Array.from(data.files),!drop)}
     else {
