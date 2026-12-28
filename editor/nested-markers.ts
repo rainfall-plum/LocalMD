@@ -6,8 +6,8 @@ const codes={decimal:'1','lower-alpha':'a','lower-roman':'i'} as const
 const styles:Record<string,OlStyle>={'1':'decimal',a:'lower-alpha',i:'lower-roman'}
 export const annotation=(style:OlStyle)=>'<!-- localmd:ol:'+codes[style]+' -->'
 const attr='data-lmd-authored-ol'
-export function newListStyle(doc:Document):OlStyle|undefined{
-  const style=doc.documentElement.dataset.newOrderedMarkers
+export function newListStyle(doc:Document|null|undefined):OlStyle|undefined{
+  const style=doc?.documentElement?.dataset.newOrderedMarkers
   return style==='lower-alpha'||style==='lower-roman'||style==='decimal'?style:undefined
 }
 export function styleNewList(list:Element){
