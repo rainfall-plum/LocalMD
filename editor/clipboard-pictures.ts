@@ -2,7 +2,7 @@
 // can become local files. Unresolved references are kept as explicit slots.
 export interface MissingPicture {alt:string;link?:string}
 export type PictureFragment={files:File[];render:(paths:readonly string[])=>string;pure:boolean}
-export interface PicturePlan {missing:MissingPicture[];complete:(extra:readonly File[]|'links')=>PictureFragment}
+export interface PicturePlan {count:number;missing:MissingPicture[];complete:(extra:readonly File[]|'links')=>PictureFragment}
 const limit=64*1024*1024,formats=/^image\/(?:png|jpeg|webp|gif)$/i
 export const usableClipboardPicture=(f:File)=>!!f.size&&f.size<=limit&&formats.test(f.type)
 const fail=()=>new Error('图片数据不完整或格式不支持，未修改文档。请使用 PNG、JPEG、GIF 或 WebP 图片重试。')
@@ -22,7 +22,7 @@ function safeUrl(raw:string,picture=false){
 // Untrusted HTML is parsed only in a detached template. The rich converter is
 // given a newly constructed whitelist tree; it never receives an image URL,
 // style, event, source-set, or unknown attribute that could trigger a load.
-export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:string)=>string):PicturePlan|undefined{
+export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:string)=>string,ordered=false,supplement=false):PicturePlan|undefined{
   if(!/<img[\s/>]/i.test(html))return
   if(html.length>limit*1.4)throw new Error('图文片段过大，未修改文档。请分段粘贴。')
   const template=document.createElement('template');template.innerHTML=html
@@ -68,7 +68,7 @@ export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:
   if(!photos.length)return
   const binary=items.filter(usableClipboardPicture)
   const files:File[]=[],index:number[]=[],alts:string[]=[],cache=new Map<string,number>()
-  const missing:MissingPicture[]=[];let next=0
+  const missing:MissingPicture[]=[]
   const take=(file:File)=>{if(!usableClipboardPicture(file)||(size+=file.size)>limit)throw fail();files.push(file);return files.length-1}
   const sources=photos.map(img=>(img.getAttribute('src')||'').trim())
   // Decode only bounded, supported raster data; SVG, AVIF and malformed data
@@ -85,23 +85,24 @@ export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:
     const bytes=new Uint8Array(raw.length);for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j)
     cache.set(src,take(new File([bytes],'image.'+mime.split('/')[1],{type:mime})))
   }
-  const unresolved=sources.filter(src=>!cache.has(src)).length
-  const aligned=binary.length===photos.length||binary.length===unresolved
+  // Native files and RTF are alternate representations. Equal counts alone
+  // do not establish HTML order. Only our own generated slots are ordered.
+  const aligned=binary.length===1&&photos.length===1||ordered&&binary.length===photos.length
   for(const [i,img] of photos.entries()){
     const src=sources[i],alt=(img.getAttribute('alt')||'image').replace(/[\u0000-\u001f]/g,' ').slice(0,512)
     alts.push(alt)
     if(src&&cache.has(src)){index.push(cache.get(src)!);continue}
     if(aligned&&binary.length){
-      const file=binary[binary.length===photos.length?i:next++],k=files.indexOf(file);index.push(k<0?take(file):k)
+      const file=binary[i],k=files.indexOf(file);index.push(k<0?take(file):k)
     }else{
-      const k=~missing.length;missing.push({alt,link:/^https?:/i.test(src)?safeUrl(src,true):undefined});index.push(k);if(src)cache.set(src,k)
+      const k=~missing.length;missing.push({alt,link:/^https?:/i.test(src)?safeUrl(src,true):undefined});index.push(k);if(src&&!binary.length)cache.set(src,k)
     }
   }
   // The simple path preserves inline boundary whitespace and literal text
   // exactly. For lists, tables, marks and fences use the editor's own converter.
-  const rich=hasStructure?toMarkdown(safe.innerHTML).replace(/^\n+|\n+$/g,''):null
+  const rich=hasStructure&&!supplement?toMarkdown(safe.innerHTML).replace(/^\n+|\n+$/g,''):null
   if(rich!==null&&photos.some((_,i)=>rich.split(slot(i)).length!==2))throw new Error('无法完整保留图文顺序，未修改文档。请分段粘贴。')
-  return {missing,complete(extra){
+  return {count:photos.length,missing,complete(extra){
     if(extra==='links'){if(missing.some(m=>!m.link))throw fail()}
     else if(extra.length!==missing.length||extra.some(f=>!usableClipboardPicture(f))||size+extra.reduce((n,f)=>n+f.size,0)>limit)throw fail()
     const linkOnly=extra==='links',all=linkOnly?files:[...files,...extra]
@@ -116,6 +117,27 @@ export function pictureFragment(html:string,items:readonly File[],toMarkdown:(s:
 }
 
 export type PictureOrder='text-first'|'pictures-first'|'pictures-only'
+// Explicit ordering of independently supplied representations: never infer
+// where text or unmatched pictures belong in the original HTML selection.
+export function addSeparatePictureText(fragment:PictureFragment,text:string,order:PictureOrder){
+  if(order==='pictures-only'||!text)return fragment
+  const literal=escapeText(text.replace(/\r\n?/g,'\n'))
+  return {...fragment,pure:false,render:(paths:readonly string[])=>{
+    const pictures=fragment.render(paths)
+    return order==='text-first'?literal+'\n\n'+pictures:pictures+'\n\n'+literal
+  }}
+}
+export function addSeparatePictures(fragment:PictureFragment,extra:readonly File[],where:'before'|'after'){
+  if(!extra.length)return fragment
+  const first=where==='before'
+  const files=first?[...extra,...fragment.files]:[...fragment.files,...extra]
+  if(files.length>64||files.reduce((sum,f)=>sum+f.size,0)>limit)throw fail()
+  return {files,pure:false,render:(paths:readonly string[])=>{
+    const separate=(refs:readonly string[])=>extra.map((file,i)=>'!['+escapeText(file.name.replace(/\.[^.]+$/,'')||'image')+']('+refs[i]+')').join('\n\n')
+    return first?separate(paths.slice(0,extra.length))+'\n\n'+fragment.render(paths.slice(extra.length)):
+      fragment.render(paths.slice(0,fragment.files.length))+'\n\n'+separate(paths.slice(fragment.files.length))
+  }}
+}
 // Without an HTML IMG anchor the clipboard has no interleaving/order signal.
 // Never discard a meaningful independent text flavour, nor guess where it was.
 export function unorderedClipboardPictures(html:string,text:string,files:File[],convert:(s:string)=>string){
@@ -129,7 +151,7 @@ export function unorderedClipboardPictures(html:string,text:string,files:File[],
   const body=html.trim()||text.replace(/\r\n?/g,'\n').split('\n').map(s=>'<div>'+esc(s)+'</div>').join('')
   return (order:PictureOrder)=>{
     const withOrder=order==='pictures-only'?tags:order==='text-first'?body+tags:tags+body
-    const p=pictureFragment(withOrder,files,convert)
+    const p=pictureFragment(withOrder,files,convert,true)
     if(!p||p.missing.length)throw fail()
     return p.complete([])
   }

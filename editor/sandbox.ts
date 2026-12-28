@@ -8,10 +8,10 @@ import {bindFenceClick,caretAtPoint,mixedFenceSelection,sourceFencePoint} from '
 import {standaloneImageAttr} from './standalone-images'
 import {bindStandaloneImageSelection} from './image-selection'
 import {stripFoldView} from './fold-view'
-import {pictureFragment,unorderedClipboardPictures,type PictureFragment} from './clipboard-pictures'
+import {pictureFragment,unorderedClipboardPictures,addSeparatePictureText,addSeparatePictures,type PictureFragment} from './clipboard-pictures'
 import {blockPictureMarkdown,supportedBlockPictureRange,insertBlockPicturesAtRange,separatedSourcePictures} from './clipboard-block-range'
-import {askForPictures,askPictureOrder} from './clipboard-picture-dialog'
-import {clipboardRtfImages} from './clipboard-rtf'
+import {askForPictures,askPictureOrder,askPictureExtras} from './clipboard-picture-dialog'
+import {captureClipboard,clipboardHtmlText,clipboardPictures,unmatchedClipboardPictures} from './clipboard-input'
 import {insertImageBlocks,insertImageSource} from './image-paste'
 import { isSaveShortcut } from '../shared/saveShortcut'
 import { writing, spreadsheet } from './writing'
@@ -868,14 +868,21 @@ window.addEventListener('keydown',e=>{
 },true)
 window.addEventListener('compositionstart',e=>{if(e.isTrusted)invalidateUploadIntent()},true)
 let closePendingPictures:(()=>void)|undefined
+let pictureChoiceGeneration=0
 let uploadQueue=Promise.resolve()
-function upload(files: File[], pasted=false,fragment?:PictureFragment) {
+function upload(files:File[],pasted=false,fragment?:PictureFragment,prepare?:()=>Promise<PictureFragment|File[]|undefined>) {
   const start=epoch,intent=uploadIntent
   // Queue rapid successive images instead of letting slower uploads overtake
   // the first insertion and steal the typing line.
   const run=async()=>{
     if(start!==epoch||intent!==uploadIntent||blocked||readOnly||reading||loading||composing||!editor)return
     try {
+      if(prepare){
+        const ready=await prepare()
+        if(!ready)return
+        if(Array.isArray(ready))files=ready
+        else{fragment=ready;files=ready.files}
+      }
       for (const group of fragment?[files]:files.map(f=>[f])) {
         const current:Vditor=editor,currentMode=mode
         const undo=current.vditor.undo as typeof current.vditor.undo & {takePending?:(name:string)=>boolean}
@@ -1610,66 +1617,20 @@ for (const name of ['paste', 'drop'] as const) {
       if(!pane&&!(mode==='sv'&&nativeField&&e.target.matches('textarea.vditor-sv')))return
       if(e.dataTransfer&&!data.files.length)e.dataTransfer.dropEffect='copy'
     }
-    if(!drop&&(data.types.includes('text/html')||data.files.length)){
-      try{
-        const html=data.getData('text/html'),nativeFiles=Array.from(data.files)
-        const items=!nativeFiles.length&&/<img[\s/>]/i.test(html)?clipboardRtfImages(data.getData('text/rtf')||data.getData('application/rtf')):nativeFiles
-        const plan=pictureFragment(html,items,s=>editor!.vditor.lute.HTML2Md(s))
-        const unordered=!plan&&unorderedClipboardPictures(html,data.getData('text/plain'),nativeFiles,s=>editor!.vditor.lute.HTML2Md(s))
-        if(plan||unordered){
-          if(mode!=='sv'){
-            const pane=editor.vditor[mode]!.element,selection=pane.ownerDocument.getSelection()
-            if(!selection?.rangeCount||!(e.target instanceof Node)||!pane.contains(e.target)||
-                !pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))return
-            const literal=(n:Node|null)=>{
-              // Vditor's editable surface itself is a PRE, not a code fence.
-              const code=(n instanceof Element?n:n?.parentElement)?.closest('pre,code')
-              return !!code&&code!==pane&&pane.contains(code)
-            }
-            if(literal(selection.anchorNode)||literal(selection.focusNode)){
-              editor.tip('未修改代码选区：图文请粘贴到正文；要粘贴纯文本，请按 Ctrl+Shift+V。',4200)
-              return
-            }
-          }
-          if(e.isTrusted)captureHistory(e.target)
-          if(plan&&!plan.missing.length){const fragment=plan.complete([]);void upload(fragment.files,true,fragment);return}
-          // Show the missing slots before touching either the selection or disk.
-          // Keep the captured target, not whichever pane is focused after the picker.
-          flush()
-          if(blocked||readOnly||reading||loading||composing)return
-          closePendingPictures?.()
-          const owner=editor,pane=owner.vditor[mode]!.element,version=sourceRevision,mountEpoch=epoch,authority=historyAuthority?.domain,intent=uploadIntent
-          const sel=document.getSelection(),range=mode!=='sv'&&sel?.rangeCount?sel.getRangeAt(0).cloneRange():undefined
-          const offsets=mode==='sv'?[(pane as HTMLTextAreaElement).selectionStart,(pane as HTMLTextAreaElement).selectionEnd]:undefined
-          const finishChoice=(make:(()=>PictureFragment)|null)=>{
-            closePendingPictures=undefined
-            if(owner!==editor||mountEpoch!==epoch||authority!==historyAuthority?.domain||version!==sourceRevision||intent!==uploadIntent||
-              readOnly||blocked||reading||loading||composing||!pane.isConnected||range&&(!pane.contains(range.startContainer)||!pane.contains(range.endContainer))){
-              if(make)report(new Error('编辑状态已变化，原文未改动，请重新粘贴。'))
-              return
-            }
-            pane.focus({preventScroll:true})
-            if(offsets)(pane as HTMLTextAreaElement).setSelectionRange(offsets[0],offsets[1])
-            if(range&&sel){sel.removeAllRanges();sel.addRange(range)}
-            if(!make)return
-            try{const fragment=make();void upload(fragment.files,true,fragment)}catch(error){report(error)}
-          }
-          closePendingPictures=plan?askForPictures(plan.missing,choice=>finishChoice(choice?()=>plan.complete(choice):null)):
-            askPictureOrder(nativeFiles.length,order=>finishChoice(order&&unordered?()=>unordered(order):null))
-          return
-        }
-      }catch(error){report(error);return}
-    }
-    if (data.files.length){if(drop)invalidateUploadIntent();void upload(Array.from(data.files),!drop)}
-    else {
-      const content = data.getData('text/plain')
-      if (!content) return
+    if(drop&&data.files.length){invalidateUploadIntent();void upload(Array.from(data.files),false);return}
+    const captured=drop?undefined:captureClipboard(data)
+    const html=captured?.html??data.getData('text/html')
+    const content=captured?(captured.plain||captured.markdown||clipboardHtmlText(html)||captured.urls):data.getData('text/plain')
+    const target=e.target
+    const pasteText=()=>{
+      if(!editor||readOnly||blocked||reading||loading)return
+      if(!content){editor.tip('剪贴板没有可粘贴的文字或图片，请复制原图或选择图片文件。',4000);return}
       invalidateUploadIntent()
-      if(!drop&&e.isTrusted)captureHistory(e.target)
+      if(!drop&&e.isTrusted)captureHistory(target)
       // Clipboard intent only: capture once, after existing event/selection
       // protections and drop caret placement. Never reuse after a DOM edit.
       const richContext=mode==='wysiwyg'||mode==='ir'?resolveRichContext({mode,pane:editor.vditor[mode]!.element,
-        target:e.target,guards:{readOnly,blocked,reading,loading,composing}}):undefined
+        target:target,guards:{readOnly,blocked,reading,loading,composing}}):undefined
       if(mode==='wysiwyg'||mode==='ir'){
         const decision=planCodeClipboardHazard(editor.vditor[mode]!.element,mode,content,richContext)
         if(decision.kind==='rejected'&&decisionConsumes(decision)){
@@ -1691,7 +1652,7 @@ for (const name of ['paste', 'drop'] as const) {
           return
         }
       }
-      const table=data.types.includes('text/html') && /<table[\s>]/i.test(data.getData('text/html')) ? spreadsheet(content) : undefined
+      const table=(captured??data).types.includes('text/html') && /<table[\s>]/i.test(html) ? spreadsheet(content) : undefined
       // At a complete plain paragraph boundary, parse a multi-line pasted
       // Markdown/text block once rather than inserting every line via the
       // browser's rich input machinery. Keep clipboard HTML inert (spreadsheet
@@ -1715,7 +1676,7 @@ for (const name of ['paste', 'drop'] as const) {
           }
         }
         const adapter=editor as Vditor & {localInsertMarkdownBlock(md:string,paragraph:HTMLElement,suffix?:string,inlinePrefix?:string):boolean}
-        const decision=planMarkdownParagraphPaste(pane,content,table,data.types.includes('text/html'),
+        const decision=planMarkdownParagraphPaste(pane,content,table,(captured??data).types.includes('text/html'),
           (md,paragraph,suffix,inlinePrefix)=>adapter.localInsertMarkdownBlock(md,paragraph,suffix,inlinePrefix))
         if(decision.kind==='mutation'){
           const execution=executeClipboardMutation(decision.plan)
@@ -1729,7 +1690,7 @@ for (const name of ['paste', 'drop'] as const) {
       const fallback:CommandDecision<{md:string;useMarkdown:boolean}> = table?
         {kind:'mutation',owner:'table',command:'table.pasteSpreadsheet',consume:true,plan:{md:table,useMarkdown:true}}:
         mode==='sv'?{kind:'mutation',owner:'source',command:'source.paste',consume:true,plan:{md:content,useMarkdown:true}}:
-        {kind:'mutation',owner:'native',command:'native.pasteText',consume:true,plan:{md:drop?content:retainCopiedListQuote(content,data,editor.vditor[mode]!.element,mode==='ir'),useMarkdown:false}}
+        {kind:'mutation',owner:'native',command:'native.pasteText',consume:true,plan:{md:drop?content:retainCopiedListQuote(content,captured??data,editor.vditor[mode]!.element,mode==='ir'),useMarkdown:false}}
       if(fallback.kind==='mutation'){
         // The textarea already canonicalizes CRLF/CR to LF. Supply that same
         // insertion before its native setRangeText computes the UTF-16 caret.
@@ -1739,6 +1700,128 @@ for (const name of ['paste', 'drop'] as const) {
         flush()
       }
     }
+    if(!captured||!captured.files.length&&!captured.fileReadError&&!/<img[\s/>]/i.test(html)&&!captured.rtf.includes('\\pict')){
+      pasteText();return
+    }
+    if(mode!=='sv'){
+        const pane=editor.vditor[mode]!.element,selection=pane.ownerDocument.getSelection()
+        if(!selection?.rangeCount||!(e.target instanceof Node)||!pane.contains(e.target)||
+            !pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))return
+        const literal=(n:Node|null)=>{
+          // Vditor's editable surface itself is a PRE, not a code fence.
+          const code=(n instanceof Element?n:n?.parentElement)?.closest('pre,code')
+          return !!code&&code!==pane&&pane.contains(code)
+        }
+        if(literal(selection.anchorNode)||literal(selection.focusNode)){
+          editor.tip('未修改代码选区：图文请粘贴到正文；要粘贴纯文本，请按 Ctrl+Shift+V。',4200)
+          return
+        }
+      }
+      if(e.isTrusted)captureHistory(e.target)
+    // Serialize reads with uploads. A pending user decision never holds the
+    // upload queue; it resumes with a fresh intent only if its target survived.
+    void upload([],true,undefined,async()=>{
+      if(!editor)return
+      flush()
+      if(blocked||readOnly||reading||loading||composing)return
+      closePendingPictures?.()
+      const owner=editor,pane=owner.vditor[mode]!.element,version=sourceRevision,mountEpoch=epoch,authority=historyAuthority?.domain,intent=uploadIntent,choiceGeneration=++pictureChoiceGeneration
+      const sel=document.getSelection(),range=mode!=='sv'&&sel?.rangeCount?sel.getRangeAt(0).cloneRange():undefined
+      const offsets=mode==='sv'?[(pane as HTMLTextAreaElement).selectionStart,(pane as HTMLTextAreaElement).selectionEnd]:undefined
+      const valid=()=>owner===editor&&mountEpoch===epoch&&authority===historyAuthority?.domain&&version===sourceRevision&&intent===uploadIntent&&choiceGeneration===pictureChoiceGeneration&&
+        !readOnly&&!blocked&&!reading&&!loading&&!composing&&pane.isConnected&&
+        (!range||pane.contains(range.startContainer)&&pane.contains(range.endContainer))
+      const changed=()=>new Error('编辑状态已变化，原文未改动，请重新粘贴。')
+      const finishChoice=(make:(()=>PictureFragment)|'text'|null)=>{
+        closePendingPictures=undefined
+        if(!valid()){if(make)report(changed());return}
+        pane.focus({preventScroll:true})
+        if(offsets)(pane as HTMLTextAreaElement).setSelectionRange(offsets[0],offsets[1])
+        if(range&&sel){sel.removeAllRanges();sel.addRange(range)}
+        if(!make)return
+        try{
+          if(make==='text'){pasteText();return}
+          const fragment=make();void upload(fragment.files,true,fragment)
+        }catch(error){report(error)}
+      }
+      const textChoice=(reason:string)=>{
+        if(!content)throw new Error(reason)
+        closePendingPictures=askPictureOrder(0,choice=>finishChoice(choice==='text'?choice:null),true,reason)
+      }
+      try{
+        const {images,rejected,conflict}=await clipboardPictures(captured)
+        if(!valid()||offsets&&((pane as HTMLTextAreaElement).selectionStart!==offsets[0]||(pane as HTMLTextAreaElement).selectionEnd!==offsets[1])||
+           range&&(!sel?.rangeCount||sel.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,range)!==0||
+             sel.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END,range)!==0))throw changed()
+        const convert=(s:string)=>owner.vditor.lute.HTML2Md(s)
+        const plan=pictureFragment(html,images,convert)
+        const htmlText=clipboardHtmlText(html)
+        // Empty/hidden HTML does not establish an order for an independent
+        // text flavor. Do not use empty rich markup in preference to text.
+        const independent=!!plan&&!htmlText&&!!content.trim()&&
+          !['image',...images.flatMap(f=>[f.name,f.name.replace(/\.[^.]+$/,'')])].some(s=>s.toLowerCase()===content.trim().toLowerCase())
+        const deliver=(fragment:PictureFragment)=>{
+          if(independent){
+            closePendingPictures=askPictureOrder(fragment.files.length||plan?.count||0,choice=>{
+              if(choice==='text'||!choice)finishChoice(choice)
+              else finishChoice(()=>addSeparatePictureText(fragment,content,choice))
+            },true)
+          }else finishChoice(()=>fragment)
+        }
+        // Each HTML IMG is represented separately. Additional native/RTF
+        // raster bytes not consumed by those slots need explicit disposition;
+        // exact cross-format duplicates can be discarded without a prompt.
+        const settlePlan=async (fragment:PictureFragment,resumed=false)=>{
+          const extra=await unmatchedClipboardPictures(images,fragment.files)
+          if(!valid())throw changed()
+          if(extra.length||rejected){
+            closePendingPictures=askPictureExtras(extra.length,!!content,rejected,choice=>{
+              closePendingPictures=undefined
+              if(choice==='text'||!choice){finishChoice(choice);return}
+              if(!valid()){report(changed());return}
+              try{deliver(choice==='layout'?fragment:addSeparatePictures(fragment,extra,choice))}
+              catch(error){report(error)}
+            })
+            return
+          }
+          if(resumed||independent){deliver(fragment);return}
+          if(offsets&&((pane as HTMLTextAreaElement).selectionStart!==offsets[0]||(pane as HTMLTextAreaElement).selectionEnd!==offsets[1])||
+            range&&(!sel?.rangeCount||sel.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START,range)!==0||
+              sel.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END,range)!==0))throw changed()
+          return fragment
+        }
+        if(plan?.missing.length){
+          closePendingPictures=askForPictures(plan.missing,choice=>{
+            closePendingPictures=undefined
+            if(choice==='text'||!choice){finishChoice(choice);return}
+            if(!valid()){report(changed());return}
+            // Prevent a new paste or edit from reviving this now-closed picker
+            // while cross-format byte identities are being checked.
+            try{void settlePlan(plan.complete(choice),true).catch(report)}catch(error){report(error)}
+          },images,!!content)
+          return
+        }
+        const complete=plan?.complete([])
+        if(complete)return await settlePlan(complete)
+        const files=images
+        if(!files.length){
+          textChoice('未取得可用的图片数据。可仅粘贴文字，或取消后单独复制图片。');return
+        }
+        const ordered=unorderedClipboardPictures(htmlText?html:'',content,files,convert)
+        if(!ordered&&!rejected&&!conflict&&!(captured.rtf&&!content))return files
+        const render=ordered
+        const warning=conflict?'剪贴板含多种图片表示，可能重复。请选择保留文字，或确认插入所有图片。':
+          rejected?'部分附件无法作为图片导入，请选择如何处理可用内容。':
+          !content?'剪贴板没有可用的文字排版。可选择仅插入图片。':''
+        closePendingPictures=askPictureOrder(files.length,order=>{
+          if(order==='text'||!order){finishChoice(order);return}
+          finishChoice(()=>render?render(order):{files,pure:true,render:paths=>paths.map(path=>'![image]('+path+')').join('\n\n')})
+        },!!content,warning)
+      }catch(error){
+        if(!valid()||!content||!(error instanceof Error)||error.message===changed().message)throw error
+        textChoice('无法完整导入图文。可仅粘贴文字，或取消后分段重试。')
+      }
+    })
   }, true)
 }
 window.addEventListener('pagehide', () => {

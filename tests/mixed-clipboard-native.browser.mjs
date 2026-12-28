@@ -21,19 +21,19 @@ try{
  const cfg=loadConfig('localmd.example.yaml');cfg.roots=[{id:'qa',path:notes,access:'edit'}];Object.assign(cfg.storage,{stateDir:path.join(base,'state'),imageDir:images});cfg.logging.enabled=false;cfg.lan.sharesFile=path.join(base,'shares.yaml');cfg.plantuml.enabled=false;cfg.save.mode='manual'
  const socket=net.createServer().listen(0,'127.0.0.1');await once(socket,'listening');cfg.server.port=socket.address().port;await new Promise(r=>socket.close(r))
  for(const mode of Object.keys(modes))for(const shape of kinds)await fs.writeFile(path.join(notes,mode+'-'+shape+'.md'),['start','end','mid','span','cell','list'].includes(shape)?'DESTBEGIN\n\nLEFT-MID-RIGHT\n\n- LISTA\n\n| COL |\n| --- |\n| CELL |\n\nTAIL\n':'REPLACE-ME\n')
- app=await createServer(cfg);await app.app.listen({host:'127.0.0.1',port:cfg.server.port});browser=await chromium.launch({channel:'chrome',headless:true})
+ app=await createServer(cfg);await app.app.listen({host:'127.0.0.1',port:cfg.server.port});browser=await chromium.launch({channel:'chrome',headless:process.env.LOCALMD_HEADED!=='1',args:['--window-size=1280,900']})
  console.log('Chrome',browser.version())
  for(const mode of Object.keys(modes))for(const shape of kinds){
    if(args.includes('baseline')&&(mode!=='wys'||shape!=='url'))continue
    if(!args.includes('baseline')&&args.length&&!args.includes(mode)&&!args.includes(shape)&&!args.includes(mode+'-'+shape))continue
-   const ctx=await browser.newContext({permissions:['clipboard-read','clipboard-write']})
+   const ctx=await browser.newContext({viewport:process.env.LOCALMD_HEADED==='1'?null:undefined,permissions:['clipboard-read','clipboard-write']})
    try{
      const p=await ctx.newPage(),d=await ctx.newPage(),errors=[],external=[],posts=[];p.setDefaultTimeout(7000)
      // Start blank so the independent case never holds another fixture's lease.
      await p.addInitScript(()=>{if(window===top)localStorage.setItem('localmd.ui.startup','"blank"')})
-     p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>{if(/^https?:/.test(r.url())&&new URL(r.url()).origin!==app.origin)external.push(r.url())})
+     p.on('pageerror',e=>{errors.push(e.message);console.error('pageerror',e.name)});p.on('request',r=>{if(/^https?:/.test(r.url())&&new URL(r.url()).origin!==app.origin)external.push(r.url())})
      p.on('response',r=>{if(r.ok()&&r.request().method()==='POST'&&r.url().endsWith('/images'))posts.push(r.status())})
-     await p.addInitScript(()=>window.addEventListener('paste',e=>{if(!window.incoming)window.incoming={trusted:e.isTrusted,types:[...e.clipboardData.types],files:e.clipboardData.files.length,source:e.clipboardData.getData('text/html').match(/<img[^>]*src="([^"]+)/i)?.[1]?.slice(0,70)}},true))
+     await p.addInitScript(()=>window.addEventListener('paste',e=>{if(!window.incoming)window.incoming={trusted:e.isTrusted,types:[...e.clipboardData.types],files:e.clipboardData.files.length,items:Array.from(e.clipboardData.items,x=>[x.kind,x.type]),bytes:Array.from(e.clipboardData.files,x=>x.size),images:(e.clipboardData.getData('text/html').match(/<img[\s/>]/gi)||[]).length}},true))
      await p.goto(app.ticket());const ready=()=>p.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
      await p.getByRole('button',{name:/搜索/}).first().waitFor();const file=mode+'-'+shape,position=['start','end','mid','span','cell','list'].includes(shape);await p.keyboard.press('Control+k');await p.getByRole('combobox').first().fill(file+'.md')
      await p.getByRole('option').filter({has:p.getByText(file+'.md',{exact:true})}).first().click();await p.waitForFunction(n=>document.title===n,file);await ready()
@@ -50,15 +50,17 @@ try{
      await p.bringToFront()
      // Rendering can finish before the edit lease arrives.
      await frame.locator(mode==='sv'?'#editor:not(.locked) textarea.vditor-sv:not([readonly]):not([disabled]):visible':'#editor:not(.locked) .vditor-'+(mode==='wys'?'wysiwyg':'ir')+' > .vditor-reset[contenteditable=true]:visible').waitFor()
-     assert.equal(await pane.isEditable(),true,'paste requires an editable target');await pane.click()
+     assert.equal(await pane.isEditable(),true,'paste requires an editable target');await pane.click({position:{x:28,y:16}});await pane.focus()
      if(position){await pane.evaluate((el,shape)=>{
        const str=shape==='cell'?'CELL':shape==='list'?'LISTA':'LEFT-MID-RIGHT'
        const start=shape==='start'?0:shape==='end'?str.length:shape==='mid'||shape==='span'?4:1
        if(el instanceof HTMLTextAreaElement){const off=el.value.indexOf(str);el.setSelectionRange(off+start,off+(shape==='span'?9:start))}
        else{const t=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;while(n=t.nextNode()){const off=n.data.indexOf(str);if(off!==-1){const r=new Range();r.setStart(n,off+start);r.setEnd(n,off+(shape==='span'?9:start));getSelection().removeAllRanges();getSelection().addRange(r);return}}throw Error('missing caret anchor '+str)}
      },shape)}else await p.keyboard.press('Control+a')
-     await p.keyboard.press('Control+v')
-     const trace=await p.frames().find(f=>f.url().includes('/editor.html')).evaluate(()=>window.incoming)
+     await pane.press('Control+v')
+     const sandbox=p.frames().find(f=>f.url().includes('/editor.html'))
+     await sandbox.waitForFunction(()=>!!window.incoming,null,{timeout:4000})
+     const trace=await sandbox.evaluate(()=>window.incoming)
      assert.equal(trace.trusted,true);assert.equal(trace.files,unordered?1:0);assert.equal(trace.types.includes('text/html'),!unordered);console.log(file,trace)
      if(args.includes('baseline')){await p.getByText('剪贴板没有提供可用的图片数据',{exact:false}).first().waitFor();console.log('REPRO: native cross-origin selected web text + HTTP IMG was rejected, zero files');continue}
      if(unordered){
@@ -124,3 +126,6 @@ try{
    }catch(error){console.error('FAILED',mode,shape,error);throw error}finally{await ctx.close()}
  }
 }finally{await browser?.close();await app?.close();if(donor)await new Promise(resolve=>donor.close(resolve));assert.equal(path.dirname(base),path.resolve(os.tmpdir()));assert.match(path.basename(base),/^localmd-web-clipboard-/);await fs.rm(base,{recursive:true,force:true,maxRetries:3})}
+
+// Keep all format-arbitration coverage in this mandatory browser release leaf.
+if(!args.length)await import('./clipboard-format-fallback.browser.mjs')

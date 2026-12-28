@@ -48,7 +48,7 @@ export function markCopiedListQuote(event:ClipboardEvent,pane:HTMLElement) {
   const r=s.getRangeAt(0),span=partialEscape(r)
   if(span && atEscape(pane,span)?.contains(r.endContainer))event.clipboardData.setData(literalMime,'1')
 }
-export function retainCopiedListQuote(content:string,data:DataTransfer,pane:HTMLElement,ir:boolean){
+export function retainCopiedListQuote(content:string,data:Pick<DataTransfer,'types'|'getData'>,pane:HTMLElement,ir:boolean){
   if(content[0]!=='>'||!data.types.includes(literalMime)||data.getData(literalMime)!=='1'||/[\r\n]/.test(content))return content
   const s=pane.ownerDocument.getSelection()
   if(!s?.rangeCount)return content
