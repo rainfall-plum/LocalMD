@@ -153,7 +153,7 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
         <Choice id={id} value={ws.saveTriggerOverride??'inherit'} options={saveTriggers}
           describedBy={id+'-help'} disabled={ws.navigationPending||modePending} set={value=>change(key,ws.setSaveTrigger(value==='inherit'?null:value),'保存时机：'+(value==='inherit'?'继承本机配置':value==='auto'?'自动':'手动'))}/>
       </div><div className="settings-support settings-save-help" id={id+'-help'}>
-        <p>{ws.persistenceMode==='draft'?'编辑先存为独立草稿。':'直写原文件，不生成普通草稿。'}{ws.saveTrigger==='auto'?<>停笔 {number.format(ws.session.save.idleMs/1000)} 秒后自动写入原文件，也可按 Ctrl + S 或点击保存按钮。</>:'按 Ctrl + S 或点击保存按钮写入原文件。'}{ws.persistenceMode==='direct'?' 切换或关闭文档前须确认原文件保存成功；失败时保留当前编辑。':''}</p>
+        <p>{ws.persistenceMode==='draft'?'编辑先存为独立草稿。':'直写原文件，不生成普通草稿。'}{ws.saveTrigger==='auto'?<>停笔 {number.format(ws.session.save.idleMs/1000)} 秒后自动写入原文件，也可按 Ctrl + S 或点击保存按钮。</>:'按 Ctrl + S 或点击保存按钮写入原文件。'}{ws.persistenceMode==='direct'&&<><br/>切换或关闭文档前须确认原文件保存成功；失败时保留当前编辑。</>}</p>
         {ws.persistenceMode==='direct'&&<p>恢复副本不表示原文件已保存；意外退出时，未确认的最后改动仍可能丢失。</p>}
       </div>
     </div>
