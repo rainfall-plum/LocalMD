@@ -11,10 +11,10 @@ import {createServer} from '../dist/server/server.js'
 import {fixtureConfig,confirmClosed} from './frontend-release-evidence.mjs'
 
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),'localmd-web-links-')),notes=path.join(dir,'notes')
-const host='https://example.org',website=host+'/a?q=1&x=2#loc',edited=host+'/edited'
+const host='https://example.org',website=host+'/a?q=1&x=2#loc',edited=host+'/edited',nested=host+'/nested'
 let browser,ctx,svc,port
 try{
- await fs.mkdir(notes);await fs.writeFile(path.join(notes,'test.md'),'# Test\n\nalpha ONE end\n\nbeta TWO end\n\n[EDIT SITE](#old)\n\n## Destination\n\nhttps://example.org/source\n\n'+String.fromCharCode(96)+'literal PLACE'+String.fromCharCode(96)+'\n')
+ await fs.mkdir(notes);await fs.writeFile(path.join(notes,'test.md'),'# Test\n\nalpha ONE end\n\nbeta TWO end\n\n[EDIT SITE](#old)\n\n## Destination\n\nhttps://example.org/source\n\n1. Parent list\n   a. [Nested web](https://example.org/nested)\n   b. [Other web](https://example.org/other)\n\n'+String.fromCharCode(96)+'literal PLACE'+String.fromCharCode(96)+'\n')
  const probe=net.createServer();await new Promise((r,j)=>probe.once('error',j).listen(0,'127.0.0.1',r));port=probe.address().port;await new Promise(r=>probe.close(r));assert(![17680,18680].includes(port))
  const cfg=await fixtureConfig(dir,notes,port,{save:{mode:'manual'},ui:{mode:'wysiwyg'}})
  svc=await createServer(cfg);await svc.app.listen({host:'127.0.0.1',port})
@@ -73,13 +73,14 @@ try{
  await anchor('wysiwyg','EDIT SITE').click();const field=f.getByRole('textbox',{name:'链接地址',exact:true})
  await field.fill('Destination');await field.press('Tab');assert.equal(await anchor('wysiwyg','EDIT SITE').getAttribute('href'),'#Destination')
  await field.fill(edited);await field.press('Tab');await p.keyboard.press('Escape');await open(anchor('wysiwyg','EDIT SITE'),edited)
+ await anchor('wysiwyg','Other web').click();await field.waitFor();await open(anchor('wysiwyg','Nested web'),nested,true,pane('wysiwyg').locator('h1'))
  console.log('PASS toolbar/property website and automatic heading #; inline-code URL stays literal')
  await p.getByRole('button',{name:'即时渲染',exact:true}).click();await ready();const ir=host+'/ir'
  await paste('ir','TWO',ir);await open(anchor('ir',ir),ir);await open(anchor('ir',ir),ir,true,pane('ir').locator('h1'))
  await p.getByRole('button',{name:'分屏预览',exact:true}).click();await ready()
  await open(f.locator('.vditor-preview:visible a').filter({hasText:host+'/source'}),host+'/source')
- assert.deepEqual(calls,[website.split('#')[0],website.split('#')[0],edited,ir,ir,host+'/source']);assert.deepEqual(errors,[])
- console.log('PASS IR website paste + Ctrl+click; split preview bare URL; only six deliberate, locally intercepted navigations')
+ assert.deepEqual(calls,[website.split('#')[0],website.split('#')[0],edited,nested,ir,ir,host+'/source']);assert.deepEqual(errors,[])
+ console.log('PASS IR website paste + Ctrl+click; split preview bare URL; only seven deliberate, locally intercepted navigations')
 }finally{
  await confirmClosed(ctx,browser,svc,port)
  if(path.dirname(dir)===path.resolve(os.tmpdir())&&path.basename(dir).startsWith('localmd-web-links-'))await fs.rm(dir,{recursive:true,force:true})
