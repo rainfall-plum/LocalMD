@@ -467,3 +467,20 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 }
 @keyframes lmd-paste-notice-out {to{opacity:0}}
 @media (prefers-reduced-motion:reduce){.lmd-paste-notice{animation:none}}
+
+/* Opt-in block controls are outside the document: no visible markers in
+   Markdown, no hover-induced reflow, and no renderer-specific block IDs. */
+.lmd-block-launch,.lmd-block-grip,.lmd-block-panel button,.lmd-block-panel select{font:inherit;color:var(--text-primary);border:0;border-radius:4px;background:transparent;cursor:pointer}
+.lmd-block-launch{height:27px;padding:2px 8px;color:var(--text-muted);font-size:12px;white-space:nowrap}
+.lmd-block-grip{position:fixed;z-index:10;width:22px;height:23px;padding:0;color:var(--text-muted);cursor:grab;font-size:16px;line-height:23px}
+.lmd-block-launch:hover,.lmd-block-grip:hover,.lmd-block-panel button:hover,.lmd-block-panel select:hover{background:var(--bg-hover);color:var(--text-primary)}
+.lmd-block-grip[hidden],.lmd-block-panel[hidden],.lmd-block-drop[hidden]{display:none!important}
+.lmd-block-panel{box-sizing:border-box;position:fixed;z-index:30;width:min(310px,calc(100vw - 16px));max-height:calc(100dvh - 16px);display:flex;flex-direction:column;gap:7px;padding:10px;border:1px solid var(--border-subtle);border-radius:7px;background:var(--bg-primary);color:var(--text-primary);box-shadow:0 4px 16px rgb(0 0 0 / 10%);font:13px/1.5 var(--sans)}
+.lmd-block-panel header{display:flex;align-items:center;justify-content:space-between}.lmd-block-panel header button{font-size:18px;line-height:1.2}.lmd-block-panel small{color:var(--text-muted);font-size:12px}
+.lmd-block-rows{min-height:0;overflow:auto;max-height:min(380px,48vh);border-block:1px solid var(--border-subtle);padding:4px 0}
+.lmd-block-option{display:flex;align-items:baseline;text-align:start;gap:9px;padding:5px 6px;width:100%;line-height:1.5}.lmd-block-option small{flex:0 0 3em}.lmd-block-option span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lmd-block-option[aria-selected=true]{background:var(--bg-hover);box-shadow:inset 2px 0 var(--accent)}
+.lmd-block-actions{display:flex;flex-wrap:wrap;align-items:center;gap:2px}.lmd-block-actions button,.lmd-block-actions select{padding:4px 5px;font-size:12px}
+.lmd-block-panel :disabled{opacity:.45;cursor:default}.lmd-block-drop{position:fixed;height:2px;background:var(--accent);z-index:35;pointer-events:none}
+
+::highlight(lmd-selected-blocks){background-color:var(--selected);color:var(--text-primary)}

@@ -8,7 +8,11 @@ const commands = [
   ['分隔线','divider fengexian','---','---'],
 ] as const
 
-export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, insert:(text:string)=>void) {
+// This is navigation, not an insertion template. Opening the block panel
+// must not materialize "/" or push a second editing/undo transaction.
+const blockAction=['管理已有块','block kuai 块操作','…',null] as const
+export type SlashBlockActions={enabled:()=>boolean;open:()=>void}
+export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, insert:(text:string)=>void, blocks?:SlashBlockActions) {
   const menu=document.createElement('div'), field=document.createElement('label'), query=document.createElement('input')
   const list=document.createElement('div'), empty=document.createElement('div'), hint=document.createElement('div')
   menu.className='lmd-slash';menu.hidden=true
@@ -25,15 +29,25 @@ export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, inse
   hint.className='lmd-slash-hint';hint.id='lmd-slash-help';hint.textContent='Esc 输入 /';query.setAttribute('aria-describedby',hint.id)
   field.append(icon,query);menu.append(field,list,empty,hint);document.body.append(menu)
 
-  let selected=0,items:ReadonlyArray<(typeof commands)[number]>=[],anchor:HTMLElement|null=null,saved:Range|null=null
+  let selected=0,items:ReadonlyArray<(typeof commands)[number]|typeof blockAction>=[],anchor:HTMLElement|null=null,saved:Range|null=null
+  let blockContext=false
   let placement:'above'|'below'='below',session:AbortController|undefined
-  function close(restore=false, text?:string) {
+  const canOpenBlocks=(p:HTMLElement|null)=>!!(blockContext&&blocks?.enabled()&&canEdit()&&p?.isConnected&&
+    p.isContentEditable&&root.contains(p)&&!p.textContent?.replace(/\u200b/g,'').trim()&&
+    p.parentElement?.matches('.vditor-wysiwyg > .vditor-reset,.vditor-ir > .vditor-reset'))
+  function close(restore=false, text?:string, openBlocks=false) {
+    const mayOpen=openBlocks&&canOpenBlocks(anchor)
     session?.abort();session=undefined;menu.hidden=true;query.setAttribute('aria-expanded','false')
-    const paragraph=anchor, range=saved;anchor=null;saved=null
+    const paragraph=anchor, range=saved;anchor=null;saved=null;blockContext=false
     if (!restore||!paragraph?.isConnected||!range?.startContainer.isConnected||!canEdit()) return
     paragraph.closest<HTMLElement>('[contenteditable=true]')?.focus({preventScroll:true})
     const selection=getSelection();selection?.removeAllRanges();selection?.addRange(range)
-    if(text)insert(text)
+    if(mayOpen){if(paragraph.contains(range.startContainer)&&paragraph.contains(range.endContainer))blocks?.open()}
+    else if(text)insert(text)
+  }
+  function choose(index:number) {
+    const item=items[index]
+    if(item)close(true,item[3]??undefined,item[3]===null)
   }
   function activate(index:number,scroll=false) {
     if (!items.length) {query.removeAttribute('aria-activedescendant');return}
@@ -44,15 +58,17 @@ export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, inse
     if(scroll)option.scrollIntoView({block:'nearest'})
   }
   function draw() {
-    items=commands.filter(([label,keys])=>(label+' '+keys).includes(query.value.trim().toLowerCase()))
+    // Keep the initial Enter action (insert heading) unchanged.
+    const choices=canOpenBlocks(anchor)?[commands[0],blockAction,...commands.slice(1)]:commands
+    items=choices.filter(([label,keys])=>(label+' '+keys).includes(query.value.trim().toLowerCase()))
     list.replaceChildren();list.scrollTop=0;empty.hidden=items.length>0
-    items.forEach(([label,,pattern,markdown],index)=>{
+    items.forEach(([label,,pattern],index)=>{
       const option=document.createElement('button'),symbol=document.createElement('span')
       option.type='button';option.tabIndex=-1;option.id='lmd-slash-option-'+index;option.setAttribute('role','option')
       option.append(label);symbol.textContent=pattern;symbol.setAttribute('aria-hidden','true');option.append(symbol)
       option.onpointermove=e=>{if(e.pointerType==='mouse'&&index!==selected)activate(index)}
       option.onmousedown=e=>e.preventDefault()
-      option.onclick=()=>close(true,markdown)
+      option.onclick=()=>choose(index)
       list.append(option)
     })
     activate(0)
@@ -81,7 +97,7 @@ export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, inse
       case 'ArrowDown':activate(selected+1,true);break
       case 'ArrowUp':activate(selected-1,true);break
       case 'Escape':close(true,'/');break
-      case 'Enter':if(items[selected])close(true,items[selected][3]);break
+      case 'Enter':choose(selected);break
       case 'Tab':close(true);return
       default:return
     }
@@ -94,6 +110,10 @@ export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, inse
     const paragraph=el?.closest('p')
     if(!paragraph||!root.contains(paragraph)||paragraph.textContent?.replace(/\u200b/g,'').trim()||!paragraph.isContentEditable||!selection?.isCollapsed||!selection.rangeCount)return
     e.preventDefault();e.stopImmediatePropagation()
+    // Preserve the existing insertion menu. Offer block management only
+    // from a genuinely focused, direct editable paragraph, never from
+    // retained selection in a popover, list, code, table or preview.
+    blockContext=!!(e.target instanceof Node&&paragraph.parentElement?.contains(e.target))
     anchor=paragraph;saved=selection.getRangeAt(0).cloneRange();query.value='';menu.hidden=false
     query.setAttribute('aria-expanded','true');draw();place(true);query.focus({preventScroll:true})
     session=new AbortController()

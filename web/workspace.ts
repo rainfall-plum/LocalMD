@@ -255,6 +255,13 @@ class Workspace {
     this.update()
     return persisted
   }
+  blockEditing = readPref('blockEditing',false,asBool)
+  setBlockEditing(value:boolean){
+    this.blockEditing=value
+    const persisted=tryWritePref('blockEditing',value)
+    this.update()
+    return persisted
+  }
   showHeadingActions = readPref('showHeadingActions',true,asBool)
   setShowHeadingActions(value:boolean){
     this.showHeadingActions=value

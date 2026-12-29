@@ -11,7 +11,7 @@ import {loadConfig} from '../dist/server/config.js'
 import {createServer} from '../dist/server/server.js'
 const MAX=256*1024, target='Target\u{1f600}', changedTarget=target+'q'
 const labels={wysiwyg:'\u6240\u89c1\u5373\u6240\u5f97',ir:'\u5373\u65f6\u6e32\u67d3',sv:'\u5206\u5c4f\u9884\u89c8'},modes=Object.keys(labels)
-const message='\u90e8\u5206\u7f16\u8f91\u65e0\u6cd5\u786e\u8ba4\u8de8\u6a21\u5f0f\u9009\u533a\uff0c\u672c\u6b21\u64a4\u9500\u672a\u6267\u884c\uff0c\u539f\u6587\u672a\u4fee\u6539\u3002'
+const message='\u65e0\u6cd5\u786e\u8ba4\u5207\u6362\u6a21\u5f0f\u524d\u7684\u9009\u533a\uff0c\u4e0d\u80fd\u64a4\u9500\u8fd9\u4e00\u6b65\uff0c\u5373\u4f7f\u56de\u5230\u539f\u6a21\u5f0f\u4e5f\u662f\u5982\u6b64\u3002\u6587\u6863\u672a\u6539\u53d8\u3002'
 function source(len){
  const prefix='Budget anchor\n\n'+target+'\n\n',parts=[prefix];let remaining=len-prefix.length-1
  const block='Filler '+('abcdefghij '.repeat(89))+'end\n\n'

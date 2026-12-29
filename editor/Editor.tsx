@@ -22,6 +22,7 @@ export interface EditorAppearance {
   outlineOpen?: boolean
 }
 export interface EditorProps extends EditorAppearance {
+  onCopyIntent?:()=>void
   onOutlineToggle?: (open: boolean) => void
   onSearch?: () => void
   jump?:{offset?:number;length?:number;match?:string;anchor?:string;seq:number}
@@ -35,6 +36,7 @@ export interface EditorProps extends EditorAppearance {
   readOnly: boolean
   allowMarkdownConversion: boolean
   headingBaseline?: {rev:string;text:string}
+  blockEditing?:boolean
   showHeadingActions?:boolean
   headingActionsBusy?:boolean
   // Owner-only, live BufferDoc authority. Visitors and standalone fixtures
@@ -175,6 +177,7 @@ function IsolatedEditor(props: EditorProps) {
     props.history?.domain,props.history?.seq,props.history?.editable,props.history?.requestFloor])
 
   useEffect(()=>{port.current?.postMessage({type:'headingBaseline',...props.headingBaseline})},[props.headingBaseline?.rev,props.headingBaseline?.text])
+  useEffect(()=>{port.current?.postMessage({type:'blockOptions',enabled:props.blockEditing===true})},[props.blockEditing])
   useEffect(()=>{port.current?.postMessage({type:'headingOptions',show:props.showHeadingActions!==false,busy:!!props.headingActionsBusy})},[props.showHeadingActions,props.headingActionsBusy])
 
   // A host dialog can restore the sandbox frame, but not its inner button.
@@ -300,6 +303,7 @@ function IsolatedEditor(props: EditorProps) {
         writingOptions()
         client.postMessage(appearance(current))
         client.postMessage({type:'headingBaseline',...current.headingBaseline})
+        client.postMessage({type:'blockOptions',enabled:current.blockEditing===true})
         client.postMessage({type:'headingOptions',show:current.showHeadingActions!==false,busy:!!current.headingActionsBusy})
         sendAuthority()
         if(contextWatch.current)client.postMessage({type:'contextWatch',id:contextWatch.current})
@@ -308,6 +312,12 @@ function IsolatedEditor(props: EditorProps) {
       if (port.current !== client) return
       if(imageCopy.command(data,current.docId))return
       switch (data?.type) {
+        case 'copyIntent': {
+          const domain=current.getHistorySnapshot?.().domain??current.history?.domain
+          if(frameRef.current?.contentWindow===target&&typeof data.domain==='string'&&data.domain===domain)
+            current.onCopyIntent?.()
+          return
+        }
         case 'contextPointer': {
           const frame=frameRef.current,{id,x,y,buttons,time}=data
           if(contextWatch.current&&id===contextWatch.current&&frame?.contentWindow===target&&

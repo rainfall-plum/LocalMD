@@ -1,4 +1,5 @@
 import type {EditMode} from './edit-context'
+import {simpleGapHistorySource} from './block-gap-proof'
 import {structuredSelectionMap,structuredPointOffset,structuredSourcePoint,structuredSelectionAllowed,structuredListSelectionAllowed} from './history-selection-structured'
 import {captureFenceSelectionWitness,proveFenceSelectionProjection,restoreFenceSelectionWitness} from './history-selection-fence'
 import {captureBlockSelectionWitness,proveBlockSelectionProjection,restoreBlockSelectionWitness} from './history-selection-blocks'
@@ -15,9 +16,9 @@ type Point={node:Node;offset:number}
 // agree with the source, not a guessed nth text match. A duplicate paragraph
 // can be identified by this structural correspondence. Never normalize
 // Markdown delimiters, a painted/hidden node, inline syntax, or source spaces.
-function plainBlocks(pane:HTMLElement|DocumentFragment,source:string,live=true):PlainBlock[]|undefined{
+function plainBlocks(pane:HTMLElement|DocumentFragment,source:string,live=true,allowGapHistory=false):PlainBlock[]|undefined{
  if(source.length>MAX_LENGTH || pane.children.length>MAX_BLOCKS || live&&!(pane instanceof HTMLElement&&pane.isContentEditable))return
- const result:PlainBlock[]=[];let at=0,nodes=0,units=0
+ const result:PlainBlock[]=[];let at=0,nodes=0,units=0,unusualGap=false
  for(const child of pane.childNodes){
   if(++nodes>MAX_NODES||!(child instanceof HTMLElement)||live&&!child.isContentEditable||child.getAttribute('data-block')!=='0')return
   const paragraph=child instanceof HTMLParagraphElement,heading=/^H[1-6]$/.test(child.tagName)
@@ -42,12 +43,26 @@ function plainBlocks(pane:HTMLElement|DocumentFragment,source:string,live=true):
    else return
   }
   if(/[\u200b\r]/.test(text)||text.startsWith('\n')||text.endsWith('\n'))return
-  if(result.length&&source.slice(at,at+2)!=='\n\n')return
-  if(result.length)at+=2
+  if(result.length){
+   // An empty line *between* complete nonempty root blocks has no
+   // selectable character. Keep the full source offset (never count it in
+   // an adjacent paragraph). A single LF between two P nodes is a soft
+   // break and must never prove two independent paragraphs.
+   if(!allowGapHistory){
+    if(source.slice(at,at+2)!=='\n\n')return
+    at+=2
+   }else if(source[at]==='\n'&&source[at+1]==='\n'&&source[at+2]!=='\n')at+=2
+   else{
+    if(source.length>16*1024)return
+    const gap=at;while(source.charCodeAt(at)===10)at++
+    if(at-gap<(paragraph&&result[result.length-1].paragraph?2:1))return
+    unusualGap=true
+   }
+  }
   if(source.slice(at,at+marker.length+text.length)!==marker+text)return
   result.push({el:child,start:at+marker.length,text,paragraph});at+=marker.length+text.length
  }
- if(!result.length)return
+ if(!result.length||unusualGap&&!simpleGapHistorySource(source,result.length))return
  // Empty rows cannot be unambiguously reconstructed from arbitrary blank
  // LF runs. Allow only the single empty document (with its exact source).
  if(result.some(x=>!x.text)&&(result.length!==1||source!==''))return
@@ -79,7 +94,7 @@ function sourcePoint(blocks:readonly PlainBlock[],at:number):Point|undefined{
 }
 /** Only read a selection owned by the active editor. Event owner checks also
  * live at the call site; a native toolbar field can leave a stale Range. */
-export function captureSelectionWitness(mode:EditMode,pane:HTMLElement,source:string,requireActive=true):SelectionWitness{
+export function captureSelectionWitness(mode:EditMode,pane:HTMLElement,source:string,requireActive=true,allowGapHistory=false):SelectionWitness{
  // A larger source can never pass the existing cross-mount target proof,
  // including SV. Decline before touching DOM/Selection or recording a
  // useless full-source shadow delta; the native history owner is unchanged.
@@ -101,7 +116,7 @@ export function captureSelectionWitness(mode:EditMode,pane:HTMLElement,source:st
  if(source===''&&pane.childNodes.length===0&&pane.isContentEditable){
   return s.anchorNode===pane&&s.focusNode===pane&&s.anchorOffset===0&&s.focusOffset===0?{kind:'source',mode,anchor:0,focus:0}:unknown(mode)
  }
- const blocks=plainBlocks(pane,source)
+ const blocks=plainBlocks(pane,source,true,allowGapHistory)
  if(!blocks){
   // Each owner must prove its entire ordered source projection; an
   // unsupported mixed document is still a barrier, not a guessed map.
@@ -148,7 +163,7 @@ export function restoreListSelectionWitness(mode:EditMode,pane:HTMLElement,sourc
 }
 /** Prove every source endpoint maps uniquely in the target before moving
  * focus or changing selection. Caller has already proven current domain. */
-export function restoreSelectionWitness(mode:EditMode,pane:HTMLElement,source:string,selection:SelectionWitness):boolean{
+export function restoreSelectionWitness(mode:EditMode,pane:HTMLElement,source:string,selection:SelectionWitness,allowGapHistory=false):boolean{
  if(source.length>MAX_LENGTH)return false
  if(!pane.isConnected||selection.kind!=='source'||!boundary(source,selection.anchor)||!boundary(source,selection.focus))return false
  const {anchor,focus}=selection
@@ -162,7 +177,7 @@ export function restoreSelectionWitness(mode:EditMode,pane:HTMLElement,source:st
   pane.focus({preventScroll:true});s.collapse(pane,0)
   return s.anchorNode===pane&&s.focusNode===pane&&s.anchorOffset===0&&s.focusOffset===0
  }
- const blocks=plainBlocks(pane,source)
+ const blocks=plainBlocks(pane,source,true,allowGapHistory)
  if(!blocks)return pane.querySelector(':scope > ul,:scope > ol')&&restoreStructuredSelection(mode,pane,source,selection,false)||
    restoreFenceSelectionWitness(mode,pane,source,selection)||restoreBlockSelectionWitness(mode,pane,source,selection)
  if(blocks.some(b=>!b.paragraph&&b.start>=Math.min(anchor,focus)&&b.start<=Math.max(anchor,focus)))return false
@@ -173,14 +188,14 @@ export function restoreSelectionWitness(mode:EditMode,pane:HTMLElement,source:st
 }
 // Off-DOM target proof, once per cross-mount command, never on every input.
 // The inert template does not load resources or install live event handlers.
-export function proveSelectionProjection(mode:EditMode,source:string,selection:SelectionWitness,project?:()=>string):boolean{
+export function proveSelectionProjection(mode:EditMode,source:string,selection:SelectionWitness,project?:()=>string,allowGapHistory=false):boolean{
  if(selection.kind!=='source'||source.length>MAX_LENGTH||!boundary(source,selection.anchor)||!boundary(source,selection.focus))return false
  if(mode==='sv')return true
  if(!project)return false
  const markup=project();if(typeof markup!=='string'||markup.length>4*MAX_LENGTH)return false
  const template=document.createElement('template');template.innerHTML=markup
  if(source===''&&selection.anchor===0&&selection.focus===0&&template.content.childNodes.length===0)return true
- const blocks=plainBlocks(template.content,source,false)
+ const blocks=plainBlocks(template.content,source,false,allowGapHistory)
  if(blocks)return !blocks.some(b=>!b.paragraph&&b.start>=Math.min(selection.anchor,selection.focus)&&b.start<=Math.max(selection.anchor,selection.focus))&&!!sourcePoint(blocks,selection.anchor)&&!!sourcePoint(blocks,selection.focus)
  const map=structuredSelectionMap(template.content,source,mode,false)
  if(map&&structuredSelectionAllowed(map,selection.anchor,selection.focus)&&structuredSourcePoint(map,selection.anchor)&&structuredSourcePoint(map,selection.focus))return true

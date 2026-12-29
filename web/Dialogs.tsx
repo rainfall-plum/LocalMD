@@ -6,7 +6,8 @@ import { imageTargets, replaceImage } from './imageRefs'
 import { useGalleryImages } from './useGalleryImages'
 import { checkpointEditor } from './BufferDoc'
 import { type BufferDoc, workspace as ws } from './workspace'
-import { CopyPath, copyValue, nativePath } from './filePaths'
+import { CopyPath, nativePath } from './filePaths'
+import { copyDocumentMarkdown } from './documentCopy'
 
 import SettingsPane, { type WorkspacePreferences } from './SettingsPane'
 import './dialogs.css'
@@ -472,7 +473,7 @@ export default function Dialogs({ preferences,onNavigate }: { preferences: Works
 }
 
 export function Copy({ doc }: { doc: BufferDoc }) {
-  return <button className="text-button" onClick={() => void copyValue(doc.text, { success: '已复制正文' })}><CopyIcon size={14} /> 复制正文</button>
+  return <button className="text-button" onClick={() => void copyDocumentMarkdown(doc)}><CopyIcon size={14} /> 复制正文</button>
 }
 
 export function DocumentInfo({ doc, onDismiss }: { doc: BufferDoc; onDismiss: () => void }) {

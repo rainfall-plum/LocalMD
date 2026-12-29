@@ -17,6 +17,8 @@ const required = [
   'ime-paste-owner.browser', 's3-cross-owner-sequence.browser', 's3-nested-table-source.browser',
   'ast-cache-contract.browser', 's4-source-list-proof.browser', 'heading-source-proof.browser', 's4-source-fidelity-contract.browser',
   'empty-task-preservation.browser', 'empty-task-tab-contract.browser', 'empty-task-workflows.browser',
+  'block-controls.browser', 'block-slash.browser', 'block-gap-proof-check', 'block-gap-normalization.browser',
+  'block-portable-host.browser', 'portable-copy.browser',
 ].map(name => `node tests/${name}.mjs`).concat('node tests/list-tab-contract.browser.mjs','node tests/s5-history-release-gate.mjs')
 
 // These scripts are deliberately plain fail-fast npm chains, not general shell programs.

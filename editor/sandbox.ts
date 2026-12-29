@@ -1,3 +1,5 @@
+import {installBlockControls} from './block-controls'
+import {proveParagraphGapProjection} from './block-gap-proof'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
 import {normalizeTaskHome} from './list-keyboard'
 import {prepareRichFidelity,planPlainHardBreak,pendingIRInline,stripPendingInline,pendingFormatAttr} from './rich-inline-fidelity'
@@ -123,7 +125,7 @@ const commandAstCache=new AstViewCache()
 // The iframe is scoped to one document. Never eagerly parse an ordinary input.
 function adoptSource(next:string){
   if(next===source)return
-  source=next;sourceRevision++;commandAstCache.invalidate()
+  source=next;sourceRevision++;commandAstCache.invalidate();blockControls.reset()
 }
 let reading = false
 // Keep the live editor, its source, selection and undo stack. Use the same
@@ -573,7 +575,7 @@ function historySelection(){
   // selection. A focused native field, by contrast, owns a different caret.
   const active=document.activeElement
   return pane&&(active===pane||!document.hasFocus()&&(active===pane||active===document.body))?
-    captureSelectionWitness(mode,pane,source,false):{kind:'unknown' as const,mode}
+    captureSelectionWitness(mode,pane,source,false,allowMarkdownConversion):{kind:'unknown' as const,mode}
 }
 function historyEditable(){
   return !!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing&&!historyReplay
@@ -675,7 +677,7 @@ function historyBoundary(owner:object,direction:NativeHistoryDirection,state:Nat
   const priorTask=emptyTaskProofFailed,priorSerialize=emptyTaskSerializationUnsafe
   let proved=false
   try{
-    proved=proveSelectionProjection(mode,plan.source,plan.selection,()=>mode==='ir'?editor!.vditor.lute.Md2VditorIRDOM(plan.source):editor!.vditor.lute.Md2VditorDOM(plan.source))
+    proved=proveSelectionProjection(mode,plan.source,plan.selection,()=>mode==='ir'?editor!.vditor.lute.Md2VditorIRDOM(plan.source):editor!.vditor.lute.Md2VditorDOM(plan.source),allowMarkdownConversion)
   }catch{}finally{emptyTaskProofFailed=priorTask;emptyTaskSerializationUnsafe=priorSerialize}
   if(!proved){
     historyShadow.abortReplay(plan);editor?.tip('\u65e0\u6cd5\u786e\u8ba4\u6b64\u6a21\u5f0f\u7684\u5386\u53f2\u9009\u533a\uff0c\u539f\u6587\u672a\u4fee\u6539\u3002',3600);return
@@ -793,8 +795,127 @@ function runHeadingAction(action:HeadingAction){
     current.tip('已调整 '+result.changed+' 个标题'+note,2500)
   }catch(e){rollback?.();current.tip(e instanceof Error?e.message:String(e),4200)}
 }
+// Block gestures are opt-in. The host keeps its existing lease, dirty and
+// history owners; this adapter never trusts the overlay's selection as a write.
+const blockEditable=()=>historyEditable()&&!navigationHold&&historyAuthority?.editable===true
+// Isolated preview operations must not poison the live task-list writer's
+// protection flags. The original wrappers intentionally share those flags.
+function blockProjection<T>(read:()=>T):T|undefined{
+  const task=emptyTaskProofFailed,serial=emptyTaskSerializationUnsafe
+  if(task||serial)return
+  try{const result=read();return !emptyTaskProofFailed&&!emptyTaskSerializationUnsafe?result:undefined}
+  catch{return}
+  finally{emptyTaskProofFailed=task;emptyTaskSerializationUnsafe=serial}
+}
+const blockControls=installBlockControls(root,{
+  current:blockEditable,visible:()=>historyEditable()&&!navigationHold&&!!historyAuthority,pane:()=>editor?.vditor[mode]?.element,
+  notice:message=>editor?.tip(message,3300),
+  sample(){
+    if(!editor||!blockEditable())return
+    if(mode==='sv'&&source.includes('\r')){editor.tip('此文档含特殊换行，块操作未改动原文。',3000);return}
+    flush()
+    if(!blockEditable())return
+    const v=editor.vditor
+    return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,pane:v[mode]!.element,render:md=>v.lute.RenderJSON(md)}
+  },
+  index(node,model){
+    if(!editor||mode==='sv'||source!==model.source||sourceRevision!==model.revision)return
+    const v=editor.vditor,pane=v[mode]!.element
+    if(node.parentElement!==pane||pane.children.length!==model.blocks.length)return
+    const i=Array.prototype.indexOf.call(pane.children,node) as number,b=model.blocks[i]
+    if(!b)return
+    // Gesture hit is geometric, identity is not: verify the raw source block
+    // against that exact rendered sibling, never search the source for a label.
+    const parsed=blockProjection(()=>mode==='ir'?v.lute.VditorIRDOM2Md(node.outerHTML):v.lute.VditorDOM2Md(node.outerHTML))
+    if(parsed!==undefined&&parsed.replace(/\n+$/,'')===source.slice(b.start,b.end).replace(/\n+$/,''))return i
+  },
+  apply(owner,plan){
+    if(!editor||!blockEditable()||source!==plan.baseText||sourceRevision!==plan.baseRevision||
+      epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||owner.pane!==editor.vditor[mode]?.element)return false
+    const current=editor,v=current.vditor,pane=owner.pane,prior=source,next=plan.expectedText
+    const exact=()=>!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe
+    // Match getMarkdown + the persisted terminal LF policy before touching
+    // the live view. No aliases may silently map the expected text elsewhere.
+    const seen=text(),resolve=(value:string)=>headingAliases.get(value)??(openingConversion?.normalized===value?openingConversion.original:value)
+    if(!exact()||resolve(next)!==next)return false
+    let write=next,normalized=false,focusAfter=Math.min(plan.start,next.length)
+    if(mode!=='sv'){
+      if(tableLayout?.records.length||foldLayout.length)return false
+      const projected=blockProjection(()=>{
+        const html=mode==='ir'?v.lute.Md2VditorIRDOM(next):v.lute.Md2VditorDOM(next)
+        const md=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
+        return md.replace(/\n+$/,'')+(prior.match(/\n+$/)?.[0]??'')
+      })
+      if(seen!==prior||projected!==next){
+        // Narrow exception for an explicitly opted-in document. A recorded
+        // opening alias must already account for any noncanonical live input;
+        // never adopt an arbitrary DOM reading as the current source.
+        if(!allowMarkdownConversion||projected===undefined||resolve(seen)!==prior||
+          resolve(projected)!==projected||projected===seen)return false
+        if(seen!==prior&&(openingConversion?.original!==prior||openingConversion.normalized!==seen||
+          !proveParagraphGapProjection(prior,seen,{start:plan.start,end:plan.end},owner.render)))return false
+        if(projected!==next){
+          const w=proveParagraphGapProjection(next,projected,{start:plan.start,end:plan.start+plan.replacement.length},owner.render)
+          const mapped=w?.project(focusAfter)
+          if(mapped===undefined)return false
+          focusAfter=mapped
+        }
+        write=projected
+        // Pre-prove both history endpoints against the active dialect. A
+        // visually equivalent heading need not have a provable caret.
+        const toDom=(md:string)=>mode==='ir'?v.lute.Md2VditorIRDOM(md):v.lute.Md2VditorDOM(md)
+        const proved=(md:string,at:number)=>blockProjection(()=>proveSelectionProjection(mode,md,
+          {kind:'source',mode,anchor:at,focus:at},()=>toDom(md),true))===true
+        if(!proved(prior,plan.start)||!proved(write,focusAfter))return false
+        normalized=true
+      }
+    }else if(seen!==prior||!(pane instanceof HTMLTextAreaElement)||pane.value!==prior||next.includes('\r'))return false
+    const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean;localHistoryState?:(mode:Mode)=>NativeHistoryState;addToUndoStack:(owner:typeof v,origin?:'pending'|'explicit')=>void}
+    const mark=()=>{undo.takePending?.(mode);undo.addToUndoStack(v)}
+    const stable=()=>editor===current&&blockEditable()&&epoch===owner.epoch&&mode===owner.mode&&source===prior&&sourceRevision===owner.revision&&historyAuthority?.domain===owner.domain
+    if(!stable())return false
+    const scroll=pane.scrollTop
+    const focusAt=(md:string,offset:number)=>{
+      const at=Math.min(offset,md.length)
+      if(restoreSelectionWitness(mode,pane,md,{kind:'source',mode,anchor:at,focus:at},normalized))return true
+      pane.focus({preventScroll:true});return false
+    }
+    // Settle only the pending native typing group (same protocol as list Tab).
+    // An unconditional before-snapshot after focusAt() creates a caret-only
+    // native step between consecutive block commands at different positions.
+    // Each accepted command must add one content step, not a second undo stop.
+    if(undo.takePending?.(mode)){undo.addToUndoStack(v,'pending');flush()}
+    if(!stable())return false
+    if(!focusAt(prior,plan.start)&&normalized)return false
+    captureHistory(pane)
+    if(!undo.localHistoryState?.(mode).current)mark() // only an unseeded native stack
+    // setValue(..., false) is the native method which preserves the previous
+    // undo stack. It schedules rendering but does not emit an input event.
+    try{
+      current.setValue(write,false)
+      if(text()!==write||!exact()||!stable()||resolve(write)!==write)throw Error('block projection')
+      if(!focusAt(write,focusAfter)&&normalized)throw Error('block caret')
+      pane.scrollTop=scroll
+      mark();flush();refreshHistory()
+      return source===write
+    }catch{
+      // In particular, do not publish a partially projected view to the
+      // host. Only roll back while this exact document is still the owner.
+      if(stable()){current.setValue(prior,false);undo.takePending?.(mode);focusAt(prior,plan.start);pane.scrollTop=scroll}
+      return false
+    }
+  }
+})
+// Forward only a real native clipboard gesture and the current authority.
+// The owner cancels its older conversion without modifying native copy,
+// selection, editor input, or history.
+for(const name of ['copy','cut'] as const)window.addEventListener(name,e=>{
+  if(e.isTrusted&&historyAuthority?.domain)channel?.postMessage({type:'copyIntent',domain:historyAuthority.domain})
+},true)
+window.addEventListener('copy',e=>blockControls.copyTo(e),true)
 function permissions() {
   if (!editor) return
+  blockControls.sync()
   if (readOnly || blocked || historyReplay || reading) clearPasteNotice()
   if (readOnly || blocked || historyReplay) {
     editor.disabled()
@@ -997,7 +1118,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
     if(nextAuthority)historyRequestId=Math.max(historyRequestId,nextAuthority.requestFloor)
     allowMarkdownConversion=state.allowMarkdownConversion===true
     if (readOnly !== nextReadOnly) { readOnly = nextReadOnly; permissions() }
-    if(permissionChanged)refreshHistory()
+    if(permissionChanged){refreshHistory();blockControls.sync()}
     return
   }
   // This is the exact, checkpointed change the gallery proposed. Do not
@@ -1034,6 +1155,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
       if(undo?.takePending?.(mode))undo.addToUndoStack(v,'pending')
     }
   }
+  blockControls.reset()
   // Accept a host-command history receipt only for this exact source,
   // same authority and sequence; arbitrary external content is still a
   // barrier. Checkpoint settled editor input before the host computed TOC.
@@ -1132,12 +1254,12 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
         current.scrollTop = ratio * Math.max(0, current.scrollHeight - current.clientHeight)
         loading = false
         if(reading)syncReader()
-        presentation.ready()
+        presentation.ready();blockControls.sync()
         nativePopovers.decorate()
         if(image&&state.value===image.next&&!forceAuthority&&!domainChanged&&!replay)editor.tip('图片引用已应用。当前文档无法无损记录这一步的撤销；请在分屏中核对后保存。',5200)
         nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||composing)
         if(replay&&replay.mode===mode&&!latestState&&historyEditable()){
-          if(!restoreSelectionWitness(mode,current,source,replay.plan.selection)){
+          if(!restoreSelectionWitness(mode,current,source,replay.plan.selection,allowMarkdownConversion)){
             historyShadow.barrier(historySource(),'unprovedMountedSelection')
             editor.tip('\u5df2\u5e94\u7528\u5386\u53f2\uff0c\u65e0\u6cd5\u786e\u8ba4\u5149\u6807\u4f4d\u7f6e\u3002',3600)
           }
@@ -1183,7 +1305,7 @@ function handleHistoryReceipt(data:HistoryReplayReceipt){
 const navigate=writing(root,data=>channel?.postMessage(data),
   ()=>!!editor&&!readOnly&&!blocked&&!reading&&!loading&&!composing,
   content=>{editor?.insertMD(content);flush()},()=>source,
-  value=>mode==='ir'?editor?.vditor.lute.Md2VditorIRDOM(value):editor?.vditor.lute.Md2VditorDOM(value))
+  value=>mode==='ir'?editor?.vditor.lute.Md2VditorIRDOM(value):editor?.vditor.lute.Md2VditorDOM(value),blockControls.actions)
 function handleEditorJump(data:Parameters<typeof navigate>[0]){
   if(loading||composing){pendingEditorJump=data;return}
   anchorJumpEpoch = data.anchor ? epoch : -1
@@ -1217,6 +1339,8 @@ window.addEventListener('message', e => {
         if(headingBaseline?.rev!==data.rev||headingBaseline?.text!==data.text)headingBaselineCache.baseline=undefined
         headingBaseline={rev:data.rev,text:data.text}
       }
+    }else if(data.type==='blockOptions'){
+      blockControls.setEnabled(data.enabled===true)
     }else if(data.type==='headingOptions'){
       headingActionsShown=data.show!==false;headingActionsBusy=!!data.busy
       nativePopovers.updateHeadingOptions(headingActionsShown,headingActionsBusy||blocked||readOnly||reading||loading||composing)
@@ -1263,7 +1387,7 @@ window.addEventListener('message', e => {
       reading=!!data.reading
       presentation.apply(data)
       refreshCodeColors()
-      if(changed){syncReader();refreshHistory()}
+      if(changed){syncReader();refreshHistory();blockControls.sync()}
     } else if (data.type === 'reply') {
       const item = pending.get(data.id)
       pending.delete(data.id)
@@ -1583,6 +1707,7 @@ for (const name of ['paste', 'drop'] as const) {
   window.addEventListener(name, (e: ClipboardEvent | DragEvent) => {
     // A popover textbox owns its native paste. A retained editor Selection is
     // not the target when the focused link/language field is handling Ctrl+V.
+    if(name==='drop'&&blockControls.drop(e as DragEvent))return
     nativeQuoteTarget=null
     const data = 'clipboardData' in e ? e.clipboardData : e.dataTransfer
     if (!data) return

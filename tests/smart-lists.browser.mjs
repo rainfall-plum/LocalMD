@@ -66,6 +66,10 @@ try{
    }
    };await place(c.text,c.offset)
    const getPos=()=>iframe().evaluate(()=>{if(document.activeElement instanceof HTMLTextAreaElement){const e=document.activeElement;return [e.value.slice(Math.max(0,e.selectionStart-12),e.selectionStart),e.value.slice(e.selectionEnd,e.selectionEnd+12)]}const s=getSelection(),n=s.anchorNode;return [n?.textContent?.slice(0,s.anchorOffset).replaceAll('\u200b',''),n?.textContent?.slice(s.anchorOffset).replaceAll('\u200b',''),s.isCollapsed,n?.parentElement?.tagName]})
+   if(m!=='sv'&&['nested-tail-enter','continuation-deep','continuation-fresh-strike'].includes(c.id)){
+     rec.firstClick=await getPos();assert(c.offset===c.text.length,'verified boundary fixture is label end');
+     await p.keyboard.press('End');const actual=await getPos();assert(actual[0]?.endsWith(c.text)&&actual[1]===''&&actual[2]===true,'real click + End establishes requested initial caret');
+   }
    rec.before=await getPos();assert(await scope.evaluate(e=>e.isContentEditable || (e instanceof HTMLTextAreaElement&&!e.readOnly)),'fixture not editable');if(process.env.LIST_DEBUG)rec.beforeDom=await scope.evaluate(e=>e.innerHTML)
    for(const key of c.keys){if(key.startsWith('at:')){const [,t,o]=key.split(':');await place(t,Number(o)||0)}else if(key.startsWith('tool:')){const tool=f.locator(`button[data-type="${key.slice(5)}"]`);if(!await tool.isVisible())await f.getByRole('button',{name:'更多格式',exact:true}).click();await tool.click()}else if(key==='copy-quote'){
     await p.keyboard.press('Control+c');rec.clipboard=await p.evaluate(()=>navigator.clipboard.readText())

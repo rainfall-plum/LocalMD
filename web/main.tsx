@@ -21,7 +21,8 @@ import Sidebar from './Sidebar'
 import { FileCaption, distinctParentLabels } from './navigationLabels'
 import Dialogs, { Copy } from './Dialogs'
 import { LayoutMenu } from './LayoutMenu'
-import { CopyPath, copyValue, nativePath } from './filePaths'
+import { beginCopyIntent, CopyPath, nativePath } from './filePaths'
+import { copyDocumentMarkdown } from './documentCopy'
 import { WorkspaceMenus } from './WorkspaceMenus'
 import { readPref, writePref, tryWritePref, asBool, asToolbar, type ToolbarMode } from './navPrefs'
 import { useTheme } from './theme'
@@ -175,7 +176,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const readonlyNote=holdingLocal?'磁盘文件超过大小限制。当前显示尚未写入原文件的本地内容。':warning||'当前文档只读'
   const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':access!=='edit'?readonlyNote:canTakeover?'当前标签只读：编辑权暂被占用，释放后会自动重新核对。':''
   const takeover=()=>{if(ws.active===doc && doc.canTakeover&&!large)ws.dialog('takeover')}
-  const copy=()=>{if(ws.active===doc)void copyValue(doc.text, { success: '已复制正文' })}
+  const copy=()=>{if(ws.active===doc)void copyDocumentMarkdown(doc)}
   const showHost=large||!!(warning&&!doc.text)||view.reading||view.toolbar==='hidden'
   return <>
     <Notices doc={doc} />
@@ -183,10 +184,10 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
     {note&&showHost&&<div className="owner-access-bar" aria-label="文档权限"><span>{note}</span><Copy doc={doc}/>{canTakeover&&<button type="button" className="text-button" onClick={takeover}>接管编辑</button>}</div>}
     <div className="editing">
       {large || (warning && !doc.text) ? <pre className="raw">{doc.text || warning}</pre> :
-        <Editor docId={doc.id} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href,doc.id)}
+        <Editor docId={doc.id} onCopyIntent={beginCopyIntent} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href,doc.id)}
           onFullSearch={()=>tools({action:'search'})} onExitMode={view.exitMode} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           allowMarkdownConversion={doc.allowMarkdownConversion}
-          nestedOrderedMarkers={ws.newOrderedMarkers} legacyOrderedMarkers={ws.legacyOrderedMarkers} showHeadingActions={ws.showHeadingActions} headingActionsBusy={doc.saving||doc.uploading>0||doc.composing}
+          blockEditing={ws.blockEditing} nestedOrderedMarkers={ws.newOrderedMarkers} legacyOrderedMarkers={ws.legacyOrderedMarkers} showHeadingActions={ws.showHeadingActions} headingActionsBusy={doc.saving||doc.uploading>0||doc.composing}
           headingBaseline={{rev:doc.disk.baseRev,text:doc.disk.text}}
           reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} documentWidthPercent={view.documentWidthPercent} onContentWidth={view.onContentWidth} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           takeoverOpen={ws.modal==='takeover' && ws.active===doc && !showHost} accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}

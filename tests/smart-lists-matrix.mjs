@@ -10,7 +10,8 @@ try{
 const p=await browser.newPage({viewport:{width:1300,height:800}}),html=await readFile((process.env.LOCALMD_EDITOR_OUT_DIR||'dist/web')+'/editor.html','utf8'),origin='http://127.0.0.1:17680'
 p.on('pageerror',e=>report.errors.push(e.message));p.setDefaultTimeout(5000)
 await p.route('**/*',r=>{if(r.request().url()===origin+'/')return r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'});if(r.request().url()===origin+'/editor.html')return r.fulfill({contentType:'text/html',body:html});report.errors.push('Unexpected '+r.request().url());return r.abort()})
-await p.addInitScript(()=>{window.keys=[];document.addEventListener('keydown',e=>window.keys.push([e.key,e.isTrusted]),true)})
+await p.context().grantPermissions(['clipboard-read','clipboard-write'],{origin});
+await p.addInitScript(()=>{window.keys=[];window.trustedPastes=[];document.addEventListener('keydown',e=>window.keys.push([e.key,e.isTrusted]),true);window.addEventListener('paste',e=>window.trustedPastes.push({trusted:e.isTrusted,text:e.clipboardData?.getData('text/plain')}),true)})
 await p.goto(origin)
 await p.evaluate(()=>{let frame=document.createElement('iframe');frame.sandbox='allow-scripts';frame.style.cssText='border:0;width:1200px;height:740px';frame.src='/editor.html';const ch=new MessageChannel;window.msg=[];window.post=(m)=>ch.port1.postMessage(m);ch.port1.onmessage=e=>window.msg.push(e.data);frame.onload=()=>frame.contentWindow.postMessage({type:'connect',challenge:'lists'},'*',[ch.port2]);document.body.append(frame)})
 await p.waitForFunction(()=>msg.some(x=>x.challenge==='lists'));let owner=p.frames().find(f=>f.url().endsWith('editor.html'))
@@ -27,7 +28,16 @@ await set(mode,raw);const el=owner.locator(mode==='sv'?'textarea.vditor-sv':'.vd
 const place=async(text,offset)=>el.evaluate((e,[text,o])=>{e.focus();if(e.tagName==='TEXTAREA'){let i=e.value.indexOf(text);e.setSelectionRange(i+o,i+o);return}let walk=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);for(let n=walk.nextNode();n;n=walk.nextNode()){let i=n.data.indexOf(text);if(i<0)continue;let r=document.createRange();r.setStart(n,i+o);r.collapse(true);let s=getSelection();s.removeAllRanges();s.addRange(r);return}throw Error('missing token')},[text,offset])
 await place(c.text,c.offset);await owner.evaluate(()=>window.keys=[])
 if(process.env.LIST_DEBUG)rec.before=await el.evaluate(e=>e.innerHTML)
-for(const k of c.keys){if(k.startsWith('at:')){const [,t,o]=k.split(':');await place(t,Number(o)||0)}else if(k.startsWith('tool:')){const tool=owner.locator(`button[data-type="${k.slice(5)}"]`);if(!await tool.isVisible())await owner.getByRole('button',{name:'更多格式',exact:true}).click();await tool.click()}else if(k.startsWith('type:'))await p.keyboard.type(k.slice(5));else if(k.startsWith('insert:'))await p.keyboard.insertText(k.slice(7));else await p.keyboard.press(k)}
+for(const k of c.keys){if(k.startsWith('at:')){const [,t,o]=k.split(':');await place(t,Number(o)||0)}else if(k.startsWith('tool:')){const tool=owner.locator(`button[data-type="${k.slice(5)}"]`);if(!await tool.isVisible())await owner.getByRole('button',{name:'更多格式',exact:true}).click();await tool.click()}else if(k.startsWith('type:'))await p.keyboard.type(k.slice(5));else if(k.startsWith('insert:'))await p.keyboard.insertText(k.slice(7));else if(k.startsWith('paste:')){
+ const value=k.slice(6);
+ await p.evaluate(text=>navigator.clipboard.writeText(text),value);
+ assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),value,'clipboard fixture contains exact source');
+ const before=await owner.evaluate(()=>trustedPastes.length);
+ await p.keyboard.press('Control+v');
+ await owner.waitForFunction(n=>trustedPastes.length===n+1,before);
+ rec.trustedPaste=await owner.evaluate(()=>trustedPastes.at(-1));
+ assert.equal(rec.trustedPaste.trusted,true,'trusted native paste');assert.equal(rec.trustedPaste.text,value,'native clipboard payload');
+}else await p.keyboard.press(k)}
 if(c.close){const visible=await owner.evaluate(()=>{let s=getSelection();return !!s.anchorNode?.parentElement?.getClientRects().length&&s.anchorNode.parentElement?.closest('[data-lmd-fold="closed"]')===null});assert(visible,'caret must stay visible after indenting into a closed fold')}
 if(process.env.LIST_DEBUG)rec.after=await el.evaluate(e=>e.innerHTML)
 const flush=async()=>{await p.evaluate(()=>{window.n=msg.filter(x=>x.type==='save').length});await p.keyboard.press('Control+s');await p.waitForFunction(()=>msg.filter(x=>x.type==='save').length>window.n,null,{timeout:1500});return await p.evaluate(()=>msg.filter(x=>x.type==='change').at(-1)?.value)??raw}

@@ -1,0 +1,179 @@
+// Revision-local UTF-16 coordinates in the canonical Markdown, NOT DOM
+// offsets or persistent IDs. Never rebuild this index on keydown/dragover.
+import {AST_VIEW_LIMITS,AstViewCache,type AstJsonObject,type RenderAstJson} from './ast-view'
+
+export interface BlockSpan {
+  readonly index:number; readonly start:number; readonly end:number
+  readonly type:string; readonly protected:boolean
+}
+export interface BlockModel {
+  readonly source:string; readonly revision:number; readonly blocks:readonly BlockSpan[]
+}
+export type BlockFailure={ok:false;reason:string}
+const fail=(reason:string):BlockFailure=>({ok:false,reason})
+export const BLOCK_LIMITS=Object.freeze({source:AST_VIEW_LIMITS.maxSourceLength,blocks:512,line:4096,lineWork:32*1024*1024,lines:4096})
+// Own the witnesses: callers may retain a model for selection, but cannot
+// manufacture one by splicing ranges together or mutating cached children.
+const witnesses=new WeakMap<BlockModel,readonly AstJsonObject[]>()
+export const blockWitnesses=(model:BlockModel)=>witnesses.get(model)
+function blockParseBudget(s:string):string|undefined{
+  if(s.length>BLOCK_LIMITS.source)return 'sourceBudget'
+  let lines=0,work=0
+  for(let start=0;start<s.length;){
+    const at=s.indexOf('\n',start),end=at<0?s.length:at,width=end-start
+    if(width>BLOCK_LIMITS.line||++lines>BLOCK_LIMITS.lines||(work+=width*width)>BLOCK_LIMITS.lineWork)return 'lineBudget'
+    start=end+1
+  }
+}
+export function readBlockNodes(source:string,revision:number,render:RenderAstJson):readonly AstJsonObject[]|undefined {
+  if(blockParseBudget(source))return
+  const result=new AstViewCache().resolve({source,sourceRevision:revision,docId:'block-command',dialect:'active-lute',dirty:false},render)
+  return result.kind==='ready'?result.view.root.children.map(n=>n.raw):undefined
+}
+export const sameBlockAst=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b)
+
+interface Line {text:string;start:number;end:number}
+interface Slice {start:number;end:number}
+const blank=(s:string)=>/^[ \t]*$/.test(s)
+const heading=(s:string)=>/^ {0,3}#{1,6}(?:[ \t]|$)/.test(s)
+const quote=(s:string)=>/^ {0,3}>/.test(s)
+const list=(s:string)=>/^ {0,3}(?:([*+-])|\d{1,9}([.)]))(?:[ \t]|$)/.exec(s)
+const fence=(s:string)=>/^ {0,3}(`{3,}|~{3,})/.exec(s)?.[1]
+const rule=(s:string)=>/^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(s)
+const def=(s:string)=>/^ {0,3}\[[^\]]+\]:/.test(s)
+const interrupter=(s:string)=>heading(s)||quote(s)||!!fence(s)||rule(s)||!!list(s)||/^ {0,3}<!--/.test(s)
+function linesOf(s:string):Line[]{
+  const lines:Line[]=[]
+  for(let i=0;i<s.length;){
+    const e=s.indexOf('\n',i),next=e<0?s.length:e
+    const end=next>i&&s.charCodeAt(next-1)===13?next-1:next
+    lines.push({text:s.slice(i,end),start:i,end});i=next+1
+  }
+  return lines
+}
+// This scanner only proposes slices. It cannot establish ownership by itself:
+// inserting witness paragraphs at the proposed boundaries must preserve every
+// original Lute subtree verbatim and place exactly one subtree in each slot.
+function propose(source:string,nodes:readonly AstJsonObject[]):Slice[]|undefined {
+  const lines=linesOf(source),out:Slice[]=[]
+  let i=0
+  const nextContent=(k:number)=>{while(k<lines.length&&blank(lines[k].text))k++;return k}
+  for(const node of nodes){
+    i=nextContent(i);if(i===lines.length)return
+    const start=i,first=lines[i++].text
+    switch(node.Type){
+      case 'NodeHeading':
+        if(node.HeadingSetext){while(i<lines.length&&!/^ {0,3}(?:=+|-+)[ \t]*$/.test(lines[i].text))i++;if(i===lines.length)return;i++}
+        break
+      case 'NodeThematicBreak':break
+      case 'NodeYamlFrontMatter':case 'NodeCodeBlock':case 'NodeMathBlock': {
+        const mark=node.Type==='NodeYamlFrontMatter'?'---':node.Type==='NodeMathBlock'?'$$':fence(first)
+        if(!mark){ // indented code; further separated indented lines are part of the same block
+          while(i<lines.length){const n=nextContent(i);if(n===lines.length||!/^(?: {4}|\t)/.test(lines[n].text))break;i=n+1}break
+        }
+        // Never claim an implicit EOF fence as a movable standalone unit.
+        let closed=false
+        while(i<lines.length){
+          const raw=lines[i++].text
+          const stripped=raw.replace(/^ {0,3}/,'').replace(/[ \t]+$/,'')
+          if(node.Type==='NodeCodeBlock'?stripped.length>=mark.length&&stripped.split('').every(c=>c===mark[0]):stripped===mark){closed=true;break}
+        }
+        if(!closed)return
+        break
+      }
+      case 'NodeList':{
+        const m=list(first);if(!m)return
+        const family=m[1]??m[2],indent=first.length-first.trimStart().length
+        // Lute emits separate top-level lists for task vs ordinary items even
+        // when their visible bullet is identical. The original AST owns the
+        // exact number of direct siblings. A differently indented nested list
+        // is never inferred to be a sibling from its marker text.
+        const items=Array.isArray(node.Children)?node.Children.length:0
+        let seen=1
+        while(i<lines.length){
+          const n=nextContent(i);if(n===lines.length)break
+          const t=lines[n].text,m2=list(t)
+          if(m2&&t.length-t.trimStart().length<=indent){
+            if((m2[1]??m2[2])!==family||seen>=items||rule(t))break
+            seen++;i=n+1;continue
+          }
+          if(/^(?: {2,}|\t)/.test(t)||n===i&&!m2&&!interrupter(t)&&!def(t)){i=n+1;continue}
+          break
+        }
+        break
+      }
+      case 'NodeBlockquote':
+        while(i<lines.length&&!blank(lines[i].text)&&(quote(lines[i].text)||!interrupter(lines[i].text)))i++
+        break
+      case 'NodeTable':
+        while(i<lines.length&&!blank(lines[i].text)&&lines[i].text.includes('|'))i++
+        break
+      case 'NodeLinkRefDefBlock':
+        while(i<lines.length&&def(lines[i].text))i++
+        break
+      case 'NodeHTMLBlock':
+        if(/^ {0,3}<!--/.test(first)){if(!first.includes('-->'))while(i<lines.length&&!lines[i++].text.includes('-->')){/* comment */}}
+        else while(i<lines.length&&!blank(lines[i].text))i++
+        break
+      default:
+        while(i<lines.length&&!blank(lines[i].text)&&!interrupter(lines[i].text)&&!def(lines[i].text))i++
+        break
+    }
+    out.push({start:lines[start].start,end:lines[i-1].end})
+  }
+  return nextContent(i)===lines.length?out:undefined
+}
+const eligible=new Set(['NodeParagraph','NodeHeading','NodeList','NodeTable','NodeBlockquote','NodeCodeBlock','NodeThematicBreak'])
+export function buildBlockModel(source:string,revision:number,render:RenderAstJson):{ok:true;model:BlockModel}|BlockFailure{
+  if(!Number.isSafeInteger(revision)||revision<0||typeof source!=='string')return fail('invalidSnapshot')
+  const budget=blockParseBudget(source);if(budget)return fail(budget)
+  if(/\r(?!\n)|\0/.test(source))return fail('unsupportedSource')
+  const nodes=readBlockNodes(source,revision,render)
+  if(!nodes)return fail('astUnavailable')
+  if(nodes.length>BLOCK_LIMITS.blocks)return fail('blockBudget')
+  const slices=propose(source,nodes)
+  if(!slices||slices.length!==nodes.length)return fail('unprovenBoundaries')
+  if(slices.length>1){
+    let marker='LOCALMDBLOCKBOUNDARY'
+    while(source.includes(marker)){if(marker.length>=32)return fail('markerCollision');marker+='X'}
+    const marked=source.slice(0,slices[0].start)+slices.map(s=>source.slice(s.start,s.end)).join('\n\n'+marker+'\n\n')+
+      source.slice(slices.at(-1)!.end)
+    const proved=readBlockNodes(marked,revision,render)
+    const sentinel={Type:'NodeParagraph',Children:[{Type:'NodeText',Data:marker}]}
+    if(!proved||proved.length!==2*nodes.length-1||nodes.some((n,j)=>!sameBlockAst(n,proved[2*j])||
+      j>0&&!sameBlockAst(sentinel,proved[2*j-1])))return fail('unprovenBoundaries')
+  }
+  // Generated index files are managed as a whole. TOC regions are protected
+  // across multiple root nodes; an unmatched closing marker is also unsafe.
+  const managed=/^\uFEFF?<!-- localmd:directory-index-v\d+\b/.test(source)
+  // A BOM or TOML frontmatter may change the parser's interpretation of a
+  // metadata wrapper. Do not treat an apparently ordinary paragraph inside
+  // that wrapper as editable, even if its Lute subtree is a paragraph.
+  const preamble=/^\uFEFF?(---|\+\+\+)[ \t]*\r?\n/.exec(source)
+  let preambleEnd=0
+  if(preamble){
+    const lines=linesOf(source);preambleEnd=lines[0].end
+    for(let i=1;i<lines.length;i++){
+      if(lines[i].text.trim()===preamble[1]||(preamble[1]==='---'&&lines[i].text.trim()==='...')){
+        preambleEnd=lines[i].end;break
+      }
+    }
+  }
+  let toc=false,broken=false
+  const blocks=slices.map((s,j)=>{
+    const raw=source.slice(s.start,s.end),type=String(nodes[j].Type)
+    const opens=type==='NodeHTMLBlock'&&/<!--\s*localmd:toc:start\s*-->/.test(raw)
+    const closes=type==='NodeHTMLBlock'&&/<!--\s*localmd:toc:end\s*-->/.test(raw)
+    if(opens&&toc||closes&&!toc&&!opens)broken=true
+    if(opens)toc=true
+    const protectedBlock=managed||toc||s.start<preambleEnd||!eligible.has(type)||raw.includes('\uFEFF')||
+      type!=='NodeCodeBlock'&&(/<!--\s*localmd:|`lmd:toggle`|<(?:details|summary)\b/i.test(raw)||
+        /"Type":"(?:NodeLinkRefDefBlock|NodeFootnotesDefBlock)"/.test(JSON.stringify(nodes[j])))
+    if(closes)toc=false
+    return Object.freeze({...s,index:j,type,protected:protectedBlock})
+  })
+  if(broken||toc)return fail('unbalancedManagedRegion')
+  const model=Object.freeze({source,revision,blocks:Object.freeze(blocks)})
+  witnesses.set(model,Object.freeze(nodes))
+  return {ok:true,model}
+}

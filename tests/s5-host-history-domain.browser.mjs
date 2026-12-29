@@ -102,7 +102,7 @@ try{
  await open(A,'Owner.md');const ownerState=await ready(A),domain=ownerState.domain
  let next=initial+'\nS5 history result.\n',id=++serial
  const receipt=await draft(A,owner,next,()=>command(A,domain,initial,next,id))
- assert.deepEqual(receipt,{type:'historyReceipt',domain,seq:ownerState.seq+1,editable:true,requestFloor:id,requestId:id,accepted:true,text:next})
+ assert.deepEqual(receipt,{type:'historyReceipt',domain,seq:ownerState.seq+1,editable:true,requestFloor:id,requestId:id,accepted:true,text:next,toc:undefined,imageReference:undefined})
  assert.deepEqual(await fs.readFile(file),enc(initial));assert.equal(writes(owner),0)
  const replay=await command(A,domain,next,next+'duplicate',id)
  assert.equal(replay.accepted,false);assert.equal(replay.reason,'duplicate-request');assert.equal(replay.seq,receipt.seq)

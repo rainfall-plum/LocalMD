@@ -1,7 +1,7 @@
 import { documentHeadings, resolveHeading, revealHeading } from './document-anchors'
 
 import {websiteAddress} from '../shared/websiteAddress'
-import { installSlashCommands } from './slash-commands'
+import { installSlashCommands, type SlashBlockActions } from './slash-commands'
 import { clearSearchMatch, revealSearchMatch } from './search-position'
 
 export function spreadsheet(value:string){
@@ -13,8 +13,8 @@ export function spreadsheet(value:string){
   return cells.map(row=>'| '+row.map(v=>v.replace(/[\\|*_<>\[\]\x60]/g,'\\$&')).join(' | ')+' |').join('\n')
 }
 
-export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>boolean,insert:(s:string)=>void,source:()=>string,renderRich:(value:string)=>string|undefined){
-  installSlashCommands(root,canEdit,insert)
+export function writing(root:HTMLElement,send:(event:object)=>void,canEdit:()=>boolean,insert:(s:string)=>void,source:()=>string,renderRich:(value:string)=>string|undefined,blocks?:SlashBlockActions){
+  installSlashCommands(root,canEdit,insert,blocks)
   for(const type of ['pointerdown','keydown','beforeinput'] as const)root.addEventListener(type,clearSearchMatch,true)
   window.addEventListener('keydown',e=>{
     if(!e.isComposing && !(e.target instanceof Element && e.target.closest('.lmd-slash')) && (e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==='f'){

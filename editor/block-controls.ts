@@ -1,0 +1,275 @@
+// UI lives outside the editable pane. A row number is scoped to one exact
+// source/permission snapshot, never a permanent document or DOM node ID.
+import {buildBlockModel,type BlockModel} from './block-model'
+import {planBlockTransaction} from './block-transaction'
+import {exportPortableMarkdown,portableWarningText} from '../shared/portableMarkdown'
+type Command=Parameters<typeof planBlockTransaction>[2]
+type Plan=Extract<ReturnType<typeof planBlockTransaction>,{kind:'edit'}>
+type Owner={source:string; revision:number;epoch:number;domain:string;mode:'wysiwyg'|'ir'|'sv';pane:HTMLElement;render:(md:string)=>string}
+export type BlockControlsOwner={
+  current:()=>boolean; visible:()=>boolean; sample:()=>Owner|undefined
+  pane:()=>HTMLElement|undefined
+  index:(node:Element,model:BlockModel)=>number|undefined
+  apply:(owner:Owner,plan:Plan)=>boolean
+  notice:(text:string)=>void
+}
+function button(label:string,caption=label){
+  const b=document.createElement('button');b.type='button';b.textContent=caption;b.setAttribute('aria-label',label);return b
+}
+const names:Record<string,string>={NodeHeading:'标题',NodeParagraph:'段落',NodeList:'列表',NodeBlockquote:'引用',NodeCodeBlock:'代码',NodeTable:'表格',NodeThematicBreak:'分隔线'}
+export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
+  const launch=button('块操作','块操作'),grip=button('选择或拖动此块','⠿'),panel=document.createElement('section')
+  launch.className='lmd-block-launch';launch.title='块操作（Alt+Shift+B）';launch.setAttribute('aria-expanded','false')
+  grip.className='lmd-block-grip';grip.draggable=true;grip.title='选择或拖动此块';grip.hidden=true
+  panel.className='lmd-block-panel';panel.hidden=true;panel.setAttribute('role','dialog');panel.setAttribute('aria-label','块操作')
+  const head=document.createElement('header'),title=document.createElement('strong'),dismiss=button('关闭块操作','×')
+  title.textContent='块操作';head.append(title,dismiss)
+  const help=document.createElement('small');help.textContent='Shift 可连续选择；拖动可调整顺序。'
+  const rows=document.createElement('div');rows.className='lmd-block-rows';rows.setAttribute('role','listbox');rows.setAttribute('aria-label','文档块');rows.setAttribute('aria-multiselectable','true')
+  const ops=document.createElement('div');ops.className='lmd-block-actions'
+  const marker=document.createElement('div');marker.className='lmd-block-drop';marker.hidden=true
+  panel.append(head,help,rows,ops);document.body.append(panel,grip,marker)
+  let enabled=false,listeners:AbortController|undefined,owner:Owner|undefined,model:BlockModel|undefined
+  let anchor=0,focus=0,hover:Element|undefined,drag=false,before:number|undefined
+  let opener:HTMLElement|undefined,rangePress:Element|undefined
+  const same=(a:Owner,b:Owner)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
+  const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
+  const active=()=>enabled&&host.current()
+  const visible=()=>enabled&&host.visible()
+  function stopDrag(){drag=false;before=undefined;marker.hidden=true;rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
+  function reset(restore=false){
+    if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
+    const back=opener;opener=undefined;rangePress=undefined;owner=undefined;model=undefined;hover=undefined
+    if(typeof Highlight!=='undefined'&&CSS.highlights)CSS.highlights.delete('lmd-selected-blocks')
+    stopDrag();panel.hidden=true;rows.replaceChildren();grip.hidden=true;launch.setAttribute('aria-expanded','false')
+    launch.disabled=!active()
+    if(restore&&visible())(back?.isConnected&&!back.hidden&&!launch.disabled?back:host.pane())?.focus({preventScroll:true})
+  }
+  function sample(){
+    const next=active()?host.sample():undefined
+    if(!next)return
+    if(owner&&model&&same(owner,next))return true
+    const parsed=buildBlockModel(next.source,next.revision,next.render)
+    if(!parsed.ok){host.notice(parsed.reason.toLowerCase().includes('budget')?'文档超出块操作处理范围，仍可正常编辑。':'当前文档无法安全分块，原文未修改。');return}
+    owner=next;model=parsed.model;return true
+  }
+  function fresh(){
+    if(!owner||!model||!active())return false
+    // Settling native input can synchronously invalidate and reset this panel.
+    const previous=owner,live=host.sample()
+    if(!live||owner!==previous||!same(previous,live)){reset();host.notice('文档已变化，请重新选择内容块。');return false}
+    return true
+  }
+  function select(index:number,extend=false,moveFocus=true){
+    if(!model||index<0||index>=model.blocks.length)return
+    if(!extend)anchor=index
+    focus=index
+    const {first,last}=bounds()
+    if(!panel.hidden&&owner?.mode!=='sv'&&typeof Highlight!=='undefined'&&CSS.highlights){
+      CSS.highlights.delete('lmd-selected-blocks')
+      const a=owner?.pane.children[first],b=owner?.pane.children[last]
+      if(a&&b&&host.index(a,model)===first&&(a===b||host.index(b,model)===last)){
+        const range=document.createRange();range.setStartBefore(a);range.setEndAfter(b)
+        CSS.highlights.set('lmd-selected-blocks',new Highlight(range))
+      }
+    }
+    for(const item of Array.from(rows.children)){
+      const b=item as HTMLButtonElement, i=Number(b.dataset.index)
+      b.setAttribute('aria-selected',String(i>=first&&i<=last));b.tabIndex=i===focus?0:-1
+      if(i===focus&&moveFocus)b.focus({preventScroll:true})
+    }
+    if(moveFocus)(rows.children[focus] as HTMLElement)?.scrollIntoView({block:'nearest'})
+    syncActions()
+  }
+  function syncActions(){
+    const {first,last}=bounds()
+    const paused=!active()
+    panel.setAttribute('aria-busy',String(paused))
+    help.textContent=paused?'正在确认文档状态，暂不能执行块操作。':'Shift 可连续选择；拖动可调整顺序。'
+    copy.disabled=copyRaw.disabled=paused||!model
+    const selected=model?.blocks.slice(first,last+1)??[]
+    const guarded=paused||!selected.length||selected.some(b=>b.protected)
+    del.disabled=dup.disabled=guarded
+    up.disabled=guarded||first===0
+    down.disabled=guarded||last===(model?.blocks.length??0)-1
+    convert.disabled=guarded||!selected.every(b=>['NodeHeading','NodeParagraph','NodeList','NodeBlockquote'].includes(b.type))
+    for(const row of Array.from(rows.children) as HTMLElement[]){
+      row.draggable=!paused&&model?.blocks[Number(row.dataset.index)]?.protected===false
+    }
+  }
+  function show(index=0,from:HTMLElement=launch){
+    if(!sample()||!model?.blocks.length){reset();return}
+    opener=from;panel.hidden=false;launch.setAttribute('aria-expanded','true');grip.hidden=true
+    const frag=document.createDocumentFragment()
+    model.blocks.forEach((b,i)=>{
+      const r=button('第 '+(i+1)+' 块','');r.className='lmd-block-option';r.dataset.index=String(i);r.draggable=!b.protected;r.setAttribute('role','option')
+      const label=document.createElement('small');label.textContent=names[b.type]??'块'
+      const summary=document.createElement('span');summary.textContent=model!.source.slice(b.start,Math.min(b.end,b.start+80)).replace(/\s+/g,' ').trim()||'空块'
+      r.removeAttribute('aria-label');r.append(label,summary);r.onclick=e=>select(i,e.shiftKey);frag.append(r)
+    })
+    rows.replaceChildren(frag);select(Math.max(0,Math.min(index,model.blocks.length-1)))
+    positionPanel()
+  }
+  function positionPanel(){
+    if(panel.hidden)return
+    const r=launch.isConnected&&launch.getClientRects().length?launch.getBoundingClientRect():{left:12,bottom:39}
+    // Keep the text's left edge available for Shift-click range extension.
+    // In a narrow editor use the lower edge instead of covering the first line.
+    panel.style.left=Math.max(8,innerWidth-panel.offsetWidth-8)+'px'
+    panel.style.top=Math.max(8,innerWidth<560?innerHeight-panel.offsetHeight-8:Math.min(innerHeight-panel.offsetHeight-8,r.bottom+4))+'px'
+  }
+  function run(cmd:Command){
+    if(!model||!owner||!fresh())return
+    const plan=planBlockTransaction(model,bounds(),cmd,owner.render)
+    if(!plan.ok){if(plan.reason!=='noChange')host.notice(plan.reason==='wouldRetargetHeading'?'此操作会改变现有标题链接的目标，原文未修改。':'此操作不能无损保留 Markdown，原文未修改。');return}
+    if(plan.kind!=='edit')return
+    let ok=false
+    try{ok=host.apply(owner,plan)}catch{/* Never dispatch a fallback edit on an unverified projection. */}
+    if(ok)reset()
+    else {reset();host.notice('当前视图不能无损执行此操作。请切换分屏预览后重试。')}
+  }
+  const copy=button('复制选中的块','复制'),copyRaw=button('复制所选块原文','原文'),dup=button('创建副本','创建副本'),del=button('删除选中的块','删除'),up=button('上移选中的块','上移'),down=button('下移选中的块','下移')
+  const convert=document.createElement('select');convert.setAttribute('aria-label','转换块类型')
+  const target=['paragraph','h1','h2','h3','h4','h5','h6','bullet','ordered','quote'] as const
+  ;['转换为…','正文','一级标题','二级标题','三级标题','四级标题','五级标题','六级标题','无序列表','有序列表','引用'].forEach((label,i)=>{const o=document.createElement('option');o.textContent=label;o.value=String(i);convert.append(o)})
+  convert.onchange=()=>{const i=Number(convert.value);convert.selectedIndex=0;if(i)run({type:'convert',to:target[i-1]})}
+  copy.title='复制便携 Markdown 内容（Ctrl+C 保留原文）';copyRaw.title='复制所选块原文'
+  ops.append(copy,copyRaw,dup,up,down,del,convert)
+  let portableCopy=false
+  function copyTo(e:ClipboardEvent){
+    if(panel.hidden||!panel.contains(document.activeElement)||!e.clipboardData)return
+    e.preventDefault();e.stopImmediatePropagation()
+    if(!model||!owner||!fresh())return
+    const plan=planBlockTransaction(model,bounds(),{type:'copy'},owner.render)
+    if(!plan.ok||plan.kind!=='copy')return
+    const selected=bounds()
+    const result=!portableCopy?{text:plan.text,warnings:[]}:exportPortableMarkdown(plan.text,{
+      render:owner.render,fragment:selected.first!==0||selected.last!==model.blocks.length-1
+    })
+    e.clipboardData.setData('text/plain',result.text);e.clipboardData.setData('text/markdown',result.text)
+    if(result.warnings.length)host.notice(portableWarningText(result.warnings))
+  }
+  copy.onclick=()=>{portableCopy=true
+    try{if(!document.execCommand('copy'))host.notice('未取得剪贴板权限。请重试复制。')}
+    finally{portableCopy=false}
+  }
+  copyRaw.onclick=()=>{if(!document.execCommand('copy'))host.notice('未取得剪贴板权限。请在块列表中按 Ctrl+C。')}
+  dup.onclick=()=>run({type:'duplicate'});up.onclick=()=>run({type:'move',before:bounds().first-1})
+  down.onclick=()=>run({type:'move',before:bounds().last+2});del.onclick=()=>run({type:'delete'});dismiss.onclick=()=>reset(true)
+  launch.onclick=()=>{if(!panel.hidden){reset(true);return}show()}
+  function direct(target:EventTarget|null){
+    const pane=host.pane()
+    if(!pane||pane instanceof HTMLTextAreaElement||!(target instanceof Element)||!pane.contains(target))return
+    let el=target
+    while(el.parentElement&&el.parentElement!==pane)el=el.parentElement
+    if(el.parentElement===pane)return el
+  }
+  function nodeIndex(el:Element|undefined){return el&&model?host.index(el,model):undefined}
+  grip.onclick=()=>{
+    if(!hover||!sample())return
+    const i=nodeIndex(hover)
+    if(i===undefined){host.notice('无法确认此块的原文位置，请从工具栏的块操作中选择。');reset();return}
+    show(i)
+  }
+  function pointer(e:PointerEvent){
+    if(!active()||!panel.hidden||drag||e.pointerType!=='mouse'||e.buttons){if(!active())grip.hidden=true;return}
+    if(e.target===grip)return
+    const el=direct(e.target)
+    if(!el){grip.hidden=true;hover=undefined;return}
+    if(hover===el&&!grip.hidden)return
+    const r=el.getBoundingClientRect()
+    if(r.left<24||r.bottom<35||r.top>innerHeight){grip.hidden=true;hover=undefined;return}
+    hover=el;grip.hidden=false;grip.style.left=Math.max(2,r.left-24)+'px';grip.style.top=Math.max(35,Math.min(r.top+1,innerHeight-25))+'px'
+  }
+  function key(e:KeyboardEvent){
+    if(!visible()||e.isComposing||e.keyCode===229)return
+    if(e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyB'&&(host.pane()?.contains(e.target as Node)||panel.contains(e.target as Node))){
+      e.preventDefault();e.stopPropagation();if(panel.hidden){if(active())show()}else reset(true);return
+    }
+    if(panel.hidden||!panel.contains(e.target as Node))return
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();reset(true);return}
+    if(!active()&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'){e.preventDefault();return}
+    if(!rows.contains(e.target as Node)||!model)return
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){e.preventDefault();anchor=0;select(model.blocks.length-1,true);return}
+    if(e.key==='Delete'){e.preventDefault();if(!del.disabled)del.click();return}
+    if(e.key!=='ArrowDown'&&e.key!=='ArrowUp'&&e.key!=='Home'&&e.key!=='End')return
+    e.preventDefault()
+    if(e.altKey){if(e.key==='ArrowDown')down.click();else if(e.key==='ArrowUp')up.click();return}
+    select(e.key==='Home'?0:e.key==='End'?model.blocks.length-1:Math.max(0,Math.min(model.blocks.length-1,focus+(e.key==='ArrowDown'?1:-1))),e.shiftKey)
+  }
+  function rowOf(target:EventTarget|null){return target instanceof Element?target.closest<HTMLElement>('.lmd-block-option'):null}
+  function dragStart(e:DragEvent){
+    const row=rowOf(e.target)
+    if(!row&&e.target!==grip)return
+    if(!active()||!e.dataTransfer){e.preventDefault();return}
+    if(!(row?!panel.hidden&&rows.contains(row)&&fresh():sample())||!model){e.preventDefault();return}
+    const i=row?Number(row.dataset.index):nodeIndex(hover)
+    if(i===undefined){e.preventDefault();return}
+    const {first,last}=bounds()
+    if(!row||i<first||i>last)select(i,false,false)
+    if(model.blocks.slice(bounds().first,bounds().last+1).some(b=>b.protected)){e.preventDefault();return}
+    drag=true;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
+  }
+  function dragOver(e:DragEvent,verify=false){
+    if(!drag||!active()||!model)return
+    const row=rowOf(e.target);const el=row??direct(e.target)
+    if(!el){before=undefined;marker.hidden=true;return}
+    const i=row?Number(row.dataset.index):verify?nodeIndex(el):Array.prototype.indexOf.call(host.pane()?.children??[],el) as number
+    if(i===undefined||i<0){before=undefined;marker.hidden=true;return}
+    const rect=el.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
+    before=i+(after?1:0);marker.hidden=false
+    marker.style.cssText='left:'+rect.left+'px;top:'+(after?rect.bottom:rect.top)+'px;width:'+rect.width+'px'
+    e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
+  }
+  function hook(on:boolean){
+    listeners?.abort();listeners=undefined
+    if(!on){launch.remove();reset();return}
+    listeners=new AbortController();const opt={capture:true,signal:listeners.signal}
+    document.addEventListener('pointermove',pointer,{...opt,passive:true})
+    document.addEventListener('keydown',key,opt)
+    document.addEventListener('dragstart',dragStart,opt)
+    document.addEventListener('dragover',dragOver,opt)
+    document.addEventListener('dragend',stopDrag,opt)
+    document.addEventListener('pointerdown',e=>{
+      rangePress=undefined
+      if(panel.hidden||panel.contains(e.target as Node)||e.target===launch)return
+      if(e.button===0&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&owner?.mode!=='sv'&&fresh()){
+        const block=direct(e.target),i=nodeIndex(block)
+        if(i!==undefined){rangePress=block;e.preventDefault();e.stopImmediatePropagation();select(i,true);return}
+      }
+      reset()
+    },opt)
+    // Chromium still emits a click after a cancelled pointerdown. Do not
+    // hand this consumed range gesture to Vditor: its native click obtains
+    // the editor range again and steals focus from the selected panel row.
+    document.addEventListener('click',e=>{
+      const pressed=rangePress;rangePress=undefined
+      if(!pressed||panel.hidden||e.button!==0||e.detail===0||direct(e.target)!==pressed)return
+      e.preventDefault();e.stopImmediatePropagation()
+      if(!rows.contains(document.activeElement))(rows.children[focus] as HTMLElement)?.focus({preventScroll:true})
+    },opt)
+    document.addEventListener('pointercancel',()=>{rangePress=undefined},opt)
+    document.addEventListener('compositionstart',()=>reset(),opt)
+    document.addEventListener('scroll',e=>{if(panel.contains(e.target as Node))return;grip.hidden=true;hover=undefined}, {...opt,passive:true})
+    window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',positionPanel,opt)
+  }
+  function sync(){
+    if(!visible()){launch.remove();reset();return}
+    // A pending disk observation can temporarily suspend history commands
+    // without changing edit ownership or text. Keep the view/selection,
+    // abort a drag and disable every command until fresh authority returns.
+    // Source adoption and hard mount/lease changes still reset the view.
+    if(!active()){grip.hidden=true;hover=undefined;stopDrag()}
+    launch.disabled=!active()&&panel.hidden
+    if(!panel.hidden)syncActions()
+    const bar=root.querySelector<HTMLElement>('.vditor-toolbar')
+    if(bar&&launch.parentElement!==bar)bar.append(launch)
+  }
+  function drop(e:DragEvent){
+    if(!drag&&!e.dataTransfer?.types.includes('application/x-localmd-block'))return false
+    e.preventDefault();e.stopImmediatePropagation();before=undefined;dragOver(e,true)
+    const dest=before;stopDrag();if(dest!==undefined)run({type:'move',before:dest})
+    return true
+  }
+  return {sync,reset,drop,copyTo,actions:{enabled:active,open:()=>{if(active())show()}},setEnabled(value:boolean){if(value!==enabled){enabled=value;hook(value)}sync()}}
+}

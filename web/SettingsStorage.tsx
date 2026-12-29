@@ -2,6 +2,7 @@ import { useEffect,useId,useLayoutEffect,useRef,useState, type ReactNode,type Re
 import { ArrowLeft, ChevronRight, Trash2 } from 'lucide-react'
 import { api, ApiError, fullPath, message, sizeOf } from './api'
 import { workspace as ws } from './workspace'
+import { beginCopyIntent,isCopyIntentCurrent } from './filePaths'
 import './settingsStorage.css'
 type BackupState = 'present'|'missing'|'unavailable'|'busy'
 type RecycleEntry = {root:string;original:string;token:string;backup?:BackupState}
@@ -50,10 +51,14 @@ function UnlocatedDraftRow({row}:{row:DraftRow}) {
   }
   const url='/library/unlocated-drafts/'+encodeURIComponent(row.doc)
   const load=()=>void request<{branch:string;updatedAt:number;kind?:'draft'|'recovery'}[]>(url,setBranches)
-  const copy=(branch:string,kind?:'draft'|'recovery')=>void request<{text:string}>(url+'/'+encodeURIComponent(branch),async ({text})=>{
-    try{await navigator.clipboard.writeText(text);setManual(undefined);setFeedback((kind==='recovery'?'恢复副本':'草稿')+'已复制，原记录未修改。')}
-    catch{setManual(text);setFeedback('无法自动复制，请选中下方原文并复制。')}
-  })
+  const copy=(branch:string,kind?:'draft'|'recovery')=>{
+    const intent=beginCopyIntent()
+    void request<{text:string}>(url+'/'+encodeURIComponent(branch),async ({text})=>{
+      if(!isCopyIntentCurrent(intent))return
+      try{await navigator.clipboard.writeText(text);if(isCopyIntentCurrent(intent)){setManual(undefined);setFeedback((kind==='recovery'?'恢复副本':'草稿')+'已复制，原记录未修改。')}}
+      catch{if(isCopyIntentCurrent(intent)){setManual(text);setFeedback('无法自动复制，请选中下方原文并复制。')}}
+    })
+  }
   return <div className="lh-orphan">
     <small>{row.lastPath||'原路径未知'} · {row.count} 份{row.recoveryCount?'（恢复副本 '+row.recoveryCount+' 份）':''}</small>
     {!branches?<button className="lh-text" disabled={busy} onClick={load}>{row.recoveryCount?'查看保留记录':'查看保留草稿'}</button>:

@@ -10,13 +10,22 @@ export function nativePath(rootId: string, relative: string) {
   return relative ? root.path.replace(/[\\/]+$/, '') + separator + relative.replace(/[\\/]/g, separator) : root.path
 }
 
-export async function copyValue(value: string, { announce = true, success = '已复制' } = {}) {
+// A slower explicit export must not overwrite a newer in-app copy action.
+let copyIntent=0
+export function beginCopyIntent(){return ++copyIntent}
+export function isCopyIntentCurrent(intent:number){return copyIntent===intent}
+// A newly initiated trusted native copy or cut also wins over any pending
+// portable conversion. No clipboard reads/writes are performed here.
+if(typeof document!=='undefined')for(const event of ['copy','cut'] as const)
+  document.addEventListener(event,e=>{if(e.isTrusted)beginCopyIntent()},{capture:true})
+export async function copyValue(value: string, { announce = true, success = '已复制', intent=beginCopyIntent() } = {}) {
+  if(!isCopyIntentCurrent(intent))return false
   try {
     await navigator.clipboard.writeText(value)
-    if (announce) ws.notify(success)
+    if (announce && isCopyIntentCurrent(intent)) ws.notify(success)
     return true
   } catch {
-    if (announce) ws.notify('无法访问剪贴板，请检查浏览器权限。', true)
+    if (announce && isCopyIntentCurrent(intent)) ws.notify('无法访问剪贴板，请检查浏览器权限。', true)
     return false
   }
 }
