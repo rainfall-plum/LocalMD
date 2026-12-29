@@ -18,14 +18,16 @@ const set=async(mode,value)=>{await p.evaluate(data=>{msg.length=0;post(data)},{
 const norm=s=>s.replace(/^( *[-*+] \[)X(\] )/gm,'$1x$2').replace(/^( *)(?:\*|\+) /gm,'$1- ').replace(/^( *)(\d+)[.)] /gm,'$1$2. ')
 const suffix='\n\nAfterGuard\n'
 for(const mode of modeList)for(const c of cases.filter(c=>!chosen.length||chosen.includes(c.id))){
+if(mode==='sv'&&c.richOnly)continue
 if(mode==='sv' && c.keys.includes('Tab') || mode==='sv' && c.keys.includes('Shift+Tab'))continue
 const prefix='BeforeGuard '+mode+' '+c.id+'\n\n',raw=prefix+c.body+suffix,rec={mode,id:c.id};report.cases.push(rec)
 try{
 await set(mode,raw);const el=owner.locator(mode==='sv'?'textarea.vditor-sv':'.vditor-'+mode+' > .vditor-reset');await el.waitFor({state:'visible'});if(c.close)await owner.getByRole('button',{name:'折叠：'+c.close,exact:true}).click()
 // Position fixture selection without modifying editor content; actual trusted keys/typing and browser selection/newlines are native.
-await el.evaluate((e,[text,o])=>{e.focus();window.keys=[];if(e.tagName==='TEXTAREA'){let i=e.value.indexOf(text);e.setSelectionRange(i+o,i+o);return}let walk=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);for(let n=walk.nextNode();n;n=walk.nextNode()){let i=n.data.indexOf(text);if(i<0)continue;let r=document.createRange();r.setStart(n,i+o);r.collapse(true);let s=getSelection();s.removeAllRanges();s.addRange(r);return}throw Error('missing token')},[c.text,c.offset])
+const place=async(text,offset)=>el.evaluate((e,[text,o])=>{e.focus();if(e.tagName==='TEXTAREA'){let i=e.value.indexOf(text);e.setSelectionRange(i+o,i+o);return}let walk=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);for(let n=walk.nextNode();n;n=walk.nextNode()){let i=n.data.indexOf(text);if(i<0)continue;let r=document.createRange();r.setStart(n,i+o);r.collapse(true);let s=getSelection();s.removeAllRanges();s.addRange(r);return}throw Error('missing token')},[text,offset])
+await place(c.text,c.offset);await owner.evaluate(()=>window.keys=[])
 if(process.env.LIST_DEBUG)rec.before=await el.evaluate(e=>e.innerHTML)
-for(const k of c.keys){if(k.startsWith('type:'))await p.keyboard.type(k.slice(5));else if(k.startsWith('insert:'))await p.keyboard.insertText(k.slice(7));else await p.keyboard.press(k)}
+for(const k of c.keys){if(k.startsWith('at:')){const [,t,o]=k.split(':');await place(t,Number(o)||0)}else if(k.startsWith('tool:')){const tool=owner.locator(`button[data-type="${k.slice(5)}"]`);if(!await tool.isVisible())await owner.getByRole('button',{name:'更多格式',exact:true}).click();await tool.click()}else if(k.startsWith('type:'))await p.keyboard.type(k.slice(5));else if(k.startsWith('insert:'))await p.keyboard.insertText(k.slice(7));else await p.keyboard.press(k)}
 if(c.close){const visible=await owner.evaluate(()=>{let s=getSelection();return !!s.anchorNode?.parentElement?.getClientRects().length&&s.anchorNode.parentElement?.closest('[data-lmd-fold="closed"]')===null});assert(visible,'caret must stay visible after indenting into a closed fold')}
 if(process.env.LIST_DEBUG)rec.after=await el.evaluate(e=>e.innerHTML)
 const flush=async()=>{await p.evaluate(()=>{window.n=msg.filter(x=>x.type==='save').length});await p.keyboard.press('Control+s');await p.waitForFunction(()=>msg.filter(x=>x.type==='save').length>window.n,null,{timeout:1500});return await p.evaluate(()=>msg.filter(x=>x.type==='change').at(-1)?.value)??raw}

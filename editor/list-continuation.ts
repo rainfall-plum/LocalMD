@@ -1,8 +1,8 @@
 // A Shift+Enter continuation is part of its existing LI, not a nested item.
 // Inspect only the primary label around the selection, never its child list.
 // An ordinary Enter at a physical line end still starts another item.
-const marks='strong,em,b,i,s,del,span.vditor-ir__node:is([data-type=strong],[data-type=em],[data-type=s])'
-const marker='span.vditor-ir__marker--bi,span.vditor-ir__marker--s'
+const marks='strong,em,b,i,s,del,strike,span.vditor-ir__node:is([data-type=strong],[data-type=em],[data-type=s])'
+const marker='span.vditor-ir__marker--bi,span.vditor-ir__marker--s,span.vditor-ir__node[data-type=s] > span.vditor-ir__marker'
 const skip='wbr,'+marker
 const atom='a,code,img,span.vditor-ir__node:is([data-type=code],[data-type=link])'
 const barrier=Symbol('block')
@@ -52,7 +52,10 @@ function point(n:Node,i:number):Point|null{
 function hasLineBefore(s:Point,label:Element){
   if(s.i&&s.n.data.lastIndexOf('\n',s.i-1)>=0)return true
   for(const leaf of adjacent(s.n,label,true))if(leaf instanceof Text&&leaf.data.includes('\n'))return true
-  return false
+  // Lute can normalize two consecutive soft breaks into separate P blocks
+  // of a loose list item. Only an adjacent primary paragraph in this same
+  // LI proves a continuation; do not cross a quote, fence or child list.
+  return label.matches('li > p')&&!!label.previousElementSibling?.matches('p:not([contenteditable=false])')
 }
 function visibleChar(n:Text,i:number){
   while(i<n.length&&n.data.charCodeAt(i)===0x200b)i++

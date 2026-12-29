@@ -36,6 +36,7 @@ try{
  const bootstrap=await ctx.newPage();await bootstrap.goto(svc.ticket());await bootstrap.waitForFunction(()=>document.querySelector('.lmd-editor')||document.querySelector('.sidebar'));const docs=await bootstrap.evaluate(async()=>{const r=await fetch('/api/catalog');if(!r.ok)throw Error('Catalog '+r.status);return (await r.json()).docs});await bootstrap.close();
  for(const m of modes)for(const c of selected){
   const srcCase=m==='sv'&&sourceListCases.find(([id])=>id===c.id)
+  if(m==='sv'&&c.richOnly)continue
   if(m==='sv' && c.keys.some(k=>k==='Tab'||k==='Shift+Tab')&&!srcCase&&c.raw===undefined) continue
   const p=await ctx.newPage(), title='q-'+m+'-'+c.id,file=path.join(notes,title+'.md'), raw=prefix+c.body+suffix, rec={id:c.id,mode:m};report.cases.push(rec);p.on('pageerror',e=>report.errors.push(title+': '+e.message));p.setDefaultTimeout(7500)
   try{
@@ -66,7 +67,7 @@ try{
    };await place(c.text,c.offset)
    const getPos=()=>iframe().evaluate(()=>{if(document.activeElement instanceof HTMLTextAreaElement){const e=document.activeElement;return [e.value.slice(Math.max(0,e.selectionStart-12),e.selectionStart),e.value.slice(e.selectionEnd,e.selectionEnd+12)]}const s=getSelection(),n=s.anchorNode;return [n?.textContent?.slice(0,s.anchorOffset).replaceAll('\u200b',''),n?.textContent?.slice(s.anchorOffset).replaceAll('\u200b',''),s.isCollapsed,n?.parentElement?.tagName]})
    rec.before=await getPos();assert(await scope.evaluate(e=>e.isContentEditable || (e instanceof HTMLTextAreaElement&&!e.readOnly)),'fixture not editable');if(process.env.LIST_DEBUG)rec.beforeDom=await scope.evaluate(e=>e.innerHTML)
-   for(const key of c.keys){if(key.startsWith('at:'))await place(key.slice(3),0);else if(key==='copy-quote'){
+   for(const key of c.keys){if(key.startsWith('at:')){const [,t,o]=key.split(':');await place(t,Number(o)||0)}else if(key.startsWith('tool:')){const tool=f.locator(`button[data-type="${key.slice(5)}"]`);if(!await tool.isVisible())await f.getByRole('button',{name:'更多格式',exact:true}).click();await tool.click()}else if(key==='copy-quote'){
     await p.keyboard.press('Control+c');rec.clipboard=await p.evaluate(()=>navigator.clipboard.readText())
     assert.match(rec.clipboard,/^\\?> Q$/u,'copy lost the visible literal')
    }else if(key.startsWith('paste:')&&process.env.LIST_PASTE_EVENT==='1'){await scope.evaluate((el,text)=>{const data=new DataTransfer();data.setData('text/plain',text);el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))},key.slice(6))

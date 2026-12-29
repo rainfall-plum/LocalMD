@@ -154,3 +154,19 @@ add('continuation-history','- Parent\n  ABCDEF\n- Tail','ABCDEF',3,['Enter'],'- 
 add('continuation-already-multiline','- Parent\n  ABCDEF\n  Other\n- Tail','ABCDEF',3,['Enter','type:X'],'- Parent\n  ABC\n  XDEF\n  Other\n- Tail',{raw:'- Parent\n  ABC\nXDEF\n  Other\n- Tail'})
 // An emphasis boundary is not the end of the continuation if plain text follows.
 add('continuation-end-mark','- Parent\n  ABC**DEF**GHI\n- Tail','DEF',3,['Enter','type:X'],'- Parent\n  ABC**DEF**\n  XGHI\n- Tail',{raw:'- Parent\n  ABC**DEF\nX**GHI\n- Tail'})
+
+// Native toolbar strikethrough creates a transient STRIKE in Chromium,
+// whereas an already-saved Markdown strike is typically rendered as S.
+add('continuation-fresh-strike','1. GRAND\n   - HEAD\n     - DEEP\n   - SIBLING\n2. LAST','HEAD',4,
+ ['Shift+Enter','type:AA BETA CC','at:BETA','Shift+ArrowRight','Shift+ArrowRight','Shift+ArrowRight','Shift+ArrowRight','tool:strike','at:BETA:2','Enter','type:X'],
+ '1. GRAND\n   - HEAD\n     AA ~~BE\n     XTA~~ CC\n     - DEEP\n   - SIBLING\n2. LAST',{richOnly:true})
+for(const [kind,head,pad,next,last] of [['ul','- ','  ','- ','- '],['ol','1. ','   ','2. ','3. '],['task','- [x] ','  ','- [ ] ','- [ ] ']]){
+ const body=head+'HEAD\n'+next+'TAIL'
+ const fresh=['Shift+Enter','type:ABC','Shift+Enter','Shift+Enter','type:DEF','ArrowLeft','ArrowLeft']
+ add('continuation-'+kind+'-loose-fresh',body,'HEAD',4,[...fresh,'Enter','type:X'],
+   head+'HEAD\n'+pad+'ABC\n\n'+pad+'D\n'+pad+'XEF\n'+next+'TAIL',
+   {raw:head+'HEAD\nABC\n\nD\nXEF\n'+next+'TAIL'})
+ add('continuation-'+kind+'-loose-loaded',head+'HEAD\n\n'+pad+'DEF\n'+next+'TAIL','DEF',1,
+   ['Enter','type:X'],head+'HEAD\n\n'+pad+'D\n'+pad+'XEF\n'+next+'TAIL',
+   {raw:head+'HEAD\n\n'+pad+'D\nXEF\n'+next+'TAIL'})
+}
