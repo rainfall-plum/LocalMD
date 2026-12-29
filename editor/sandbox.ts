@@ -1785,7 +1785,10 @@ for (const name of ['paste', 'drop'] as const) {
       }
 
       if (mode==='wysiwyg'||mode==='ir') {
-        const decision=mode==='ir'?planImmediateCodePaste(editor.vditor.ir!.element,content,composing,richContext):planRichCodePaste(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,composing,richContext)
+        // compositionend ends the input session synchronously. The separate save/flush
+        // guard stays set for one task; it must not reject a subsequent Ctrl+V.
+        const codeCompositionActive=drop?composing:compositionTarget!==null
+        const decision=mode==='ir'?planImmediateCodePaste(editor.vditor.ir!.element,content,codeCompositionActive,richContext):planRichCodePaste(editor.vditor.wysiwyg!.element,content,editor.vditor.lute,codeCompositionActive,richContext)
         if(decisionConsumes(decision)){
           if(decision.kind==='mutation'){
             if(executeClipboardMutation(decision.plan).kind==='completed')flush()

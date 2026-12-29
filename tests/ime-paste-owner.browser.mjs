@@ -16,6 +16,9 @@ const samples={plain:{body:'ALPHABRAVO',token:'ALPHABRAVO',offset:5},fence:{body
 const all=Object.keys(labels).flatMap(mode=>Object.entries(samples).flatMap(([kind,c])=>[false,true].map(cancel=>({id:mode+'-'+kind+'-'+(cancel?'cancel':'commit'),mode,kind,cancel,...c}))))
 all.push(...[false,true].map(cancel=>({id:'wysiwyg-native-field-'+(cancel?'cancel':'commit'),mode:'wysiwyg',kind:'native-field',cancel,body:fence+'powershell\nALPHABRAVO\n'+fence})),{id:'wysiwyg-native-field-image',mode:'wysiwyg',kind:'native-field',cancel:true,imageField:true,body:fence+'powershell\nALPHABRAVO\n'+fence})
 all.push(...Object.keys(labels).flatMap(mode=>['plain','fence'].map(kind=>({id:mode+'-'+kind+'-immediate',mode,kind,immediate:true,...samples[kind]}))))
+// Exercise the permitted browser task order where a real Ctrl+V is dispatched
+// after compositionend but before its zero-delay settling callbacks.
+all.push(...Object.keys(labels).map(mode=>({id:mode+'-fence-postend-before-settle',mode,kind:'fence',immediate:true,holdSettle:true,...samples.fence})))
 const cases=all.filter(c=>!process.argv[2]||new RegExp(process.argv[2]).test(c.id));assert(cases.length)
 const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'localmd-ime-paste-')),notes=path.join(tmp,'notes'),out=process.env.QA_EVIDENCE,report={cases:[],errors:[],external:[]};let svc,browser,ctx
 try{
@@ -25,7 +28,7 @@ try{
  const sock=net.createServer();await new Promise((r,j)=>sock.once('error',j).listen(0,'127.0.0.1',r));cfg.server.port=sock.address().port;await new Promise(r=>sock.close(r));assert.notEqual(cfg.server.port,17680);svc=await createServer(cfg);await svc.app.listen({host:'127.0.0.1',port:cfg.server.port})
  browser=await chromium.launch({headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE?{executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE}:{channel:'chrome'})});report.chrome=browser.version();ctx=await browser.newContext({viewport:{width:1366,height:900}});await ctx.grantPermissions(['clipboard-read','clipboard-write'],{origin:svc.origin})
  await ctx.route(u=>/^https?:/.test(u.href)&&u.origin!==svc.origin,r=>{report.external.push(r.request().url());return r.abort()})
- await ctx.addInitScript(()=>{if(window===parent){localStorage.setItem('localmd.ui.allowMarkdownConversion','true');return}window.qaPasteTrace=[];window.qaPasteActive=false;for(const type of ['keydown','beforeinput','input','paste','compositionstart','compositionupdate','compositionend'])window.addEventListener(type,e=>{if(type==='compositionstart')window.qaPasteActive=true;const target=e.target;const rec={type,key:e.key,inputType:e.inputType,data:e.data,trusted:e.isTrusted,composing:!!e.isComposing,active:window.qaPasteActive,prevented:e.defaultPrevented,target:target?.tagName,targetClass:typeof target?.className==='string'?target.className:'',clipboard:type==='paste'?{text:e.clipboardData?.getData('text/plain'),files:e.clipboardData?.files.length,types:Array.from(e.clipboardData?.types??[])}:undefined};window.qaPasteTrace.push(rec);if(type==='compositionend')window.qaPasteActive=false;if(type==='keydown'||type==='beforeinput'||type==='paste')setTimeout(()=>rec.prevented=e.defaultPrevented,0)},true)})
+ await ctx.addInitScript(()=>{if(window===parent){localStorage.setItem('localmd.ui.allowMarkdownConversion','true');return}window.qaPasteTrace=[];window.qaPasteActive=false;for(const type of ['keydown','beforeinput','input','paste','compositionstart','compositionupdate','compositionend'])window.addEventListener(type,e=>{if(type==='compositionstart')window.qaPasteActive=true;const target=e.target;const rec={type,key:e.key,inputType:e.inputType,data:e.data,trusted:e.isTrusted,composing:!!e.isComposing,active:window.qaPasteActive,prevented:e.defaultPrevented,target:target?.tagName,targetClass:typeof target?.className==='string'?target.className:'',clipboard:type==='paste'?{text:e.clipboardData?.getData('text/plain'),files:e.clipboardData?.files.length,types:Array.from(e.clipboardData?.types??[])}:undefined};window.qaPasteTrace.push(rec);if(type==='paste')window.qaScheduleSettleRelease?.(e);if(type==='compositionend'){window.qaPasteActive=false;window.qaCurrentCompositionEnd=e}if(type==='keydown'||type==='beforeinput'||type==='paste')setTimeout(()=>rec.prevented=e.defaultPrevented,0)},true)})
  const boot=await ctx.newPage();await boot.goto(svc.ticket());await boot.locator('iframe.lmd-editor[aria-busy=false]').waitFor();const docs=await boot.evaluate(async()=>{const r=await fetch('/api/catalog');if(!r.ok)throw Error('catalog '+r.status);return (await r.json()).docs});await boot.close()
  for(const c of cases){
   const row={id:c.id,stage:'open',puts:0,drafts:0,uploads:[],checks:[]};report.cases.push(row);const p=await ctx.newPage();p.setDefaultTimeout(12000);p.on('pageerror',e=>report.errors.push(c.id+': '+e.message))
@@ -57,6 +60,22 @@ try{
    const snap=()=>pane.evaluate(e=>{const a=document.activeElement,s=getSelection(),n=s?.anchorNode;return {activeTag:a?.tagName,activeClass:a?.className,activeField:a instanceof HTMLInputElement||a instanceof HTMLTextAreaElement?a.value:null,value:e instanceof HTMLTextAreaElement?e.value:null,text:e instanceof HTMLTextAreaElement?null:e.innerText,focus:a===e,selected:e instanceof HTMLTextAreaElement?e.value.slice(e.selectionStart,e.selectionEnd):s?.toString(),anchor:n?.textContent,offset:e instanceof HTMLTextAreaElement?e.selectionStart:s?.anchorOffset,focusOffset:e instanceof HTMLTextAreaElement?e.selectionEnd:s?.focusOffset,li:[...e.querySelectorAll('li')].map(x=>x.textContent),images:e.querySelectorAll('img').length}})
    row.before=await snap();assert(c.kind==='native-field'?row.before.activeTag==='INPUT':row.before.focus,'expected editable target')
    await fr().evaluate(()=>{window.qaPasteTrace=[];window.qaPasteActive=false})
+   if(c.holdSettle)await fr().evaluate(()=>{
+     const nativeTimer=window.setTimeout.bind(window), pending=new Map()
+     const gate=window.qaImeSettleGate={held:0,pasteWhileHeld:false,released:0}
+     window.setTimeout=(fn,delay,...args)=>{
+       if(typeof fn!=='function'||delay!==0||!window.qaCurrentCompositionEnd?.eventPhase)return nativeTimer(fn,delay,...args)
+       // Only timers scheduled within this event dispatch. No DOM edit, synthetic
+       // clipboard event or change to product controls, assertions or saved bytes.
+       const job=()=>{pending.delete(id);gate.released++;fn(...args)}
+       const id=nativeTimer(job,2000);pending.set(id,job);gate.held++;return id
+     }
+     window.qaScheduleSettleRelease=e=>{
+       if(!e.isTrusted||!pending.size)return
+       gate.pasteWhileHeld=true
+       nativeTimer(()=>{for(const [id,job] of [...pending]){clearTimeout(id);job()}},0)
+     }
+   })
    const session=await ctx.newCDPSession(p)
    try{
     row.stage='live composing paste';await session.send('Input.imeSetComposition',{text:'\u5019',selectionStart:1,selectionEnd:1});await session.send('Input.imeSetComposition',{text:CAND,selectionStart:2,selectionEnd:2});row.tentative=await snap()
@@ -68,6 +87,10 @@ try{
       await session.send('Input.insertText',{text:CAND});await p.keyboard.press('Control+v');await p.waitForTimeout(180);row.final=await snap();row.finalTrace=await fr().evaluate(()=>window.qaPasteTrace)
       const end=row.finalTrace.findIndex(e=>e.type==='compositionend'&&e.data===CAND),paste=row.finalTrace.findIndex(e=>e.type==='paste'&&e.trusted&&e.clipboard.text===LATE)
       assert(row.finalTrace.some(e=>e.type==='compositionstart'&&e.trusted));assert(row.finalTrace.some(e=>e.type==='compositionupdate'&&e.data===CAND&&e.trusted));assert(end>=0&&paste>end&&!row.finalTrace[paste].active,'normal paste must follow compositionend')
+      if(c.holdSettle){
+        row.settleGate=await fr().evaluate(()=>window.qaImeSettleGate)
+        assert(row.settleGate.held>0&&row.settleGate.pasteWhileHeld&&row.settleGate.released===row.settleGate.held,'Ctrl+V must fall between compositionend and its settling tasks')
+      }
       row.stage='strict immediate save';const [res]=await Promise.all([p.waitForResponse(r=>put(r.request()),{timeout:10000}),p.keyboard.press('Control+s')]);assert.ok(res.ok());assert.equal(await res.finished(),null);row.saved=res.request().postDataJSON()?.text;assert.deepEqual(await fs.readFile(file),bytes(row.saved));assert.equal(row.puts,1)
       row.expected=pre+c.body.replace(c.token,c.token.slice(0,c.offset)+CAND+LATE+c.token.slice(c.offset))+post;assert.equal(row.saved,row.expected);row.pass=true;continue
     }
