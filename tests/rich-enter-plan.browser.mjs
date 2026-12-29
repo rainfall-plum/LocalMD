@@ -4,7 +4,7 @@ import {chromium} from 'playwright'
 import {build} from 'esbuild'
 // Direct DOM plan/executor contract, deliberately separate from the real app
 // keyboard regressions in smart-lists/heading-split/fold-fresh-title.
-const api=(await build({stdin:{contents:`export {planSoftListBreak,executeSoftListBreak} from './editor/list-keyboard';export {planFormattedHeadingExit,executeFormattedHeadingExit,runFormattedHeadingExit} from './editor/heading-split';export {decisionConsumes} from './editor/edit-command';`,resolveDir:process.cwd()},bundle:true,format:'iife',globalName:'QAEnter',write:false})).outputFiles[0].text+'\nglobalThis.qaEnter=QAEnter'
+const api=(await build({stdin:{contents:`export {planSoftListBreak,executeSoftListBreak,planContinuationBreak} from './editor/list-keyboard';export {planFormattedHeadingExit,executeFormattedHeadingExit,runFormattedHeadingExit} from './editor/heading-split';export {decisionConsumes} from './editor/edit-command';`,resolveDir:process.cwd()},bundle:true,format:'iife',globalName:'QAEnter',write:false})).outputFiles[0].text+'\nglobalThis.qaEnter=QAEnter'
 let browser,page
 const report={checks:[],errors:[]}
 try{
@@ -45,6 +45,20 @@ try{
   }
   reset('<h2><span class="vditor-ir__marker" data-type="heading-marker">## </span><span class="vditor-ir__node" data-type="strong"><span class="vditor-ir__marker">**</span><strong id="text">ALPHA</strong><span class="vditor-ir__marker">**</span></span><span id="suffix">BRAVO</span><span class="vditor-ir__marker" data-type="heading-id">{anchor}</span></h2><p>Tail</p>');point('text',5);const suffix=pane.querySelector('#suffix');before=pane.innerHTML;sel=identity();d=a.planFormattedHeadingExit(pane,true);const pure=pane.innerHTML===before&&same(sel,identity());ok=d.kind==='mutation'&&a.executeFormattedHeadingExit(d.plan)
   rows.push({id:'heading-ir-suffix',...info(d),pure,ok,heading:pane.querySelector('h2').textContent,newP:pane.querySelector('h2').nextElementSibling.textContent,suffixSame:pane.querySelector('#suffix')===suffix,offset:s.anchorOffset})
+  // Use an explicit visible selection so switching IR marker visibility
+  // cannot change which characters the test is asking to replace.
+  for(const ir of [false,true])for(const backwards of [false,true]){
+    const mk=ir?'<span class="vditor-ir__marker vditor-ir__marker--bi">**</span>':''
+    const text='<strong id="marked">DEF</strong>',run=ir?'<span class="vditor-ir__node" data-type="strong">'+mk+text+mk+'</span>':text
+    reset('<ul><li id="first">HEADER\nABC'+run+'GHI<ul><li id="kid">KEEP</li></ul></li><li>TAIL</li></ul>')
+    const parent=pane.querySelector('#first'),start=parent.firstChild,end=pane.querySelector('#marked').firstChild,kid=pane.querySelector('#kid')
+    if(backwards)s.setBaseAndExtent(end,3,start,9);else s.setBaseAndExtent(start,9,end,3)
+    const copy=parent.innerHTML,command=a.planContinuationBreak(s.getRangeAt(0))
+    const pure=parent.innerHTML===copy,ok=command?.()
+    rows.push({id:'continuation-range-'+ir+'-'+backwards,pure,ok,body:parent.textContent,kid:parent.contains(kid),mark:!!parent.querySelector('strong'),caret:s.isCollapsed})
+  }
+  reset('<ul><li>HEADER\nAB<strong id="locked" contenteditable="false">CD</strong>EF</li></ul>')
+  point('locked',1);rows.push({id:'continuation-readonly',ignored:!a.planContinuationBreak(s.getRangeAt(0))})
   return rows
  })
  const get=id=>report.checks.find(x=>x.id===id)
@@ -60,6 +74,8 @@ try{
  assert.deepEqual(get('heading-owner-once'),{id:'heading-owner-once',ok:true,prepared:1,committed:1,paragraphs:2})
  assert.deepEqual(get('heading-exact-once'),{id:'heading-exact-once',ok:true,idKept:'anchor',heading:'ALPHA',newP:'\u200b',tail:'Tail',offset:1,twice:false,stable:true})
  assert.deepEqual(get('heading-ir-suffix'),{id:'heading-ir-suffix',kind:'mutation',consume:true,command:'paragraph.formattedHeadingExit',pure:true,ok:true,heading:'## **ALPHA**{anchor}',newP:'\u200bBRAVO',suffixSame:true,offset:1})
+ for(const row of report.checks.filter(c=>c.id.startsWith('continuation-range-')))assert.deepEqual(row,{id:row.id,pure:true,ok:true,body:'HEADER\nAB\nGHIKEEP',kid:true,mark:false,caret:true})
+ assert.deepEqual(get('continuation-readonly'),{id:'continuation-readonly',ignored:true})
  assert.deepEqual(report.errors,[]);report.pass=true
 }finally{
  await page?.close();await browser?.close();if(process.env.QA_EVIDENCE)await fs.writeFile(process.env.QA_EVIDENCE,JSON.stringify(report,null,2));console.log(JSON.stringify({pass:!!report.pass,checks:report.checks.length,errors:report.errors}))

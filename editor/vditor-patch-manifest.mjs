@@ -8,7 +8,7 @@ export const patchManifest = {
   "ts/ir/index.ts": ["4520e8cfb47bf3b7e02ca786e30734a9af1fddb2bde126a421c81f0deae3bcab", 1],
   "ts/ir/input.ts": ["0dd745de4a849f7a8579c987eebf94f572faf4b3fe17f85efff88456266fdf02", 1],
   "ts/ir/process.ts": ["075d3c15f32c54727f7639bee7681276dd193f7a6b16774486eef6306da9ff9a", 3],
-  "ts/ir/processKeydown.ts": ["abd015dba72b1ae59cd9efb10291431be3ebe0ef0a6ec532d30a943eded06fef", 1],
+  "ts/ir/processKeydown.ts": ["abd015dba72b1ae59cd9efb10291431be3ebe0ef0a6ec532d30a943eded06fef", 2],
   "ts/markdown/SMILESRender.ts": ["b98368fcb3db38523da56315ad9d5a33bc04d4a2676e00b47d3ac7307055e7e3", 0],
   "ts/markdown/abcRender.ts": ["b25025339694a71ab94d1a8fecbd52c255c01602da85cd1893be1a07679dd86b", 0],
   "ts/markdown/chartRender.ts": ["6994a60e7e3573ecb0fed27b5652d5035b6632673dd618ce5ed4e398c67f7cb1", 0],

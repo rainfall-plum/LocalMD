@@ -5,7 +5,7 @@ export function adaptListKeys(source, {edit, expect}) {
   const first=source.indexOf('export const listIndent ='), after=source.indexOf('export const setTableAlign =',first)
   if(first<0 || after<0 || !source.slice(first,after).includes('liParentElement.querySelectorAll("li")'))
     throw new Error('Vditor list move implementation changed')
-  source='import {planListSelection,executeListPlan,decisionConsumes,moveListSelection,planSoftListBreak,executeSoftListBreak,splitNestedLabel,deleteListBoundary} from "localmd:list-keyboard";\n'+source.slice(0,first)+`
+  source='import {planListSelection,executeListPlan,decisionConsumes,moveListSelection,planContinuationBreak,planSoftListBreak,executeSoftListBreak,splitNestedLabel,deleteListBoundary} from "localmd:list-keyboard";\n'+source.slice(0,first)+`
 // A collapsed native undo bookmark can split a Text node in the same list
 // label. Recheck the exact local text and logical UTF-16 point, never a guessed
 // DOM path or a flattened nested subtree. Noncollapsed native snapshotting
@@ -91,9 +91,15 @@ export const listOutdent=(vditor: IVditor, _li: HTMLElement, range: Range, _pare
             deleteListBoundary(vditor[vditor.currentMode].element,range,event.key)) {
             execAfterRender(vditor);event.preventDefault();return true;
         }
-        if (event.key==="Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && event.keyCode!==229 &&
-            splitNestedLabel(vditor[vditor.currentMode].element,range)) {
-            execAfterRender(vditor);event.preventDefault();return true;
+        if (event.key==="Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && event.keyCode!==229) {
+            const continuation=planContinuationBreak(range);
+            if(continuation){
+                if(continuation())execAfterRender(vditor);
+                event.preventDefault();return true;
+            }
+            if(splitNestedLabel(vditor[vditor.currentMode].element,range)){
+                execAfterRender(vditor);event.preventDefault();return true;
+            }
         }
 `+source.slice(cursor)
   const start=source.indexOf('        if (!isCtrl(event) && !event.altKey && event.key === "Tab") {',source.indexOf('export const fixList ='))

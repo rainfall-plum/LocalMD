@@ -5,7 +5,7 @@
 本轮以隔离候选 `181cedcafab0118a1d961c6d76a139727c37423c` 的 Vditor 清单及 `74ff0ec4bd22e350c57404bdf03af03291d844f4` 独立 DMP 补丁的锁定实现为准。没有替换 Markdown 解析器、重写原生历史或移除正常功能。共同编辑层负责意图、权限、结构证明与动作计划；保留必须在原生生命周期、DOM/选区、序列化或离线加载位置执行的接缝。公开 API 在现有版本中未能证明这些接缝的等价性，**不以猜测的等价性删除补丁**。
 
 - 锁定 `vditor@4.0.1`（package-lock）。机器清单：`editor/vditor-patch-manifest.mjs`，路径相对 `vditor/src/`。
-- 机器统计：**42 个实际改写模块、95 次文本/范围断言、16 个整模块替换**。每个模块在构建图中必须恰好出现一次；未知、遗漏、重复、上游源码摘要或检查数漂移均停止构建。摘要仅折叠 CRLF 为 LF，不忽略空格或注释。
+- 机器统计：**42 个实际改写模块、96 次文本/范围断言、16 个整模块替换**。每个模块在构建图中必须恰好出现一次；未知、遗漏、重复、上游源码摘要或检查数漂移均停止构建。摘要仅折叠 CRLF 为 LF，不忽略空格或注释。
 - 检查数是实际 `expect` 次数，不是浏览器测试数。每次 `edit(...).replace(...)` 在当次待替换文本上检查锚点，默认 1 个匹配；表格两个上下箭头明确允许 2 处。范围替换同时检查边界。检查数 0 仍校验整个上游文件及构建图位置。
 - 下表逐模块明确去留与验证入口；测试名位于 `tests/`（浏览器测试省略 `.browser.mjs`）。这是变更后的必跑回归建议，不把历史结果当成本提交实测。机器清单与文档逐项、总数由 `tests/vditor-build-guards.test.mjs` 校验。
 
@@ -20,7 +20,7 @@
 | `ts/ir/index.ts` | 1 | 任务项复制保留必要空白 | 保留：在原生 clipboard 序列化出口调用共同 localTrimTaskClipboard | empty-task-preservation、clipboard-command-contract |
 | `ts/ir/input.ts` | 1 | 重建同一表格的原文身份 | 保留：实际 DOM 替换前后身份传递 | table-edit-fidelity |
 | `ts/ir/process.ts` | 3 | IR 原生历史快照取消/调度/提交 | 保留：原生时间线接缝必须成组，状态逻辑由 native-history 适配 | first-edit-undo、rapid-editor-undo、s5-history-release-gate.mjs |
-| `ts/ir/processKeydown.ts` | 1 | 围栏语言行焦点进入代码正文 | 保留：原生围栏节点选择与焦点接缝 | smart-code-table |
+| `ts/ir/processKeydown.ts` | 2 | 围栏语言行焦点进入代码正文；列表续行内分行保留强调 | 保留：原生围栏节点选择与焦点接缝 | smart-code-table |
 | `ts/markdown/SMILESRender.ts` | 0 | 禁用上游独立加载器 | 保留：不自行启用新渲染器或远端脚本 | editor 构建、diagram-fallback |
 | `ts/markdown/abcRender.ts` | 0 | 禁用上游独立加载器 | 保留：同上 | editor 构建、diagram-fallback |
 | `ts/markdown/chartRender.ts` | 0 | 禁用上游独立加载器 | 保留：同上 | editor 构建、diagram-fallback |

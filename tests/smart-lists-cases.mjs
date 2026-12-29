@@ -41,6 +41,7 @@ export const sourceListCases=[
 // SV is a literal text editor: verify the actual string, not rich list continuation.
 // Its independent indentation behavior is covered by the source/code suite.
 export function rawSource(c) {
+ if(c.raw!==undefined)return c.raw
  if(c.id==='task-shift-home-open'||c.id==='task-shift-home-checked')return 'NewENT\n  - [ ] Sub\n- [ ] Tail'
  if(c.id==='task-home-type')return 'Z'+c.body
  if(c.id==='task-home-range')return c.body.replace('- [X] ALPHA','Z[X] ALPHA987')
@@ -117,3 +118,39 @@ add('fresh-child-enter','- ROOT\n- CHILD\n- LAST','CHILD',5,['Tab','Enter','type
 add('loose-child-enter','- ROOT\n\n  - CHILD\n\n  - PEER\n\n- LAST','CHILD',5,['Enter','type:More'],'- ROOT\n\n  - CHILD\n  - More\n  - PEER\n- LAST',{raw:'- ROOT\n\n  - CHILD\nMore\n\n  - PEER\n\n- LAST'})
 add('nested-blank-paste','- ROOT\n  - CHILDSUFFIX\n- LAST','CHILDSUFFIX',5,['paste:One\n\nTwo'],'- ROOT\n  - CHILDOne\n  -\n  - TwoSUFFIX\n- LAST',{raw:'- ROOT\n  - CHILDOne\n\nTwoSUFFIX\n- LAST'})
 add('nested-tail-enter','- ROOT\n  - CHILD\n    - LEAF\n- LAST','CHILD',5,['Enter','type:More'],'- ROOT\n  - CHILD\n    - LEAF\n  - More\n- LAST',{raw:'- ROOT\n  - CHILD\nMore\n    - LEAF\n- LAST'})
+
+// A Shift+Enter continuation is not a child LI. Enter within that line must
+// not create a peer marker or move following content or real child items.
+for(const [kind,lead,padding,next] of [['ul','- ','  ','- '],['ol','1. ','   ','2. '],['task','- [ ] ','  ','- [ ] ']]){
+ const prefix=lead+'Parent',tail='\n'+next+'Tail',fresh=['Shift+Enter','type:ABCDEF'],mid=['ArrowLeft','ArrowLeft','ArrowLeft']
+ const row=(name,keys,expect,source,rest={})=>add('continuation-'+kind+'-'+name,prefix+tail,'Parent',6,keys,prefix+expect+tail,
+  {raw:prefix+source+tail,...rest})
+ row('enter-middle',[...fresh,...mid,'Enter','type:X'],'\n'+padding+'ABC\n'+padding+'XDEF','\nABC\nXDEF')
+ row('shift-enter',[...fresh,...mid,'Shift+Enter','type:X'],'\n'+padding+'ABC\n'+padding+'XDEF','\nABC\nXDEF')
+ row('delete-middle',[...fresh,...mid,'Delete'],'\n'+padding+'ABCEF','\nABCEF')
+ row('backspace-middle',[...fresh,...mid,'Backspace'],'\n'+padding+'ABDEF','\nABDEF')
+ row('backspace-join',[...fresh,'Home','Backspace'],'ABCDEF','ABCDEF')
+ row('delete-join',[...fresh,'Home','ArrowLeft','Delete'],'ABCDEF','ABCDEF')
+}
+for(const [kind,head,pad,next,last] of [['ul','- ','  ','- ','- '],['ol','1. ','   ','2. ','3. ']]){
+ const body=head+'Head\n'+next+'Tail',fresh=['Shift+Enter','type:ABCDEF']
+ add('continuation-'+kind+'-line-start',body,'Head',4,[...fresh,'Home','Enter','type:X'],
+  head+'Head\n\n'+pad+'XABCDEF\n'+next+'Tail',{raw:head+'Head\n\nXABCDEF\n'+next+'Tail'})
+ add('continuation-'+kind+'-empty-exit',body,'Head',4,[...fresh,'End','Shift+Enter','Enter','type:X'],
+  head+'Head\n'+pad+'ABCDEF\n'+next+'X\n'+last+'Tail',{raw:head+'Head\nABCDEF\n\nX\n'+next+'Tail'})
+}
+const softKeys=['Shift+Enter','type:ABCDEF','ArrowLeft','ArrowLeft','ArrowLeft']
+for(const [id,body,token,offset,keys,expect,raw] of [
+ ['range','- Parent\n- Tail','Parent',6,[...softKeys,'Shift+ArrowRight','Shift+ArrowRight','Enter','type:X'],'- Parent\n  ABC\n  XF\n- Tail','- Parent\nABC\nXF\n- Tail'],
+ ['reverse','- Parent\n- Tail','Parent',6,[...softKeys,'Shift+ArrowLeft','Shift+ArrowLeft','Enter','type:X'],'- Parent\n  A\n  XDEF\n- Tail','- Parent\nA\nXDEF\n- Tail'],
+ ['owns-child','- Parent\n  - Keep\n- Tail','Parent',6,[...softKeys,'Enter','type:X'],'- Parent\n  ABC\n  XDEF\n  - Keep\n- Tail','- Parent\nABC\nXDEF\n  - Keep\n- Tail'],
+ ['deep','1. Root\n   - Parent\n     - Keep\n2. Tail','Parent',6,[...softKeys,'Enter','type:X'],'1. Root\n   - Parent\n     ABC\n     XDEF\n     - Keep\n2. Tail','1. Root\n   - Parent\nABC\nXDEF\n     - Keep\n2. Tail'],
+ ['loaded','- Parent\n  ABCDEF\n- Tail','ABCDEF',3,['Enter','type:X'],'- Parent\n  ABC\n  XDEF\n- Tail','- Parent\n  ABC\nXDEF\n- Tail'],
+ ['emphasis','- Parent\n  **ABCDEF**\n- Tail','ABCDEF',3,['Enter','type:X'],'- Parent\n  **ABC\n  XDEF**\n- Tail','- Parent\n  **ABC\nXDEF**\n- Tail'],
+ ['after-mark','- Parent\n  **Marked** ABCDEF\n- Tail','ABCDEF',3,['Enter','type:X'],'- Parent\n  **Marked** ABC\n  XDEF\n- Tail','- Parent\n  **Marked** ABC\nXDEF\n- Tail'],
+ ['tail','- Parent\n- Tail','Parent',6,['Shift+Enter','type:ABCDEF','Enter','type:X'],'- Parent\n  ABCDEF\n- X\n- Tail','- Parent\nABCDEF\nX\n- Tail']
+])add('continuation-'+id,body,token,offset,keys,expect,{raw})
+add('continuation-history','- Parent\n  ABCDEF\n- Tail','ABCDEF',3,['Enter'],'- Parent\n  ABC\n  DEF\n- Tail',{raw:'- Parent\n  ABC\nDEF\n- Tail',undo:true})
+add('continuation-already-multiline','- Parent\n  ABCDEF\n  Other\n- Tail','ABCDEF',3,['Enter','type:X'],'- Parent\n  ABC\n  XDEF\n  Other\n- Tail',{raw:'- Parent\n  ABC\nXDEF\n  Other\n- Tail'})
+// An emphasis boundary is not the end of the continuation if plain text follows.
+add('continuation-end-mark','- Parent\n  ABC**DEF**GHI\n- Tail','DEF',3,['Enter','type:X'],'- Parent\n  ABC**DEF**\n  XGHI\n- Tail',{raw:'- Parent\n  ABC**DEF\nX**GHI\n- Tail'})

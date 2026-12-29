@@ -206,7 +206,12 @@ const offline = {
       if(relative==='ir/processKeydown.ts'){
         const toBody='range.selectNodeContents(preBeforeElement.nextElementSibling.firstChild);',src=original.replace(/\r\n/g,'\n')
         if(!src.includes(toBody))throw Error('Vditor IR fence body change')
-        return result('import {focusCodeStart} from "localmd:code-indent";\n'+edit(src).replace(toBody+'\n            range.collapse(true);','focusCodeStart(preBeforeElement.nextElementSibling?.querySelector("code"));').value)
+        // IR normally inserts literal formatting markers before fixList. A
+        // proven in-item continuation must reach its owner with the original
+        // selection and emphasis intact; literal code keeps the native path.
+        const split='range.startOffset < newlineElement.textContent.length)'
+        return result('import {planContinuationBreak} from "localmd:list-keyboard";\nimport {focusCodeStart} from "localmd:code-indent";\n'+
+          edit(src).replace(split,'range.startOffset < newlineElement.textContent.length && (event.keyCode===229 || event.ctrlKey || event.metaKey || !planContinuationBreak(range)))').replace(toBody+'\n            range.collapse(true);','focusCodeStart(preBeforeElement.nextElementSibling?.querySelector("code"));').value)
       }
       if (relative === 'sv/processKeydown.ts') {
         const js=original.replace(/\r\n/g,'\n'), start=js.indexOf('    const element = vditor.sv.element;'),
