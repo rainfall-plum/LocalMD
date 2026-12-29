@@ -1,10 +1,10 @@
 .settings-storage{line-height:1.5}
 .settings-storage .lh-group + .lh-group,
 .settings-storage .lh-group + .lh-detail,
-.settings-storage .lh-detail + .lh-group { margin-block-start: 16px; }
+.settings-storage .lh-detail + .lh-group { margin-block-start: 24px; }
 .settings-storage h3 {
-  margin: 0 0 5px; font-size: 12px; font-weight: 600;
-  line-height: 1.5; color: var(--text-muted);
+  margin:0 0 7px; padding-block-end:8px; border-block-end:1px solid var(--border-subtle);
+  font-size:16px; line-height:22px; font-weight:600; color:var(--text-primary);
 }
 .settings-storage .lh-actions {
   display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px;

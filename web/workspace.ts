@@ -476,7 +476,7 @@ class Workspace {
 
     } catch (error) {
       this.fatal = !this.session && error instanceof ApiError && error.status === 401
-        ? '请在本机运行启动脚本 start.bat 授权此浏览器。可直接使用新开的页面；如要回到本页，请点下方按钮。'
+        ? '请在本机运行启动脚本授权此浏览器。默认浏览器使用 start.bat，Edge 可使用 start-edge.bat，其他浏览器或独立配置使用 authorize-browser.bat 获取一次性授权链接。授权后可点击“重新连接”。'
         : message(error)
     }
     finally { this.loading = false; this.update() }

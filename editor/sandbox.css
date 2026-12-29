@@ -1,17 +1,14 @@
+/* Theme colors and typography are loaded by build.mjs from shared/visual-tokens.css. */
 :root {
-  color-scheme:light; --bg-primary:#ffffff; --bg-sidebar:#f7f6f3; --bg-hover:#efeeeb; --bg-active:#e9e7e3;
-  --bg-code:#f6f5f2; --inline-code-ink:#ad3d45; --inline-code-bg:#f2f0ed; --text-primary:#2f2d2a; --text-secondary:#53514d; --text-muted:#696660;
-  --border-subtle:#e8e6e1; --border-divider:#dedbd4; --accent:#326457; --bg-tooltip:#373633;
-  --warning-bg:#faf5e6; --warning-fg:#6c501d; --warning-border:#ddceb0; --selected:#dce7e0;
-  --code-inset:14px 17px; --code-leading:1.65; --code-radius:6px;
-  --gutter:clamp(20px,4vw,52px); --body-max:960px; --control-radius:5px; --mono:Consolas,"SFMono-Regular","Microsoft YaHei UI",monospace;
-  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --sans:var(--font-ui); --mono:Consolas,"SFMono-Regular","Microsoft YaHei UI",monospace;
+  --gutter:clamp(20px,4vw,52px); --body-max:960px;
+  --inline-code-ink:#ad3d45; --inline-code-bg:#f2f0ed;
+  --warning-fg:#6c501d; --warning-border:#ddceb0; --selected:var(--selection-bg);
+  --code-inset:14px 17px; --code-leading:1.65; --code-radius:var(--control-radius);
 }
 :root[data-theme=dark] {
-  color-scheme:dark; --bg-primary:#20201e; --bg-sidebar:#252522; --bg-hover:#32322e; --bg-active:#3c3b36;
-  --bg-code:#2b2b28; --inline-code-ink:#f4a3a5; --inline-code-bg:#34322f; --text-primary:#e6e4dd; --text-secondary:#c2bfb6; --text-muted:#a6a299;
-  --border-subtle:#363632; --border-divider:#484741; --accent:#a0c4b4; --bg-tooltip:#e5e3dc; --selected:#3b5145;
-  --warning-bg:#373021; --warning-fg:#e9cf98; --warning-border:#69573a;
+  --inline-code-ink:#f4a3a5; --inline-code-bg:#34322f;
+  --warning-fg:#e9cf98; --warning-border:#69573a;
 }
 html,body {height:100%;margin:0;overflow:hidden;background:var(--bg-primary);color:var(--text-primary);font-family:var(--sans)}
 body {display:flex;flex-direction:column}
@@ -21,8 +18,8 @@ button:focus-visible, summary:focus-visible {outline:2px solid var(--accent)!imp
  --toolbar-background-color:var(--bg-primary);--toolbar-icon-color:var(--text-muted);--toolbar-icon-hover-color:var(--text-primary);
  --toolbar-height:36px;--border-color:var(--border-subtle);--second-color:var(--text-muted);--panel-background-color:var(--bg-primary);
  --textarea-background-color:var(--bg-primary);--textarea-text-color:var(--text-primary);--heading-border-color:var(--border-subtle);
- --panel-shadow:0 4px 16px rgb(0 0 0 / 10%);--input-background-color:var(--bg-sidebar);
- --button-background-color:var(--bg-hover);--tip-background-color:var(--bg-tooltip);--tip-shadow:none;--quote-marker-color:var(--text-muted);
+ --panel-shadow:var(--shadow-popup);--input-background-color:var(--bg-sidebar);
+ --button-background-color:var(--bg-hover);--tip-background-color:var(--bg-tooltip);--tip-shadow:var(--shadow-popup);--quote-marker-color:var(--text-muted);
  --list-marker-color:var(--text-muted);--code-background-color:var(--bg-code);--inline-code-background-color:var(--bg-code);
  --editor-bottom:2rem;--resize-background-color:var(--border-subtle);
 }
@@ -46,23 +43,26 @@ html:is([data-toolbar=compact],[data-toolbar=full]):not([data-tools-expanded=yes
 html:is([data-toolbar=compact],[data-toolbar=full]):not([data-tools-expanded=yes]) #editor .vditor-toolbar__item:has(>[data-type=strike],>[data-type=ordered-list],>[data-type=check],>[data-type=inline-code],>[data-type=upload],>[data-type=table],>[data-type=line]){display:none}
 html[data-toolbar=hidden] #editor .vditor-toolbar{display:none}
 #editor .vditor-reset {
- color:var(--text-primary);background:var(--bg-primary);font:400 16px/1.78 var(--sans);text-rendering:optimizeLegibility;caret-color:var(--accent);
+ color:var(--text-primary);background:var(--bg-primary);font:400 var(--reading-size)/var(--reading-leading) var(--sans);text-rendering:optimizeLegibility;caret-color:var(--accent);
  padding-block:clamp(24px,4vh,54px) max(18vh,100px)!important;
 }
 #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset {padding-inline:max(var(--gutter),calc((100% - var(--body-max))/2))!important}
 html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{padding-inline:var(--gutter)!important}
-#editor .vditor-reset :is(h1,h2,h3,h4,h5,h6){color:var(--text-primary);border:none;font-weight:640;margin-block:1.65em .55em;padding:0;line-height:1.38;letter-spacing:-.015em;scroll-margin-top:18px}
-#editor .vditor-reset h1{font-size:clamp(29px,3.4vw,38px);line-height:1.28;margin-bottom:.7em;letter-spacing:-.03em}
-#editor .vditor-reset h2{font-size:clamp(22px,2.2vw,26px)} #editor .vditor-reset h3{font-size:20px}
-#editor .vditor-reset h4{font-size:17px} #editor .vditor-reset :is(h5,h6){font-size:15px}
+#editor .vditor-reset :is(h1,h2,h3,h4,h5,h6){color:var(--text-primary);border:none;font-weight:650;margin-block:1.4em .4em;padding:0;line-height:1.32;letter-spacing:-.014em;scroll-margin-top:18px}
+#editor .vditor-reset h1{font-size:clamp(27px,3vw,32px);line-height:1.25;font-weight:700;letter-spacing:-.025em}
+/* Only an actual leading H1 gets page-title treatment: no fabricated title or source node. */
+#editor .vditor-reset > h1:first-child{font-size:var(--page-title-size);line-height:var(--page-title-leading);margin-block-end:.55em}
+#editor .vditor-reset h2{font-size:clamp(22px,2.2vw,26px)} #editor .vditor-reset h3{font-size:21px}
+#editor .vditor-reset h4{font-size:18px} #editor .vditor-reset :is(h5,h6){font-size:15px}
 #editor .vditor-reset > :first-child{margin-top:0}
 #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset > :is(h1,h2,h3,h4,h5,h6)::before{display:none;content:none}
 #editor .vditor-reset :is(p,ul,ol,blockquote,table){margin-block:.65em}
 #editor .vditor-reset :is(ul,ol){padding-inline-start:1.65em}
-#editor .vditor-reset li{margin-block:.16em}
+#editor .vditor-reset li{margin-block:.125em}
+#editor .vditor-reset li > :is(ul,ol){margin-block:.2em}
 #editor .vditor-reset li::marker{color:var(--text-muted)}
 #editor .vditor-reset a{color:var(--accent);text-decoration:underline;text-decoration-color:var(--border-divider);text-underline-offset:.2em}
-#editor .vditor-reset blockquote{border-left:3px solid var(--border-divider);color:var(--text-secondary);background:transparent;padding:.05em 0 .05em 1em;margin-inline:0}
+#editor .vditor-reset blockquote{border-left:3px solid var(--text-muted);color:var(--text-secondary);background:transparent;padding:.05em 0 .05em 1em;margin-inline:0}
 /* Quotation spacing belongs to the rail. Flex children do not collapse
    adjacent margins: regular paragraph margins otherwise make a one-line
    quote almost two lines tall. Callout titles/content use their own layout. */
@@ -134,9 +134,9 @@ html[data-reading=yes] #editor .vditor-preview>.vditor-reset{--preview-gutter:va
 html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!important;padding-inline:clamp(14px,2vw,32px)!important}
 #editor .vditor-sv{background:var(--bg-primary);color:var(--text-primary);padding:clamp(16px,2.4vw,34px);min-width:0;box-sizing:border-box;line-height:1.68;tab-size:4}
 #editor .vditor-reset table{display:block;width:max-content;max-width:100%;overflow-x:auto;border-collapse:collapse}
-#editor .vditor-reset :is(th,td){border:1px solid var(--border-divider);padding:.42em .78em;min-width:2.2em}
+#editor .vditor-reset :is(th,td){border:1px solid var(--border-divider);padding:.38em .72em;min-width:2.2em}
 #editor .vditor-reset tr{background:transparent;border-color:var(--border-divider)}
-#editor .vditor-reset th{background:var(--bg-sidebar);font-weight:600}
+#editor .vditor-reset th{background:var(--bg-sidebar);font-weight:600;color:var(--text-primary)}
 #editor .vditor-reset img{max-width:100%;height:auto;object-fit:contain}
 /* CSS zoom shrinks the intrinsic size; the 85% cap also shrinks
    previously column-limited images. Layout, caret and hit testing use the
@@ -227,19 +227,10 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 
 /* Popup system inside the opaque editor iframe. Only styling: Vditor retains
    range handling, action order, dismissal, and the original form controls. */
-:root {
-  --text-on-tooltip:#fff;--danger:#9d422c;--negative-bg:#f9e7e2;
-  --shadow-popup:0 8px 26px #29231520;--overlay-bg:#22201c55;
-}
-:root[data-theme=dark] {
-  --text-on-tooltip:#242321;--danger:#f0ad99;--negative-bg:#482d28;
-  --shadow-popup:0 8px 26px #0006;--overlay-bg:#0008;
-}
-#editor {--panel-shadow:var(--shadow-popup);--tip-shadow:var(--shadow-popup)}
 #editor .vditor-toolbar--pin{z-index:8}
 #editor .vditor-hint,#editor .vditor-panel {
   box-sizing:border-box;border:1px solid var(--border-divider);background:var(--bg-primary);
-  color:var(--text-primary);border-radius:8px;box-shadow:var(--shadow-popup);font-family:var(--sans);
+  color:var(--text-primary);border-radius:var(--popup-radius);box-shadow:var(--shadow-popup);font-family:var(--sans);
   animation:none;
 }
 #editor .vditor-hint{padding:4px;max-width:min(300px,calc(100vw - 16px));overscroll-behavior:contain}
@@ -396,7 +387,7 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
   display:none;
 }
 
-.lmd-slash{box-sizing:border-box;display:flex;flex-direction:column;position:fixed;z-index:1000;width:min(238px,calc(100vw - 16px));min-width:0;overflow:hidden;background:var(--bg-primary);color:var(--text-primary);border:1px solid var(--border-divider);border-radius:8px;box-shadow:var(--shadow-popup);font:13px/1.45 var(--sans)}
+.lmd-slash{box-sizing:border-box;display:flex;flex-direction:column;position:fixed;z-index:1000;width:min(238px,calc(100vw - 16px));min-width:0;overflow:hidden;background:var(--bg-primary);color:var(--text-primary);border:1px solid var(--border-divider);border-radius:var(--popup-radius);box-shadow:var(--shadow-popup);font:13px/1.45 var(--sans)}
 
 .lmd-slash-search{display:flex;align-items:center;gap:8px;min-height:35px;margin:5px 5px 0;padding:0 8px;color:var(--text-muted);border-radius:var(--control-radius)}
 .lmd-slash-search:focus-within{background:var(--bg-sidebar);box-shadow:inset 0 0 0 1px var(--border-divider)}
@@ -475,12 +466,17 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 .lmd-block-grip{position:fixed;z-index:10;width:22px;height:23px;padding:0;color:var(--text-muted);cursor:grab;font-size:16px;line-height:23px}
 .lmd-block-launch:hover,.lmd-block-grip:hover,.lmd-block-panel button:hover,.lmd-block-panel select:hover{background:var(--bg-hover);color:var(--text-primary)}
 .lmd-block-grip[hidden],.lmd-block-panel[hidden],.lmd-block-drop[hidden]{display:none!important}
-.lmd-block-panel{box-sizing:border-box;position:fixed;z-index:30;width:min(310px,calc(100vw - 16px));max-height:calc(100dvh - 16px);display:flex;flex-direction:column;gap:7px;padding:10px;border:1px solid var(--border-subtle);border-radius:7px;background:var(--bg-primary);color:var(--text-primary);box-shadow:0 4px 16px rgb(0 0 0 / 10%);font:13px/1.5 var(--sans)}
+.lmd-block-panel{box-sizing:border-box;position:fixed;z-index:30;width:min(310px,calc(100vw - 16px));max-height:calc(100dvh - 16px);display:flex;flex-direction:column;gap:7px;padding:10px;border:1px solid var(--border-subtle);border-radius:var(--popup-radius);background:var(--bg-primary);color:var(--text-primary);box-shadow:var(--shadow-popup);font:13px/1.5 var(--sans)}
 .lmd-block-panel header{display:flex;align-items:center;justify-content:space-between}.lmd-block-panel header button{font-size:18px;line-height:1.2}.lmd-block-panel small{color:var(--text-muted);font-size:12px}
 .lmd-block-rows{min-height:0;overflow:auto;max-height:min(380px,48vh);border-block:1px solid var(--border-subtle);padding:4px 0}
 .lmd-block-option{display:flex;align-items:baseline;text-align:start;gap:9px;padding:5px 6px;width:100%;line-height:1.5}.lmd-block-option small{flex:0 0 3em}.lmd-block-option span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lmd-block-option[aria-selected=true]{background:var(--bg-hover);box-shadow:inset 2px 0 var(--accent)}
+.lmd-block-option[aria-selected=true]{background:var(--selection-bg);color:var(--text-primary)}
 .lmd-block-actions{display:flex;flex-wrap:wrap;align-items:center;gap:2px}.lmd-block-actions button,.lmd-block-actions select{padding:4px 5px;font-size:12px}
 .lmd-block-panel :disabled{opacity:.45;cursor:default}.lmd-block-drop{position:fixed;height:2px;background:var(--accent);z-index:35;pointer-events:none}
 
 ::highlight(lmd-selected-blocks){background-color:var(--selected);color:var(--text-primary)}
+
+@media (forced-colors:active) {
+  .lmd-block-option[aria-selected=true]{outline:1px solid Highlight;outline-offset:-1px}
+  ::highlight(lmd-selected-blocks){background-color:Highlight;color:HighlightText}
+}

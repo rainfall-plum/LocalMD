@@ -1,4 +1,4 @@
-﻿param([switch]$NoBrowser)
+﻿param([switch]$NoBrowser, [ValidateSet('Default', 'Edge', 'Chrome', 'Manual')][string]$Browser = 'Default')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'scripts/windows-common.ps1')
 $savedNoBrowser = $env:LOCALMD_NO_BROWSER
@@ -8,7 +8,11 @@ try {
     $node = Get-LocalMDNode
     Assert-LocalMDBuild
     Initialize-LocalMDProfile $node
-    & $node dist/server/main.js
+    if ($PSBoundParameters.ContainsKey('Browser')) {
+        & $node dist/server/main.js ("--browser=" + $Browser.ToLowerInvariant())
+    } else {
+        & $node dist/server/main.js
+    }
     exit $LASTEXITCODE
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)

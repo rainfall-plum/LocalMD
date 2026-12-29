@@ -1,12 +1,14 @@
 import {createHash} from 'node:crypto'
 import {createServer as createPipe} from 'node:net'
-import {spawn,execFileSync} from 'node:child_process'
+import {execFileSync} from 'node:child_process'
 import {userInfo} from 'node:os'
 import {mkdirSync,existsSync,readFileSync,writeFileSync,renameSync,rmSync} from 'node:fs'
 import {setTimeout as pause} from 'node:timers/promises'
 import path from 'node:path'
 import {createServer} from './server.js'
 import {openWindowsBrowserGrants} from './browser-grants.js'
+import {browserTarget,launchAuthorizedBrowser,type LaunchTarget} from './windows-browser-launch.js'
+import {showBrowserAuthorization} from './windows-browser-authorization.js'
 import {loadConfig} from './config.js'
 import {secret} from './leases.js'
 import {controlRequest,readControlFrame,waitForProcessExit,waitForLegacyPortClose} from './local-control.js'
@@ -42,25 +44,34 @@ function writeKey(token:string){
   const temp=keyfile+'.'+process.pid+'.tmp'
   try{writeFileSync(temp,token,{flag:'wx'});renameSync(temp,keyfile)}finally{rmSync(temp,{force:true})}
 }
-async function controlExisting(){
+async function controlExisting(target:LaunchTarget){
   // A duplicate headless launch must not ask the incumbent to open a window:
   // Only this invocation is headless; a later interactive launch can still open the browser.
   const headlessReuse=action==='open'&&process.env.LOCALMD_NO_BROWSER==='1'
-  const wireAction=headlessReuse?'status':action
+  const manual=!headlessReuse&&action==='open'&&target==='manual'
+  const explicit=!headlessReuse&&action==='open'&&target!=='default'
+  const wireAction=headlessReuse||manual?'status':explicit?(target==='edge'?'open-edge':'open-chrome'):action
   const begin=performance.now()
   for(;;){
     const token=key()
     let reply=await controlRequest(pipe,token,wireAction)
     const legacy=reply.kind==='legacy-error'
-    if(legacy&&token&&wireAction!=='status')reply=await controlRequest(pipe,token,action,true)
+    if(legacy&&!explicit&&token&&wireAction!=='status')reply=await controlRequest(pipe,token,action,true)
     if(reply.kind==='absent')return false
+    if(reply.kind==='browser-unavailable')throw Error('服务仍在运行，但未能启动指定浏览器。请检查安装后重试。')
     if(reply.kind==='ok'){
       if(action==='stop'){
         if(reply.pid){await waitForProcessExit(reply.pid);console.log('LocalMD 已停止。')}
         else{await waitForLegacyPortClose(loadConfig(configFile).server.port);console.log('旧版 LocalMD 的本机端口已关闭。')}
       }else if(action==='status')console.log('LocalMD 正在运行。')
       else if(headlessReuse)console.log('LocalMD 已在运行；没有打开浏览器，也没有重启服务。')
-      else console.log('LocalMD 已在运行，已请求打开浏览器；没有重启服务。')
+      else if(manual){
+        await showBrowserAuthorization(async()=>{
+          const result=await controlRequest(pipe,key(),'authorize')
+          if(result.kind!=='ticket')throw Error('当前服务未能授权')
+          return result.url
+        })
+      }else console.log('LocalMD 已在运行，已请求打开浏览器；没有重启服务。')
       return true
     }
     if(action==='status'&&(reply.kind==='starting'||reply.kind==='stopping')){
@@ -69,6 +80,7 @@ async function controlExisting(){
     if(reply.kind==='starting'||reply.kind==='stopping'){
       if(performance.now()-begin>=20000)throw Error(reply.kind==='starting'?'LocalMD 启动尚未完成，请稍后重试':'LocalMD 停止尚未完成，请稍后重试')
     }else if(performance.now()-begin>=1200){
+      if(explicit&&(legacy||reply.kind==='denied'))throw Error('服务未接受指定浏览器的请求。请确认当前账户和配置；如刚升级，请先使用 restart.bat 重启一次。')
       if(legacy&&headlessReuse)throw Error('旧版 LocalMD 无法确认无浏览器启动；未请求打开浏览器，请先停止旧版')
       if(legacy)throw Error(action==='status'?'旧版 LocalMD 无法提供状态；升级之前请先正常停止它':'旧版 LocalMD 没有接受控制请求；请确认使用同一 Windows 账户和同一配置')
       throw Error('本机控制请求校验失败；请确认使用同一 Windows 账户和同一配置')
@@ -77,7 +89,8 @@ async function controlExisting(){
   }
 }
 async function main(){
-  if(await controlExisting())return
+  const target=action==='open'?browserTarget(process.argv.slice(2)):'default'
+  if(await controlExisting(target))return
   if(action!=='open'){
     console.log('LocalMD 未运行。')
     if(action==='status')process.exitCode=3
@@ -92,34 +105,42 @@ async function main(){
   let log:DiagnosticLog|undefined
   let shutdownRequested=false
   let closing:Promise<void>|undefined
-  const open=()=>{
-    if(!server)return
-    spawn(path.join(process.env.SystemRoot!,'explorer.exe'),[server.ticket()],{windowsHide:true,stdio:'ignore'}).on('error',()=>console.error('浏览器启动失败，请重试 start.bat')).unref()
-  }
   const ipc=createPipe(socket=>{
     const timer=setTimeout(()=>socket.destroy(),3000)
     socket.once('close',()=>clearTimeout(timer))
     socket.on('error',()=>socket.destroy())
-    void readControlFrame(socket).then(line=>{
+    void readControlFrame(socket).then(async line=>{
       const [credential,command,...extra]=line.split(' ')
       const legacy=command==='open'||command==='stop'
-      if(credential!==token||extra.length||!['open','stop','open2','stop2','status2'].includes(command??'')){
+      if(credential!==token||extra.length||!['open','stop','open2','open-edge2','open-chrome2','authorize2','stop2','status2'].includes(command??'')){
         log?.record('control.rejected',{reason:'invalid'})
         socket.end(legacy?'error':'denied\n');return
       }
       if(phase==='starting'){socket.end(legacy?'error':'starting\n');return}
       if(phase==='stopping'&&command!=='stop2'&&command!=='stop'){socket.end(legacy?'error':'stopping\n');return}
+      // Request per-browser authorization only from the existing private owner
+      // channel. The launcher presents the ticket locally, never over HTTP.
+      if(command==='authorize2'){
+        socket.end('ticket '+server!.ticket()+'\n');return
+      }
+      if(command.startsWith('open')){
+        log?.record('control.open')
+        const requested=command==='open-edge2'?'edge':command==='open-chrome2'?'chrome':'default'
+        try{await launchAuthorizedBrowser(requested,()=>server!.ticket())}
+        catch{socket.end(legacy?'error':'browser-unavailable\n');return}
+      }
       // The owner PID is sent only to callers that proved they have this profile's key.
       socket.end(legacy?'ok':'ok '+process.pid+'\n')
       if(command.startsWith('stop')){log?.record('control.stop');requestShutdown()}
-      else if(command.startsWith('open')){log?.record('control.open');open()}
     }).catch(()=>socket.destroy())
   })
+  const manualDialogAbort=new AbortController()
   const closePipe=()=>new Promise<void>(resolve=>ipc.close(()=>resolve()))
   function requestShutdown(){
     if(phase==='starting'){shutdownRequested=true;return}
     if(closing)return
     phase='stopping'
+    manualDialogAbort.abort()
     closing=(async()=>{
       log?.record('service.stopping')
       try{
@@ -143,7 +164,7 @@ async function main(){
       ipc.listen(pipe,()=>{ipc.off('error',reject);resolve()})
     })
   }catch(error){
-    if((error as NodeJS.ErrnoException).code==='EADDRINUSE'&&await controlExisting())return
+    if((error as NodeJS.ErrnoException).code==='EADDRINUSE'&&await controlExisting(target))return
     throw error
   }
   ipc.on('error',()=>log?.record('control.rejected',{reason:'internal'}))
@@ -172,7 +193,16 @@ async function main(){
     server.startLan()
     log?.record('service.ready')
     console.log('LocalMD 已启动并就绪：',server.origin,' 按 Ctrl+C 停止。')
-    if(process.env.LOCALMD_NO_BROWSER!=='1')open()
+    if(process.env.LOCALMD_NO_BROWSER!=='1'){
+      try{
+        if(target==='manual')await showBrowserAuthorization(async()=>{
+          if(phase!=='ready')throw Error('当前服务未能授权')
+          return server!.ticket()
+        },manualDialogAbort.signal)
+        else await launchAuthorizedBrowser(target,()=>server!.ticket())
+      }
+      catch{console.error('服务已就绪，但浏览器未启动；请检查安装并重新运行启动脚本，无需重启服务。')}
+    }
   }catch(error){
     log?.record('service.start-failed',{reason:reason(error)})
     try{await server?.close()}catch{/* preserve original startup cause */}

@@ -2,14 +2,14 @@
 dialog.md-panel {
   position:fixed; inset:0; margin:auto; padding:0; width:min(500px,calc(100vw - 40px)); max-width:none;
   max-height:min(calc(100dvh - 40px),850px); overflow:hidden;
-  border:1px solid var(--border-divider); border-radius:10px;
+  border:1px solid var(--border-divider); border-radius:var(--popup-radius,10px);
   background:var(--bg-primary); color:var(--text-primary); box-shadow:var(--shadow-popup);
-  --panel-pad:22px;
+  --panel-pad:24px;
 }
 dialog.md-panel[open] { display:flex; flex-direction:column; }
 dialog.md-panel.wide { width:min(880px,calc(100vw - 40px)); }
 dialog.md-panel-form { width:min(460px,calc(100vw - 40px)); }
-dialog.md-panel-search { width:min(568px,calc(100vw - 40px)); }
+dialog.md-panel-search { width:min(592px,calc(100vw - 40px)); }
 dialog.md-panel::backdrop { background:var(--overlay-bg); }
 /* One visual backdrop for the host workspace. Native ::backdrop still owns
    light-dismiss and inertness. Replacing a dialog never fades the page twice;
@@ -37,7 +37,7 @@ dialog.md-panel::backdrop { background:var(--overlay-bg); }
 .md-panel .panel-heading { min-width:0; }
 .md-panel .panel-title-row { display:flex; align-items:center; gap:8px; min-width:0; }
 .md-panel .panel-title-row h2 { min-width:0; }
-.md-panel h2 { margin:0; display:flex; gap:9px; align-items:center; color:var(--text-primary); font-size:17px; font-weight:650; line-height:1.35; }
+.md-panel h2 { margin:0; display:flex; gap:9px; align-items:center; color:var(--text-primary); font-size:18px; font-weight:600; line-height:1.4; }
 .md-panel h2:focus { outline:none; }
 .md-panel h2 svg { width:17px; height:17px; color:var(--text-secondary); }
 .md-panel .panel-subtitle { margin:4px 0 0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--text-muted); font-size:12px; font-weight:400; }
@@ -81,7 +81,7 @@ dialog.md-panel::backdrop { background:var(--overlay-bg); }
 }
 .md-panel .empty-history .empty-panel svg { width:18px; height:18px; }
 .md-panel .history-grid { min-width:0; display:grid; grid-template-columns:minmax(145px,180px) minmax(0,1fr); gap:12px; align-items:stretch; }
-.md-panel .history-versions { display:flex; flex-direction:column; min-width:0; min-height:0; padding:8px; border:1px solid var(--border-subtle); border-radius:6px; }
+.md-panel .history-versions { display:flex; flex-direction:column; min-width:0; min-height:0; padding:8px; background:var(--bg-sidebar); border-radius:var(--control-radius); }
 .md-panel .history-versions h3 { margin:0; display:flex; justify-content:space-between; padding:0 5px 5px; color:var(--text-secondary); font-size:12px; }
 .md-panel .history-versions h3 span { color:var(--text-muted); font-weight:400; }
 .md-panel .version-list { display:flex; flex-direction:column; overflow:auto; max-height:min(44dvh,330px); min-width:0; gap:4px; }

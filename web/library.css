@@ -1,5 +1,6 @@
 .workspace-shell .side-bottom {display:flex;align-items:center;gap:4px}
 .sidebar-favorites {max-height:15vh;overflow:auto;padding:0 9px;flex:none}
+.workspace-shell .sidebar-favorites .section-heading {padding-inline-start:9px;color:var(--text-muted);font-size:12px;line-height:18px;font-weight:600}
 .sidebar-favorites .file-row {height:28px}
 .workspace-shell .tab .tab-pin {color:var(--accent);flex:none}
 .tree-pin {position:relative}

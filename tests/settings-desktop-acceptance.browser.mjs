@@ -187,7 +187,13 @@ try {
       assert.equal(await nav.getAttribute('aria-orientation'),'vertical')
       assert.deepEqual(await nav.getByRole('tab').allTextContents(),Object.keys(fields))
       const shell=await d.boundingBox()
-      assert.ok(shell.width>=780&&shell.width<=900&&shell.height>=500&&shell.height<=590,'desktop two-column proportions: '+JSON.stringify(shell))
+      // The desktop frame now grows with the viewport but stops well short of full screen.
+      const targetWidth=Math.min(1080,width-Math.max(32,Math.min(120,width*.08)))
+      const targetHeight=Math.min(752,height*.85)
+      assert.ok(Math.abs(shell.width-targetWidth)<1&&Math.abs(shell.height-targetHeight)<1,
+        'desktop responsive settings frame: '+JSON.stringify({shell,targetWidth,targetHeight}))
+      const rail=await nav.boundingBox()
+      assert.ok(Math.abs(rail.width-Math.max(178,Math.min(200,width*.18)))<1,'responsive category rail')
       const measurements={}
       for(const [name,slug] of [['外观','appearance'],['编辑区宽度','width'],['编辑与保存','editor'],['工作区','workspace'],['文档目录','documents'],['存储与维护','storage'],['局域网与服务','service']]){
         const trigger=nav.getByRole('tab',{name,exact:true})

@@ -1,25 +1,25 @@
 /* Owner settings: a single native dialog with an independently scrollable active panel.
    The guest reading preferences have their own UI; no host settings are exposed there. */
 dialog.md-panel-settings {
-  width: min(840px, calc(100vw - 32px));
-  height: min(540px, calc(100dvh - 32px));
+  width: min(1080px, calc(100vw - clamp(32px, 8vw, 120px)));
+  height: min(752px, 85dvh);
   max-height: calc(100dvh - 32px);
   font: 13px/1.5 var(--font-ui);
 }
-.md-panel-settings > .panel-header { padding: 13px 22px; align-items: center; }
+.md-panel-settings > .panel-header { padding: 15px 24px; align-items: center; }
 .md-panel-settings .settings-surface {
   flex: 1 1 auto; min-height: 0; display: grid;
-  grid-template-columns: 152px minmax(0,1fr); grid-template-rows: minmax(0,1fr);
+  grid-template-columns: clamp(178px, 18vw, 200px) minmax(0,1fr); grid-template-rows: minmax(0,1fr);
 }
 .md-panel-settings .settings-categories {
   display:flex; flex-direction:column; gap:3px; min-width:0;
-  padding:17px 9px; overflow-y:auto; overscroll-behavior:contain;
+  padding:22px 10px; overflow-y:auto; overscroll-behavior:contain;
   background:var(--bg-sidebar); border-inline-end:1px solid var(--border-subtle);
 }
 .md-panel-settings .settings-categories > button {
   display:flex; align-items:center; flex:none; justify-content:flex-start; gap:9px;
   min-width:0; min-height:37px; padding:6px 12px; text-align:start;
-  border:0; border-radius:5px; color:var(--text-secondary); font-size:13px;
+  border:0; border-radius:var(--control-radius); color:var(--text-secondary); font-size:13px;
   white-space:normal; line-height:1.45; background:transparent;
 }
 .md-panel-settings .settings-categories svg { flex:none; }
@@ -29,31 +29,30 @@ dialog.md-panel-settings {
 }
 .md-panel-settings .settings-categories > button:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .md-panel-settings .settings-content {
-  min-width:0; min-height:0; padding:20px 26px 24px; overflow:auto;
+  /* The scroll surface fills the pane; its reading column stays centered. */
+  --settings-gutter:clamp(24px, 3.3vw, 48px);
+  min-width:0; min-height:0; padding:28px max(var(--settings-gutter), calc((100% - 800px) / 2)) 36px; overflow:auto;
   overscroll-behavior:contain; scrollbar-gutter:stable; scrollbar-width:thin;
   scrollbar-color:var(--border-divider) transparent; overflow-wrap:anywhere;
 }
 .md-panel-settings .settings-content[hidden] { display:none; }
 .md-panel-settings .settings-category-title {
-  margin:0 0 13px; color:var(--text-primary); font-size:17px; font-weight:620; line-height:1.4;
+  margin:0 0 20px; color:var(--text-primary); font-size:24px; font-weight:600; line-height:30px;
 }
 .md-panel-settings .settings-section-label {
-  margin:0 0 4px; color:var(--text-muted); font-size:12px; line-height:1.5; font-weight:600;
+  margin:0 0 7px; padding-block-end:8px; border-block-end:1px solid var(--border-subtle);
+  color:var(--text-primary); font-size:16px; line-height:22px; font-weight:600;
 }
 
 .md-panel-settings .settings-pref-section + .settings-pref-section,
-.md-panel-settings .settings-shortcuts:not(:first-child) {margin-block-start:14px;padding-block-start:12px;border-block-start:1px solid var(--border-subtle)}
-.md-panel-settings .settings-category-title + .settings-shortcuts {margin-block:0 10px;padding-block:0 8px;border:0;border-block-end:1px solid var(--border-subtle)}
+.md-panel-settings .settings-shortcuts:not(:first-child) {margin-block-start:24px}
+.md-panel-settings .settings-category-title + .settings-shortcuts {margin-block:0 18px}
 .md-panel-settings .settings-row {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
-  min-height: 48px; padding: 4px 0;
-}
-.md-panel-settings .settings-row + .settings-row,
-.md-panel-settings .settings-row + .settings-block .settings-row {
-  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
+  min-height: 48px; padding: 5px 0;
 }
 .md-panel-settings .settings-row-label {
-  min-width: 0; color: var(--text-primary); font-size: 13px; font-weight: 500;
+  min-width: 0; color: var(--text-primary); font-size: 14px; font-weight: 500;
 }
 .md-panel-settings label.settings-row-label { cursor: pointer; }
 .md-panel-settings .settings-conversion-label { display: flex; flex-direction: column; min-width: 0; }
@@ -133,7 +132,7 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-switch {
   display: grid; place-items: center;
   width: 44px; height: 36px; flex: none;
-  padding: 0; border: 0; border-radius: 5px; background: transparent;
+  padding: 0; border: 0; border-radius: var(--control-radius); background: transparent;
 }
 .md-panel-settings .settings-switch:hover .settings-switch-track { border-color: var(--text-muted); }
 .md-panel-settings .settings-switch-track {
@@ -158,19 +157,20 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 
-.md-panel-settings .settings-policy { margin-block-start:20px; }
+.md-panel-settings .settings-policy { margin-block-start:26px; }
 .md-panel-settings .settings-category-title + .settings-policy { margin-block-start:0; }
 .md-panel-settings .settings-policy-title {
-  display:flex; align-items:baseline; gap:7px; margin:0; padding:7px 0 4px;
-  color:var(--text-secondary); font-size:12px; line-height:1.5; font-weight:600;
+  display:flex; align-items:baseline; gap:8px; margin:0 0 4px; padding:0 0 8px;
+  border-block-end:1px solid var(--border-subtle);
+  color:var(--text-primary); font-size:16px; line-height:22px; font-weight:600;
 }
-.md-panel-settings .settings-policy-title span { color:var(--text-muted); font-size:11px; font-weight:400; }
+.md-panel-settings .settings-policy-title span { color:var(--text-muted); font-size:12px; font-weight:400; }
 .md-panel-settings .settings-facts { margin: 0; padding: 0; }
 .md-panel-settings .settings-fact {
   display: grid; grid-template-columns: minmax(96px, 30%) minmax(0, 1fr);
   gap: 16px; padding: 9px 0;
 }
-.md-panel-settings .settings-fact + .settings-fact { border-top: 1px solid var(--border-subtle); }
+.md-panel-settings .settings-fact + .settings-fact { border-top: 1px solid color-mix(in srgb,var(--border-subtle) 55%,transparent); }
 .md-panel-settings .settings-fact-label { color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .md-panel-settings .settings-fact-value {
   min-width: 0; margin: 0; color: var(--text-primary); line-height: 1.55;
@@ -202,7 +202,12 @@ dialog.md-panel-settings {
     font-size:12px; line-height:1.35;
   }
   .md-panel-settings .settings-categories > button svg { display:none; }
-  .md-panel-settings .settings-content { padding:15px 16px 18px; }
+  .md-panel-settings .settings-content { padding:16px 16px 20px; }
+  .md-panel-settings .settings-category-title { margin-block-end:14px; font-size:20px; line-height:26px; }
+}
+@media (max-width:640px) and (max-height:620px) {
+  /* Keep the category grid reachable without displacing the active panel. */
+  .md-panel-settings .settings-categories {max-height:32dvh;overflow-y:auto}
 }
 @media (max-width: 560px) {
   .md-panel-settings .settings-row { flex-wrap:wrap; gap:5px 12px; padding:7px 0; }

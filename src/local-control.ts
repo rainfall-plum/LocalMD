@@ -25,8 +25,14 @@ export function readControlFrame(socket:Socket, acceptEOF=false):Promise<string>
   })
 }
 
-type Command='open'|'stop'|'status'
-type Reply={kind:'ok';pid?:number}|{kind:'starting'|'stopping'|'denied'|'legacy-error'|'absent'}
+type Command='open'|'open-edge'|'open-chrome'|'authorize'|'stop'|'status'
+type Reply={kind:'ok';pid?:number}|{kind:'ticket';url:string}|{kind:'starting'|'stopping'|'denied'|'legacy-error'|'absent'|'browser-unavailable'}
+
+/** Accept only the existing one-time launch format, never an external or executable URL. */
+export function isLocalAuthorizationLink(value:string):boolean{
+  const match=/^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/#[-_A-Za-z0-9]{43}$/.exec(value)
+  return !!match&&match[0]===value&&Number(match[1])<=65535
+}
 
 /** Older LocalMD answers just "ok" or "error" (without a newline). */
 export async function controlRequest(pipe:string,token:string,command:Command,legacy=false):Promise<Reply>{
@@ -34,10 +40,11 @@ export async function controlRequest(pipe:string,token:string,command:Command,le
   const timer=setTimeout(()=>socket.destroy(Error('本机控制通道未及时响应')),3000)
   try{
     const answer=await readControlFrame(socket,true)
+    if(command==='authorize'&&answer.startsWith('ticket ')&&isLocalAuthorizationLink(answer.slice(7)))return {kind:'ticket',url:answer.slice(7)}
     if(answer==='ok')return {kind:'ok'}
     const match=/^ok ([1-9]\d{0,9})$/.exec(answer)
     if(match&&Number(match[1])<=0x7fffffff)return {kind:'ok',pid:Number(match[1])}
-    if(answer==='starting'||answer==='stopping'||answer==='denied')return {kind:answer}
+    if(answer==='starting'||answer==='stopping'||answer==='denied'||answer==='browser-unavailable')return {kind:answer}
     if(answer==='error')return {kind:'legacy-error'}
     throw malformed()
   }catch(error){

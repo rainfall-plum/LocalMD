@@ -2,7 +2,7 @@
 .full-search-form {display:flex;align-items:stretch;gap:8px}
 .full-search-box {display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:0 7px 0 10px;border:1px solid var(--border-divider);border-radius:6px;color:var(--text-muted);background:var(--bg-primary)}
 .full-search-box:focus-within {border-color:var(--focus);box-shadow:0 0 0 1px color-mix(in srgb,var(--focus) 24%,transparent)}
-.full-search-box input {width:100%;min-width:0;height:34px;padding:0;background:transparent;color:var(--text-primary);border:0}
+.full-search-box input {width:100%;min-width:0;height:40px;padding:0;background:transparent;color:var(--text-primary);border:0;font:inherit;font-size:14px}
 .full-search-box input:focus-visible {outline:none}
 .full-search-box button {width:25px;height:25px;flex:none;color:var(--text-muted)}
 .full-search-box button:hover,.match-filters button:hover,.search-history button:hover {color:var(--text-primary);background:var(--bg-hover)}
@@ -31,12 +31,12 @@
 .search-history li {min-width:0;max-width:100%}
 .full-search-results {min-height:0;overflow:auto;overscroll-behavior:contain;margin:0 -4px;padding:0 4px;max-height:min(47dvh,410px);scrollbar-gutter:stable}
 .search-document {min-width:0}
-.search-document+.search-document {margin-top:10px;padding-top:10px;border-top:1px solid var(--border-subtle)}
-.search-document>header {justify-content:flex-start;margin:0 4px 3px}
+.search-document+.search-document {margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle)}
+.search-document>header {justify-content:flex-start;margin:0 8px 4px}
 .search-document>header>* {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
-.search-document>header strong {font-weight:610;font-size:13px;max-width:65%}
+.search-document>header strong {font-weight:600;font-size:14px;max-width:65%}
 .search-document>header small,.search-hit small {color:var(--text-muted);font-size:12px}
-.full-search .search-hit {width:100%;height:auto;min-height:28px;display:flex;flex-direction:row;align-items:baseline;justify-content:space-between;gap:10px;padding:4px;text-align:left;white-space:normal;line-height:1.5}
+.full-search .search-hit {width:100%;height:auto;min-height:32px;display:flex;flex-direction:row;align-items:baseline;justify-content:space-between;gap:10px;padding:5px 8px;border-radius:var(--control-radius);text-align:left;white-space:normal;line-height:1.5}
 .search-hit>span {min-width:0;overflow-wrap:anywhere}
 .search-hit small {flex:none;font-variant-numeric:tabular-nums}
 .search-hit:hover:not(:disabled),.search-hit:focus-visible {background:var(--bg-hover)}
