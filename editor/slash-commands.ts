@@ -1,33 +1,46 @@
 // Lives inside the sandbox iframe. Keep the editor selection while the filter owns focus.
+// Descriptions and monochrome icons are presentation only; the Markdown
+// template, existing search keys and order remain the editing contract.
 const commands = [
-  ['一级标题','h1 biaoti','#','# 标题'], ['二级标题','h2 biaoti','##','## 标题'],
-  ['三级标题','h3 biaoti','###','### 标题'], ['引用','quote yinyong','>','> 引用'],
-  ['代码','code daima','```','```text\n代码\n```'], ['表格','table biaoge','| |','| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |'],
-  ['任务','task renwu','[ ]','- [ ] 任务'], ['折叠','toggle zhedie','▸','- `lmd:toggle` 标题\n  - 内容'],
-  ['公式','math gongshi','$$','$$\nx^2\n$$'], ['图表','mermaid tubiao','mermaid','```mermaid\ngraph LR\nA --> B\n```'],
-  ['分隔线','divider fengexian','---','---'],
+  ['一级标题','h1 biaoti','#','# 标题','文章主标题','M4 5v14M12 5v14M4 12h8M16 10l3-2v11M16 19h6'],
+  ['二级标题','h2 biaoti','##','## 标题','章节小标题','M4 5v14M12 5v14M4 12h8M16 10c0-4 6-4 6 0 0 3-6 5-6 9h6'],
+  ['三级标题','h3 biaoti','###','### 标题','章节内的分层标题','M4 5v14M12 5v14M4 12h8M16 8h3c4 0 4 5 0 5h-1 1c4 0 4 6 0 6h-3'],
+  ['引用','quote yinyong','>','> 引用','突出引述或补充说明','M4 5h6v8H4zM10 13l-3 6M14 5h6v8h-6zM20 13l-3 6'],
+  ['代码','code daima','```','```text\n代码\n```','独立代码块','M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16'],
+  ['表格','table biaoge','| |','| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |','按行列整理信息','M3 4h18v16H3zM3 10h18M3 15h18M12 4v16'],
+  ['任务','task renwu','[ ]','- [ ] 任务','可勾选的待办项','M4 4h16v16H4zM7 12l3 3 7-7'],
+  ['折叠','toggle zhedie','▸','- `lmd:toggle` 标题\n  - 内容','展开或收起详细内容','M5 5v14l8-7zM16 9h5M16 15h5'],
+  ['公式','math gongshi','$$','$$\nx^2\n$$','数学公式块','M19 5H5l8 7-8 7h14M19 5v3M19 19v-3'],
+  ['图表','mermaid tubiao','mermaid','```mermaid\ngraph LR\nA --> B\n```','Mermaid 流程图','M3 3h7v6H3zM14 15h7v6h-7zM10 6h8v5M15 8l3 3 3-3'],
+  ['分隔线','divider fengexian','---','---','分隔不同章节','M3 12h18M6 7h12M6 17h12'],
 ] as const
 
 // This is navigation, not an insertion template. Opening the block panel
 // must not materialize "/" or push a second editing/undo transaction.
-const blockAction=['管理已有块','block kuai 块操作','…',null] as const
+const blockAction=['管理已有块','block kuai 块操作','…',null,'选择、移动和整理文档块','M3 5h3v3H3zM3 11h3v3H3zM3 17h3v3H3zM10 6.5h11M10 12.5h11M10 18.5h11'] as const
+function glyph(path:string) {
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true')
+  const line=document.createElementNS(svg.namespaceURI,'path')
+  line.setAttribute('d',path);svg.append(line);return svg
+}
 export type SlashBlockActions={enabled:()=>boolean;open:()=>void}
 export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, insert:(text:string)=>void, blocks?:SlashBlockActions) {
-  const menu=document.createElement('div'), field=document.createElement('label'), query=document.createElement('input')
-  const list=document.createElement('div'), empty=document.createElement('div'), hint=document.createElement('div')
+  const menu=document.createElement('div'), query=document.createElement('input')
+  const list=document.createElement('div'), caption=document.createElement('div'), empty=document.createElement('div')
   menu.className='lmd-slash';menu.hidden=true
-  field.className='lmd-slash-search'
-  query.type='text';query.autocomplete='off';query.spellcheck=false;query.placeholder='搜索块类型'
+  // Keep one real text-input owner for native composition/typeahead, but
+  // show only command rows on opening. The selected row paints keyboard
+  // focus; the input takes no layout space or additional Tab stop.
+  query.className='lmd-slash-input';query.tabIndex=-1
+  query.type='text';query.autocomplete='off';query.spellcheck=false
   query.setAttribute('role','combobox');query.setAttribute('aria-label','搜索块类型')
   query.setAttribute('aria-autocomplete','list');query.setAttribute('aria-controls','lmd-slash-options')
-  const icon=document.createElementNS('http://www.w3.org/2000/svg','svg')
-  icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true')
-  const lens=document.createElementNS(icon.namespaceURI,'path')
-  lens.setAttribute('d','M16 16l4.5 4.5M18 10.8a7.2 7.2 0 1 1-14.4 0 7.2 7.2 0 0 1 14.4 0z');icon.append(lens)
+  query.setAttribute('aria-description','输入关键字筛选，方向键选择，回车确认，Esc 输入斜杠')
   list.id='lmd-slash-options';list.setAttribute('role','listbox');list.setAttribute('aria-label','块类型')
+  caption.className='lmd-slash-caption';caption.hidden=true;caption.setAttribute('aria-hidden','true')
   empty.className='lmd-slash-empty';empty.setAttribute('role','status');empty.textContent='没有匹配的块类型'
-  hint.className='lmd-slash-hint';hint.id='lmd-slash-help';hint.textContent='Esc 输入 /';query.setAttribute('aria-describedby',hint.id)
-  field.append(icon,query);menu.append(field,list,empty,hint);document.body.append(menu)
+  menu.append(query,caption,list,empty);document.body.append(menu)
 
   let selected=0,items:ReadonlyArray<(typeof commands)[number]|typeof blockAction>=[],anchor:HTMLElement|null=null,saved:Range|null=null
   let blockContext=false
@@ -61,11 +74,19 @@ export function installSlashCommands(root:HTMLElement, canEdit:()=>boolean, inse
     // Keep the initial Enter action (insert heading) unchanged.
     const choices=canOpenBlocks(anchor)?[commands[0],blockAction,...commands.slice(1)]:commands
     items=choices.filter(([label,keys])=>(label+' '+keys).includes(query.value.trim().toLowerCase()))
-    list.replaceChildren();list.scrollTop=0;empty.hidden=items.length>0
-    items.forEach(([label,,pattern],index)=>{
-      const option=document.createElement('button'),symbol=document.createElement('span')
+    list.replaceChildren();list.scrollTop=0;list.hidden=!items.length;empty.hidden=items.length>0
+    const term=query.value.trim()
+    caption.hidden=!term;caption.textContent=term?'筛选 · '+term:''
+    items.forEach(([label,,pattern,,description,path],index)=>{
+      const option=document.createElement('button'),mark=document.createElement('span'),copy=document.createElement('span')
+      const title=document.createElement('span'),detail=document.createElement('span'),symbol=document.createElement('span')
       option.type='button';option.tabIndex=-1;option.id='lmd-slash-option-'+index;option.setAttribute('role','option')
-      option.append(label);symbol.textContent=pattern;symbol.setAttribute('aria-hidden','true');option.append(symbol)
+      option.setAttribute('aria-label',label);option.setAttribute('aria-description',description)
+      mark.className='lmd-slash-icon';mark.setAttribute('aria-hidden','true');mark.append(glyph(path))
+      copy.className='lmd-slash-copy';title.className='lmd-slash-label';title.textContent=label
+      detail.className='lmd-slash-detail';detail.textContent=description;copy.append(title,detail)
+      symbol.className='lmd-slash-pattern';symbol.textContent=pattern;symbol.setAttribute('aria-hidden','true')
+      option.append(mark,copy,symbol)
       option.onpointermove=e=>{if(e.pointerType==='mouse'&&index!==selected)activate(index)}
       option.onmousedown=e=>e.preventDefault()
       option.onclick=()=>choose(index)

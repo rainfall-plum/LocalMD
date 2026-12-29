@@ -20,6 +20,11 @@ try{
   })
   await page.goto(origin)
   const frame=page.frameLocator('iframe'),menu=frame.locator('.lmd-slash'),query=frame.getByLabel('搜索块类型'),panel=frame.getByRole('dialog',{name:'块操作'})
+  const typeFilter=async text=>{
+    assert.ok(await query.evaluate(el=>el===document.activeElement))
+    await page.keyboard.insertText(text)
+    assert.equal(await query.inputValue(),text)
+  }
   const command=menu.getByRole('option',{name:'管理已有块',exact:true})
   const send=data=>page.evaluate(data=>window.fixture.port.postMessage(data),data)
   const snapshot=()=>page.evaluate(()=>({text:window.fixture.latest,changeCount:window.fixture.changes.length}))
@@ -53,7 +58,7 @@ try{
   for(const mode of ['wysiwyg','ir']){
     await mount(mode);await atBlank(mode)
     assert.equal(await command.count(),0)
-    await query.press('Tab');await menu.waitFor({state:'hidden'})
+    await page.keyboard.press('Tab');await menu.waitFor({state:'hidden'})
     checks++
     await mount(mode);await send({type:'blockOptions',enabled:true})
     await frame.getByRole('button',{name:'块操作',exact:true}).waitFor()
@@ -61,7 +66,7 @@ try{
     await command.waitFor({state:'visible'})
     const before=await snapshot()
     if(mode==='wysiwyg')await command.click()
-    else {await query.fill('块操作');await query.press('Enter')}
+    else {await typeFilter('块操作');await page.keyboard.press('Enter')}
     await menu.waitFor({state:'hidden'});await panel.waitFor({state:'visible'})
     assert.equal(await panel.getByRole('listbox',{name:'文档块'}).getByRole('option').count(),2)
     await page.waitForTimeout(800)
@@ -70,7 +75,7 @@ try{
     checks++
     // Existing slash insert still uses its original owner; filter and
     // select a heading using the real keyboard.
-    await atBlank(mode);await query.fill('h2');await query.press('Enter')
+    await atBlank(mode);await typeFilter('h2');await page.keyboard.press('Enter')
     await menu.waitFor({state:'hidden'});await pane(mode).locator('h2').waitFor()
     assert.equal(await panel.isVisible(),false)
     checks++
@@ -94,7 +99,7 @@ try{
   // Read-only cannot activate a management command: permission update while
   // slash is open must not allow a stale option to open the block panel.
   await mount('wysiwyg');await send({type:'blockOptions',enabled:true});await frame.getByRole('button',{name:'块操作',exact:true}).waitFor()
-  await atBlank('wysiwyg');await query.fill('块操作')
+  await atBlank('wysiwyg');await typeFilter('块操作')
   await send({type:'state',mode:'wysiwyg',readOnly:true,history:{domain:'qa-slash-wysiwyg',seq:2,editable:false,requestFloor:0}})
   await frame.getByRole('button',{name:'块操作',exact:true}).waitFor({state:'hidden'})
   await page.keyboard.press('Enter');assert.equal(await panel.isVisible(),false)
