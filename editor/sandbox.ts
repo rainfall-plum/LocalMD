@@ -206,6 +206,12 @@ let pendingEditorJump: Parameters<ReturnType<typeof writing>>[0] | undefined
 let serial = 0
 let foldLayout:ReturnType<typeof foldSpacing>=[]
 let tableLayout:TableStyles|undefined
+// Native patch identities, not source text or ordinals, own rich formatting
+// maps across a reorder. One shared pair per layout, GC with Vditor's stack.
+type RichLayout={tables:typeof tableLayout;folds:typeof foldLayout}
+const blockHistoryLayouts=new WeakMap<object,RichLayout>()
+const layoutPair=():RichLayout=>({tables:tableLayout,folds:foldLayout})
+function useLayout(l:RichLayout){tableLayout=l.tables;foldLayout=l.folds}
 let ambiguousTableEdit=false
 let latestState: State | undefined
 const pending = new Map<number, {resolve:(value: Reply) => void; reject:(error:Error) => void}>()
@@ -713,6 +719,13 @@ window.localNativeHistory={
   boundary:historyBoundary,
   receipt(owner,receipt:NativeHistoryReceipt){
     if(editor?.vditor!==owner||loading||!historyAuthority)return
+    if(receipt.kind==='snapshot'&&(tableLayout?.records.length||foldLayout.length))
+      blockHistoryLayouts.set(receipt.step,layoutPair())
+    if(receipt.kind==='apply'&&receipt.phase==='before'){
+      const step=receipt.direction==='undo'?receipt.before.nextUndo:receipt.before.nextRedo
+      const layout=step&&blockHistoryLayouts.get(step)
+      if(layout)useLayout(layout)
+    }
     const before=historyShadow.state()
     historyShadow.receipt(receipt,historySource(),historySelection)
     // The native owner itself refreshes the icons on snapshot/apply; do
@@ -828,7 +841,16 @@ const blockControls=installBlockControls(root,{
     // Gesture hit is geometric, identity is not: verify the raw source block
     // against that exact rendered sibling, never search the source for a label.
     const parsed=blockProjection(()=>mode==='ir'?v.lute.VditorIRDOM2Md(node.outerHTML):v.lute.VditorDOM2Md(node.outerHTML))
-    if(parsed!==undefined&&parsed.replace(/\n+$/,'')===source.slice(b.start,b.end).replace(/\n+$/,''))return i
+    if(parsed===undefined)return
+    const strip=(s:string)=>s.replace(/\n+$/,''),raw=strip(source.slice(b.start,b.end))
+    if(strip(parsed)===raw)return i
+    // A GFM table often serializes with different padding. Trust only this
+    // established table's DOM identity plus its unchanged full row spelling.
+    if(b.type==='NodeTable'&&tableLayout){
+      const table=node.matches('table')?node:node.querySelector('table')
+      const rec=table&&tableLayout.byNode.get(table)
+      if(rec&&rec.original===raw&&strip(parsed)===rec.aligned)return i
+    }
   },
   apply(owner,plan){
     if(!editor||!blockEditable()||source!==plan.baseText||sourceRevision!==plan.baseRevision||
@@ -840,11 +862,39 @@ const blockControls=installBlockControls(root,{
     const seen=text(),resolve=(value:string)=>headingAliases.get(value)??(openingConversion?.normalized===value?openingConversion.original:value)
     if(!exact()||resolve(next)!==next)return false
     let write=next,normalized=false,focusAfter=Math.min(plan.start,next.length)
+    const formattedMove=mode!=='sv'&&!!(tableLayout?.records.length||foldLayout.length)
+    const previousLayout=layoutPair()
+    // Like a fresh mount, establish provenance from the AST-proved *candidate*
+    // and its own generated tree. No ordinal guesses about the old pane and
+    // no acceptance of formatting differences outside the proven transaction.
+    // Historical native snapshots can rebuild the entire DOM. If two tables
+    // normalize identically but spell cells differently, prove reconstruction
+    // without any live-node identity; ambiguous twin tables must fail closed.
+    const replayable=(layout:TableStyles,serialized:string,nodes:Element[])=>{
+      if(![...layout.byContent.values()].some(group=>group.some(r=>r.original!==group[0].original)))return true
+      const actual=restoreTableStyles(serialized,layout,nodes)
+      const replay=restoreTableStyles(serialized,{...layout,byNode:new WeakMap()},nodes)
+      return !actual.ambiguous&&!replay.ambiguous&&actual.text===replay.text
+    }
+    const moveLayout=(md:string,serialized:string,nodes:Element[])=>{
+      const tables=rememberTables(md,serialized,nodes,mode==='ir')
+      const got=restoreTableStyles(serialized,tables,nodes)
+      if(got.ambiguous||!replayable(tables,serialized,nodes))return
+      const aligned=got.text.replace(/\n+$/,'')+(md.match(/\n+$/)?.[0]??'')
+      const folds=foldSpacing(md,aligned)
+      const restored=restoreFoldSpacing(aligned,folds)
+      if(restored!==md||restored!==aligned&&v.lute.Md2HTML(restored)!==v.lute.Md2HTML(aligned))return
+      return {tables,folds}
+    }
     if(mode!=='sv'){
-      if(tableLayout?.records.length||foldLayout.length)return false
+      if(formattedMove&&(plan.operation!=='move'||seen!==prior||tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
       const projected=blockProjection(()=>{
         const html=mode==='ir'?v.lute.Md2VditorIRDOM(next):v.lute.Md2VditorDOM(next)
         const md=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
+        if(formattedMove){
+          const template=document.createElement('template');template.innerHTML=html
+          return moveLayout(next,md,Array.from(template.content.querySelectorAll('table')))?next:undefined
+        }
         return md.replace(/\n+$/,'')+(prior.match(/\n+$/)?.[0]??'')
       })
       if(seen!==prior||projected!==next){
@@ -893,7 +943,14 @@ const blockControls=installBlockControls(root,{
     // setValue(..., false) is the native method which preserves the previous
     // undo stack. It schedules rendering but does not emit an input event.
     try{
+      const seed=formattedMove&&undo.localHistoryState?.(mode).current
+      if(seed)blockHistoryLayouts.set(seed,previousLayout)
       current.setValue(write,false)
+      if(formattedMove){
+        const proof=blockProjection(()=>moveLayout(write,current.getValue(),tableNodes()))
+        if(!proof)throw Error('block source layout')
+        useLayout(proof)
+      }
       if(text()!==write||!exact()||!stable()||resolve(write)!==write)throw Error('block projection')
       if(!focusAt(write,focusAfter)&&normalized)throw Error('block caret')
       pane.scrollTop=scroll
@@ -902,7 +959,7 @@ const blockControls=installBlockControls(root,{
     }catch{
       // In particular, do not publish a partially projected view to the
       // host. Only roll back while this exact document is still the owner.
-      if(stable()){current.setValue(prior,false);undo.takePending?.(mode);focusAt(prior,plan.start);pane.scrollTop=scroll}
+      if(stable()){current.setValue(prior,false);if(formattedMove)useLayout(previousLayout);undo.takePending?.(mode);focusAt(prior,plan.start);pane.scrollTop=scroll}
       return false
     }
   }

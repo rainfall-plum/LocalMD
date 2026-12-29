@@ -171,15 +171,70 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(i===undefined){host.notice('无法确认此块的原文位置，请从工具栏的块操作中选择。');reset();return}
     show(i)
   }
-  function pointer(e:PointerEvent){
-    if(!active()||!panel.hidden||drag||e.pointerType!=='mouse'||e.buttons){if(!active())grip.hidden=true;return}
-    if(e.target===grip)return
-    const el=direct(e.target)
-    if(!el){grip.hidden=true;hover=undefined;return}
-    if(hover===el&&!grip.hidden)return
+  // Only resolve empty space inside the actual editing surface. Never let a
+  // toolbar, dialog, nested control or unrelated document claim a drop.
+  // Direct blocks are in normal vertical flow. Their horizontal hit area
+  // includes a *virtual* grip gutter (no overlay covering editable text).
+  function fromSurface(target:EventTarget|null,x:number,y:number,drop=false){
+    const block=direct(target)
+    if(block)return block
+    const pane=host.pane()
+    if(!pane||pane instanceof HTMLTextAreaElement||target!==pane||!pane.children.length)return
+    const hit=(el:Element,r:DOMRect)=>x>=Math.max(0,r.left-27)&&x<=r.right&&y>=r.top&&y<=r.bottom?el:undefined
+    if(hover&&hover.parentElement===pane&&hit(hover,hover.getBoundingClientRect()))return hover
+    // Entering through the gutter, or crossing paragraph margins. Do not
+    // build an AST or scan all rows on every pointermove.
+    const children=pane.children
+    let low=0,high=children.length
+    while(low<high){
+      const mid=(low+high)>>>1
+      if(children[mid]!.getBoundingClientRect().bottom<y)low=mid+1
+      else high=mid
+    }
+    const next=children[low],prev=low>0?children[low-1]:undefined
+    let candidate:Element|undefined,best=Infinity
+    for(const el of [prev,next]){
+      if(!el)continue
+      const r=el.getBoundingClientRect()
+      if(!r.height||x<Math.max(0,r.left-27)||x>r.right)continue
+      const distance=Math.max(r.top-y,y-r.bottom,0)
+      // Adjacent blocks can have generous Markdown margins. A drag into
+      // those internal gaps means insert between them. At document ends
+      // deliberately do not catch drops far out in the empty workspace.
+      if(distance<best&&distance<=(drop&&prev&&next?Infinity:drop?32:6)){best=distance;candidate=el}
+    }
+    return candidate
+  }
+  function unhover(){grip.hidden=true;hover=undefined}
+  let pointerX=0,pointerY=0,hoverFrame=0
+  function placeGrip(target:EventTarget|null){
+    const el=fromSurface(target,pointerX,pointerY)
+    if(!el){unhover();return}
     const r=el.getBoundingClientRect()
-    if(r.left<24||r.bottom<35||r.top>innerHeight){grip.hidden=true;hover=undefined;return}
-    hover=el;grip.hidden=false;grip.style.left=Math.max(2,r.left-24)+'px';grip.style.top=Math.max(35,Math.min(r.top+1,innerHeight-25))+'px'
+    const width=Math.min(22,Math.floor(r.left)-2)
+    if(width<8||r.bottom<35||r.top>innerHeight){unhover();return}
+    hover=el;grip.hidden=false
+    // A 17px mobile gutter still has room for a narrower handle. Do not
+    // paint the handle over the first characters or allocate layout space.
+    const left=Math.max(0,r.left-width-2),top=Math.max(35,Math.min(r.top+1,innerHeight-25))
+    if(grip.style.width!==width+'px')grip.style.width=width+'px'
+    if(grip.style.left!==left+'px')grip.style.left=left+'px'
+    if(grip.style.top!==top+'px')grip.style.top=top+'px'
+  }
+  function pointer(e:PointerEvent){
+    if(!active()||!panel.hidden||drag||e.pointerType!=='mouse'||e.buttons){if(!active())unhover();return}
+    pointerX=e.clientX;pointerY=e.clientY
+    if(e.target!==grip)placeGrip(e.target)
+  }
+  function refreshHover(){
+    if(!hover||drag||hoverFrame)return
+    hoverFrame=requestAnimationFrame(()=>{
+      hoverFrame=0
+      if(!hover||drag||!active()||!panel.hidden)return
+      // The previous fixed handle can now overlap a different block. Hit-test
+      // the real scrolled surface, not that stale floating button.
+      grip.hidden=true;placeGrip(document.elementFromPoint(pointerX,pointerY))
+    })
   }
   function key(e:KeyboardEvent){
     if(!visible()||e.isComposing||e.keyCode===229)return
@@ -212,20 +267,21 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   }
   function dragOver(e:DragEvent,verify=false){
     if(!drag||!active()||!model)return
-    const row=rowOf(e.target);const el=row??direct(e.target)
+    const row=rowOf(e.target);const el=row??fromSurface(e.target,e.clientX,e.clientY,true)
     if(!el){before=undefined;marker.hidden=true;return}
     const i=row?Number(row.dataset.index):verify?nodeIndex(el):Array.prototype.indexOf.call(host.pane()?.children??[],el) as number
-    if(i===undefined||i<0){before=undefined;marker.hidden=true;return}
+    if(i===undefined||i<0||i>=model.blocks.length){before=undefined;marker.hidden=true;return}
     const rect=el.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
     before=i+(after?1:0);marker.hidden=false
     marker.style.cssText='left:'+rect.left+'px;top:'+(after?rect.bottom:rect.top)+'px;width:'+rect.width+'px'
     e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
   }
   function hook(on:boolean){
-    listeners?.abort();listeners=undefined
+    listeners?.abort();listeners=undefined;cancelAnimationFrame(hoverFrame);hoverFrame=0
     if(!on){launch.remove();reset();return}
     listeners=new AbortController();const opt={capture:true,signal:listeners.signal}
     document.addEventListener('pointermove',pointer,{...opt,passive:true})
+    document.addEventListener('pointerout',e=>{if(!e.relatedTarget&&!drag&&!e.buttons)unhover()},opt)
     document.addEventListener('keydown',key,opt)
     document.addEventListener('dragstart',dragStart,opt)
     document.addEventListener('dragover',dragOver,opt)
@@ -250,8 +306,8 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     },opt)
     document.addEventListener('pointercancel',()=>{rangePress=undefined},opt)
     document.addEventListener('compositionstart',()=>reset(),opt)
-    document.addEventListener('scroll',e=>{if(panel.contains(e.target as Node))return;grip.hidden=true;hover=undefined}, {...opt,passive:true})
-    window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',positionPanel,opt)
+    document.addEventListener('scroll',e=>{if(!panel.contains(e.target as Node))refreshHover()}, {...opt,passive:true})
+    window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',()=>{positionPanel();refreshHover()},opt)
   }
   function sync(){
     if(!visible()){launch.remove();reset();return}

@@ -10,7 +10,7 @@ export interface BlockSelection {readonly first:number;readonly last:number}
 export type BlockTarget='paragraph'|'h1'|'h2'|'h3'|'h4'|'h5'|'h6'|'bullet'|'ordered'|'quote'
 export type BlockCommand={type:'copy'|'delete'|'duplicate'}|{type:'move';before:number}|{type:'convert';to:BlockTarget}
 export type BlockPlan=BlockFailure|{ok:true;kind:'copy';text:string}|{
-  ok:true;kind:'edit';baseText:string;baseRevision:number;expectedText:string
+  ok:true;kind:'edit';operation:Exclude<BlockCommand['type'],'copy'>;baseText:string;baseRevision:number;expectedText:string
   start:number;end:number;replacement:string;selection:BlockSelection|null
 }
 const fail=(reason:string):BlockFailure=>({ok:false,reason})
@@ -175,6 +175,6 @@ export function planBlockTransaction(model:BlockModel,selection:BlockSelection,c
     const got=shape(node);return !got||got.type!==wanted.type||!sameBlockAst(got.inline,wanted.inline)
   }))return fail('wouldChangeStructure')
   if(!headingAliasesStable(rawNodes,expected.map((node,i)=>converted.has(i)?actual[i]:node),origins))return fail('wouldRetargetHeading')
-  return {ok:true,kind:'edit',baseText:source,baseRevision:revision,start,end,replacement,
+  return {ok:true,kind:'edit',operation:command.type,baseText:source,baseRevision:revision,start,end,replacement,
     expectedText:applied.text,selection:nextSelection}
 }
