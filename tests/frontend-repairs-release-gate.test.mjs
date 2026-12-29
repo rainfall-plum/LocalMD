@@ -14,11 +14,11 @@ function expand(name,seen=[]){
     return alias||command==='npm test'?expand(alias?.[1]??'test',[...seen,name]):[command]
   })
 }
-test('frontend release gate remains last; all 175 original leaves keep order with four clipboard/list and six block-editing regressions',()=>{
+test('frontend release gate remains last; all 175 original leaves keep order with four clipboard/list and nine block-editing regressions',()=>{
   const leaves=expand('verify:release'),entry='node tests/frontend-repairs-release-gate.mjs'
   const newLeaves=['node tests/mixed-image-paste.browser.mjs','node tests/rendered-image-copy.browser.mjs','node tests/nested-marker-mutations.browser.mjs','node tests/mixed-clipboard-native.browser.mjs']
-  const blockLeaves=['node tests/block-controls.browser.mjs','node tests/block-slash.browser.mjs','node tests/block-gap-proof-check.mjs','node tests/block-gap-normalization.browser.mjs','node tests/block-portable-host.browser.mjs','node tests/portable-copy.browser.mjs']
-  assert.equal(leaves.length,186)
+  const blockLeaves=['node tests/block-controls.browser.mjs','node tests/block-drag-geometry.browser.mjs','node tests/block-rich-structural-move.browser.mjs','node tests/block-fold-move.browser.mjs','node tests/block-slash.browser.mjs','node tests/block-gap-proof-check.mjs','node tests/block-gap-normalization.browser.mjs','node tests/block-portable-host.browser.mjs','node tests/portable-copy.browser.mjs']
+  assert.equal(leaves.length,189)
   const previousLeaves=leaves.filter(x=>!blockLeaves.includes(x))
   assert.equal(previousLeaves.length,180)
   assert.equal(digest(JSON.stringify(previousLeaves.filter(x=>x!=='node tests/mixed-clipboard-native.browser.mjs'))),'3b8129a9b07873b5f3b928d947e705346695dc9c002857fd127b04d0fc911b04')
@@ -30,7 +30,7 @@ test('frontend release gate remains last; all 175 original leaves keep order wit
   assert.equal(leaves.at(-1),entry)
   assert.equal(leaves.filter(x=>x===entry).length,1)
   assert.equal(digest(JSON.stringify(previousLeaves.slice(0,-1).filter(x=>!newLeaves.includes(x)))),'7bfa643abcd011ff817fbd369c1503900ccfee05d8e0ea1232fe32719f54bbaf')
-  assert.equal(expand('build').length,3);assert.equal(previousLeaves.length-expand('build').length+1,178);assert.equal(leaves.length-expand('build').length+1,184)
+  assert.equal(expand('build').length,3);assert.equal(previousLeaves.length-expand('build').length+1,178);assert.equal(leaves.length-expand('build').length+1,187)
   assert.equal(scripts['test:frontend-repairs'],entry)
   assert.deepEqual(frontendEntries,[
     ['frontend-unified-report.browser.mjs','QA_EVIDENCE',26],

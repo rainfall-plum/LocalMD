@@ -90,11 +90,12 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const selected=model?.blocks.slice(first,last+1)??[]
     const guarded=paused||!selected.length||selected.some(b=>b.protected)
     del.disabled=dup.disabled=guarded
-    up.disabled=guarded||first===0
-    down.disabled=guarded||last===(model?.blocks.length??0)-1
+    const moveGuarded=paused||!selected.length||selected.some(b=>!b.movable)
+    up.disabled=moveGuarded||first===0
+    down.disabled=moveGuarded||last===(model?.blocks.length??0)-1
     convert.disabled=guarded||!selected.every(b=>['NodeHeading','NodeParagraph','NodeList','NodeBlockquote'].includes(b.type))
     for(const row of Array.from(rows.children) as HTMLElement[]){
-      row.draggable=!paused&&model?.blocks[Number(row.dataset.index)]?.protected===false
+      row.draggable=!paused&&model?.blocks[Number(row.dataset.index)]?.movable===true
     }
   }
   function show(index=0,from:HTMLElement=launch){
@@ -102,7 +103,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     opener=from;panel.hidden=false;launch.setAttribute('aria-expanded','true');grip.hidden=true
     const frag=document.createDocumentFragment()
     model.blocks.forEach((b,i)=>{
-      const r=button('第 '+(i+1)+' 块','');r.className='lmd-block-option';r.dataset.index=String(i);r.draggable=!b.protected;r.setAttribute('role','option')
+      const r=button('第 '+(i+1)+' 块','');r.className='lmd-block-option';r.dataset.index=String(i);r.draggable=b.movable;r.setAttribute('role','option')
       const label=document.createElement('small');label.textContent=names[b.type]??'块'
       const summary=document.createElement('span');summary.textContent=model!.source.slice(b.start,Math.min(b.end,b.start+80)).replace(/\s+/g,' ').trim()||'空块'
       r.removeAttribute('aria-label');r.append(label,summary);r.onclick=e=>select(i,e.shiftKey);frag.append(r)
@@ -205,18 +206,26 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     }
     return candidate
   }
+  function verticalWindow(surface:Element){
+    const rect=surface.getBoundingClientRect()
+    return {top:Math.max(0,rect.top),bottom:Math.min(innerHeight,rect.bottom)}
+  }
   function unhover(){grip.hidden=true;hover=undefined}
   let pointerX=0,pointerY=0,hoverFrame=0
   function placeGrip(target:EventTarget|null){
     const el=fromSurface(target,pointerX,pointerY)
     if(!el){unhover();return}
-    const r=el.getBoundingClientRect()
-    const width=Math.min(22,Math.floor(r.left)-2)
-    if(width<8||r.bottom<35||r.top>innerHeight){unhover();return}
+    const pane=host.pane()
+    if(!pane){unhover();return}
+    const r=el.getBoundingClientRect(),view=verticalWindow(pane)
+    const width=Math.min(22,Math.floor(r.left)-2),height=23
+    // The editor surface begins below the real (possibly wrapped) toolbar.
+    // A partly scrolled block's handle must not float over that toolbar.
+    if(width<8||view.bottom-view.top<height||r.bottom<=view.top||r.top>=view.bottom){unhover();return}
     hover=el;grip.hidden=false
     // A 17px mobile gutter still has room for a narrower handle. Do not
     // paint the handle over the first characters or allocate layout space.
-    const left=Math.max(0,r.left-width-2),top=Math.max(35,Math.min(r.top+1,innerHeight-25))
+    const left=Math.max(0,r.left-width-2),top=Math.max(view.top,Math.min(r.top+1,view.bottom-height))
     if(grip.style.width!==width+'px')grip.style.width=width+'px'
     if(grip.style.left!==left+'px')grip.style.left=left+'px'
     if(grip.style.top!==top+'px')grip.style.top=top+'px'
@@ -262,7 +271,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(i===undefined){e.preventDefault();return}
     const {first,last}=bounds()
     if(!row||i<first||i>last)select(i,false,false)
-    if(model.blocks.slice(bounds().first,bounds().last+1).some(b=>b.protected)){e.preventDefault();return}
+    if(model.blocks.slice(bounds().first,bounds().last+1).some(b=>!b.movable)){e.preventDefault();return}
     drag=true;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
   }
   function dragOver(e:DragEvent,verify=false){
@@ -272,8 +281,14 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const i=row?Number(row.dataset.index):verify?nodeIndex(el):Array.prototype.indexOf.call(host.pane()?.children??[],el) as number
     if(i===undefined||i<0||i>=model.blocks.length){before=undefined;marker.hidden=true;return}
     const rect=el.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
-    before=i+(after?1:0);marker.hidden=false
-    marker.style.cssText='left:'+rect.left+'px;top:'+(after?rect.bottom:rect.top)+'px;width:'+rect.width+'px'
+    before=i+(after?1:0)
+    const surface=row?rows:host.pane(),edge=after?rect.bottom:rect.top
+    // Never paint a drop line through the toolbar or a scrolled list's
+    // header/footer. An off-screen insertion edge still has its verified
+    // destination index; its marker reappears when the boundary is visible.
+    const view=surface?verticalWindow(surface):undefined
+    marker.hidden=!view||edge<view.top||edge>view.bottom||view.bottom-view.top<2
+    if(view&&!marker.hidden)marker.style.cssText='left:'+rect.left+'px;top:'+Math.min(edge,view.bottom-2)+'px;width:'+rect.width+'px'
     e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
   }
   function hook(on:boolean){

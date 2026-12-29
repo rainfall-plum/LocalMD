@@ -125,7 +125,7 @@ function permutedSource(r:Rec, now:string):string|undefined {
   }
   return restored.join('\n')
 }
-export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:Element[]){
+export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:Element[],exactTable?:(node:Element,original:string,aligned:string)=>void){
   const rows=hits(serialized),parts:string[]=[]
   if(!matchesNodes(rows,nodes))return {text:serialized,ambiguous:layout.records.some(r=>r.original!==r.aligned||r.gap!==undefined)}
   const known=nodes.map(n=>layout.byNode.get(n))
@@ -174,6 +174,7 @@ export function restoreTableStyles(serialized:string,layout:TableStyles,nodes:El
   rows.forEach((m,i)=>{
     let prefix=serialized.slice(end,m.at)
     const r=known[i], unchanged=r&&r.aligned===m.raw
+    if(unchanged&&!ambiguous)exactTable?.(nodes[i],r.original,r.aligned)
     // Reindent only a surviving live table (or exact history identity),
     // never a coincidentally equal source block at a new depth.
     const relocated=r&&layout.byNode.get(nodes[i])===r?reindentedSource(r,m.raw):undefined

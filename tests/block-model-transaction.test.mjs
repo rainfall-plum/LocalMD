@@ -150,4 +150,20 @@ describe('one exact patch and whole-candidate semantic validation',()=>{
     expect(m.blocks.map(b=>b.protected)).toEqual([false,true,true,false])
     expect(run(m,1,1,'delete').ok).toBe(false);expect(run(m,2,2,'delete').ok).toBe(false)
   })
+  it('only permits complete, independently proved folded list roots to move',()=>{
+    const fold='- `lmd:toggle` title\n\n  - child\n    - `lmd:toggle` Nested\n      - grandchild',m=make('Alpha\n\n'+fold+'\n\nBravo')
+    expect(m.blocks[1].protected).toBe(true);expect(m.blocks[1].movable).toBe(true)
+    expect(apply(m,1,1,'move',{before:0}).expectedText).toBe(fold+'\n\nAlpha\n\nBravo')
+    expect(apply(m,0,0,'move',{before:2}).expectedText).toBe(fold+'\n\nAlpha\n\nBravo')
+    for(const type of ['delete','duplicate','convert'])expect(run(m,1,1,type,{to:'paragraph'}).ok).toBe(false)
+    for(const invalid of ['Use `lmd:toggle` here','- `lmd:toggle` not a fold','- `lmd:toggle` A\n  - `LMD:TOGGLE` literal']){
+      const x=make('Alpha\n\n'+invalid+'\n\nBravo')
+      expect(x.blocks[1].movable).toBe(false)
+      expect(run(x,0,0,'move',{before:2})).toEqual({ok:false,reason:'protectedBoundary'})
+    }
+    const anchored=make('# A\n\n- # `lmd:toggle` A\n  - child\n\n[Go](#a-1)')
+    expect(run(anchored,1,1,'move',{before:0})).toEqual({ok:false,reason:'wouldRetargetHeading'})
+    const managed=make('<!-- localmd:directory-index-v1 x -->\n\n'+fold+'\n\nOrdinary')
+    expect(managed.blocks.every(b=>!b.movable)).toBe(true)
+  })
 })

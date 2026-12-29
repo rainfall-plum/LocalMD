@@ -844,12 +844,31 @@ const blockControls=installBlockControls(root,{
     if(parsed===undefined)return
     const strip=(s:string)=>s.replace(/\n+$/,''),raw=strip(source.slice(b.start,b.end))
     if(strip(parsed)===raw)return i
+    if(b.protected&&b.movable&&b.type==='NodeList'){
+      // Only this AST-proved complete fold subtree may restore its known
+      // blank-line normalization; no fuzzy list text or partial-item match.
+      const canonical=strip(parsed),fold=blockProjection(()=>restoreFoldSpacing(canonical,foldSpacing(raw,canonical)))
+      if(fold===raw&&blockProjection(()=>v.lute.Md2HTML(raw)===v.lute.Md2HTML(canonical)))return i
+    }
     // A GFM table often serializes with different padding. Trust only this
     // established table's DOM identity plus its unchanged full row spelling.
     if(b.type==='NodeTable'&&tableLayout){
       const table=node.matches('table')?node:node.querySelector('table')
       const rec=table&&tableLayout.byNode.get(table)
       if(rec&&rec.original===raw&&strip(parsed)===rec.aligned)return i
+      // Undo/redo replaces the live tables. Reuse the existing table source
+      // proof (uniqueness/neighbour evidence), not the new table's ordinal.
+      // The full restored document must still equal the command base.
+      if(table&&blockProjection(()=>{
+        let witnessed=false
+        const found=restoreTableStyles(editor!.getValue(),tableLayout!,tableNodes(),(candidate,original,aligned)=>{
+          if(candidate===table&&original===raw&&aligned===strip(parsed))witnessed=true
+        })
+        if(!witnessed||found.ambiguous)return false
+        const canonical=strip(found.text)+(source.match(/\n+$/)?.[0]??'')
+        const restored=restoreFoldSpacing(canonical,foldLayout)
+        return restored===source&&(restored===canonical||v.lute.Md2HTML(restored)===v.lute.Md2HTML(canonical))
+      }))return i
     }
   },
   apply(owner,plan){

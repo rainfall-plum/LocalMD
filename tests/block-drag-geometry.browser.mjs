@@ -30,7 +30,7 @@ try{
   // No dragTo shortcut: begin inside the text, physically traverse the
   // last few pixels of the text-to-grip seam, then drop into blank space.
   const grip=frame.getByRole('button',{name:'选择或拖动此块'})
-  for(const width of [1230,430])for(const mode of ['wysiwyg','ir']){
+  for(const width of [1230,430,320])for(const mode of ['wysiwyg','ir']){
     await page.setViewportSize({width,height:780})
     await mount(mode);await send({type:'blockOptions',enabled:true})
     const pane=frame.locator('.vditor-'+mode+' > .vditor-reset:visible')
@@ -86,7 +86,29 @@ try{
     assert.ok((await rect(0)).y<multi.y-10,'editor scrolled')
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
     assert.ok(await grip.isVisible(),'stationary hover after wheel scroll')
-    console.log('PASS',mode,width,'continuous gutter, paragraph margins, first/last, undo, toolbar rejection')
+    // The top edge of a scrolled very long paragraph can be behind a
+    // wrapped toolbar. The floating handle and drop marker must be clipped
+    // to the actual editor viewport, not a fixed offset in the iframe.
+    const veryLong='really long paragraph text '.repeat(180).trim(),longDocument=veryLong+'\n\nTail'
+    await mount(mode,longDocument);await send({type:'blockOptions',enabled:true})
+    await frame.getByRole('button',{name:'块操作',exact:true}).waitFor({state:'visible'})
+    const initialRect=await rect(0),toolbar=await frame.locator('.vditor-toolbar').boundingBox()
+    await page.mouse.move(initialRect.x+25,initialRect.y+40);await grip.waitFor({state:'visible'})
+    await page.mouse.wheel(0,480)
+    for(let n=0;n<60&&(await rect(0)).y>=initialRect.y-100;n++)await page.evaluate(()=>new Promise(requestAnimationFrame))
+    const viewport=await pane.boundingBox(),scrolled=await rect(0)
+    assert.ok(scrolled.y<viewport.y,'long block starts above visible editable area')
+    await page.mouse.move(scrolled.x+25,viewport.y+35);await grip.waitFor({state:'visible'})
+    const clamped=await grip.boundingBox()
+    assert.ok(clamped.y>=viewport.y-0.5&&clamped.y>=toolbar.y+toolbar.height-0.5,'grip overlays toolbar after scroll')
+    // No-op drag to the invisible leading edge of this same block:
+    // marker must not be painted outside the editing surface.
+    await page.mouse.move(clamped.x+clamped.width/2,clamped.y+clamped.height/2,{steps:18})
+    await page.mouse.down();await page.mouse.move(clamped.x+clamped.width/2+8,clamped.y+clamped.height/2+2,{steps:5})
+    await page.mouse.move(scrolled.x+40,viewport.y+50,{steps:18});await page.mouse.move(scrolled.x+41,viewport.y+50)
+    assert.equal(await frame.locator('.lmd-block-drop').isVisible(),false,'off-screen insertion line should not cover chrome')
+    await page.mouse.up();assert.equal(await value(),longDocument)
+    console.log('PASS',mode,width,'continuous gutter, paragraph margins, first/last, undo, toolbar rejection, scroll clipping')
   }
   assert.deepEqual(errors,[])
 }finally{await browser.close()}

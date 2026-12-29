@@ -4,7 +4,7 @@ import {AST_VIEW_LIMITS,AstViewCache,type AstJsonObject,type RenderAstJson} from
 
 export interface BlockSpan {
   readonly index:number; readonly start:number; readonly end:number
-  readonly type:string; readonly protected:boolean
+  readonly type:string; readonly protected:boolean; readonly movable:boolean
 }
 export interface BlockModel {
   readonly source:string; readonly revision:number; readonly blocks:readonly BlockSpan[]
@@ -124,6 +124,31 @@ function propose(source:string,nodes:readonly AstJsonObject[]):Slice[]|undefined
   return nextContent(i)===lines.length?out:undefined
 }
 const eligible=new Set(['NodeParagraph','NodeHeading','NodeList','NodeTable','NodeBlockquote','NodeCodeBlock','NodeThematicBreak'])
+// A fold is an ordinary list item with an exact leading code token, title
+// and child block. Only the complete AST-proved root list can be reordered.
+// Do not grant this exception to literal marker examples or embedded HTML.
+function completeFoldRoot(root:AstJsonObject,raw:string){
+  const tokens=raw.match(/\x60lmd:toggle\x60/gi)?.length??0
+  if(root.Type!=='NodeList'||!tokens)return false
+  const children=(n:AstJsonObject)=>Array.isArray(n.Children)?n.Children.filter((x):x is AstJsonObject=>!!x&&typeof x==='object'&&!Array.isArray(x)):[]
+  let found=0;const work=[root]
+  while(work.length){
+    const node=work.pop()!,kids=children(node)
+    if(node.Type==='NodeList'&&node.ListData&&typeof node.ListData==='object'&&!Array.isArray(node.ListData)&&
+        'BulletChar' in node.ListData&&[42,43,45].includes(Number(node.ListData.BulletChar))){
+      for(const li of kids){
+        const parts=children(li),head=parts[0]
+        if(li.Type!=='NodeListItem'||!head||parts.length<2||!['NodeHeading','NodeParagraph'].includes(String(head.Type)))continue
+        const inline=children(head).filter(n=>n.Type!=='NodeHeadingC8hMarker'),first=inline[0],next=inline[1]
+        if(first?.Type==='NodeCodeSpan'&&first.CodeMarkerLen===1&&children(first).some(n=>n.Type==='NodeCodeSpanContent'&&n.Data==='lmd:toggle')&&
+          next?.Type==='NodeText'&&typeof next.Data==='string'&&/^\s/u.test(next.Data)&&
+          (next.Data.trim()||inline.length>2))found++
+      }
+    }
+    work.push(...kids)
+  }
+  return found===tokens
+}
 export function buildBlockModel(source:string,revision:number,render:RenderAstJson):{ok:true;model:BlockModel}|BlockFailure{
   if(!Number.isSafeInteger(revision)||revision<0||typeof source!=='string')return fail('invalidSnapshot')
   const budget=blockParseBudget(source);if(budget)return fail(budget)
@@ -166,11 +191,14 @@ export function buildBlockModel(source:string,revision:number,render:RenderAstJs
     const closes=type==='NodeHTMLBlock'&&/<!--\s*localmd:toc:end\s*-->/.test(raw)
     if(opens&&toc||closes&&!toc&&!opens)broken=true
     if(opens)toc=true
-    const protectedBlock=managed||toc||s.start<preambleEnd||!eligible.has(type)||raw.includes('\uFEFF')||
-      type!=='NodeCodeBlock'&&(/<!--\s*localmd:|`lmd:toggle`|<(?:details|summary)\b/i.test(raw)||
+    const hardProtected=managed||toc||s.start<preambleEnd||!eligible.has(type)||raw.includes('\uFEFF')||
+      type!=='NodeCodeBlock'&&(/<!--\s*localmd:|<(?:details|summary)\b/i.test(raw)||
         /"Type":"(?:NodeLinkRefDefBlock|NodeFootnotesDefBlock)"/.test(JSON.stringify(nodes[j])))
+    const foldMarker=type!=='NodeCodeBlock'&&/`lmd:toggle`/i.test(raw)
+    const protectedBlock=hardProtected||foldMarker
+    const movable=!hardProtected&&(!foldMarker||completeFoldRoot(nodes[j],raw))
     if(closes)toc=false
-    return Object.freeze({...s,index:j,type,protected:protectedBlock})
+    return Object.freeze({...s,index:j,type,protected:protectedBlock,movable})
   })
   if(broken||toc)return fail('unbalancedManagedRegion')
   const model=Object.freeze({source,revision,blocks:Object.freeze(blocks)})

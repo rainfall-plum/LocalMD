@@ -109,7 +109,7 @@ export function planBlockTransaction(model:BlockModel,selection:BlockSelection,c
   if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<0||last<first||last>=n)return fail('invalidSelection')
   const left=blocks[first].start,right=blocks[last].end
   if(command.type==='copy')return {ok:true,kind:'copy',text:source.slice(left,right)}
-  if(blocks.slice(first,last+1).some(b=>b.protected))return fail('protectedBlock')
+  if(blocks.slice(first,last+1).some(b=>command.type==='move'?!b.movable:b.protected))return fail('protectedBlock')
   let start=left,end=right,replacement='',nextSelection:BlockSelection|null=null
   const expected=[...rawNodes],origins=rawNodes.map((_,i)=>i),converted=new Map<number,Shape>(),count=last-first+1
   switch(command.type){
@@ -118,7 +118,7 @@ export function planBlockTransaction(model:BlockModel,selection:BlockSelection,c
       if(!Number.isSafeInteger(before)||before<0||before>n)return fail('invalidDestination')
       if(before>=first&&before<=last+1)return fail('noChange')
       const low=Math.min(before,first),high=Math.max(before-1,last)
-      if(blocks.slice(low,high+1).some(b=>b.protected))return fail('protectedBoundary')
+      if(blocks.slice(low,high+1).some(b=>!b.movable))return fail('protectedBoundary')
       // Swap two contiguous groups with the original separator between them.
       // Internal gaps (including mixed LF/CRLF and whitespace-only lines)
       // travel with each selection. No normalized Markdown is manufactured.
