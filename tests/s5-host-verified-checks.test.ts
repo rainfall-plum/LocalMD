@@ -40,6 +40,38 @@ afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals()})
 
 
 describe('S5 reason-aware verified metadata check',()=>{
+ it('uses only a display hint while an unchanged periodic snapshot is pending, never a write permission',async()=>{
+  const d=make(),domain=d.historySnapshot().domain,held=deferred<Snapshot>()
+  read.mockReturnValueOnce(held.promise)
+  const checking=d.checkPeriodically()
+  expect(d.historySnapshot()).toMatchObject({domain,editable:false,outlineDuringRoutineCheck:true})
+  const receipt=d.acceptHistoryChange(req(d,1))
+  expect(receipt).toMatchObject({accepted:false,reason:'not-editable'})
+  expect(receipt).not.toHaveProperty('outlineDuringRoutineCheck')
+  expect(d.syncHistoryState(domain,1)).not.toHaveProperty('outlineDuringRoutineCheck')
+  expect(d.text).toBe('A')
+  ws.modal='settings';expect(d.historySnapshot().outlineDuringRoutineCheck).toBeUndefined();ws.modal=undefined
+  ws.leasesSuspended=true;expect(d.historySnapshot().outlineDuringRoutineCheck).toBeUndefined();ws.leasesSuspended=false
+  expect(d.historySnapshot(false).outlineDuringRoutineCheck).toBeUndefined()
+  held.resolve(disk());await checking
+  expect(d.historySnapshot()).toMatchObject({domain,editable:true})
+  expect(d.historySnapshot().outlineDuringRoutineCheck).toBeUndefined()
+  expect(read).toHaveBeenCalledTimes(1)
+ })
+ it('withdraws a periodic display hint on a stronger pending observation and resets the domain on disk change',async()=>{
+  const d=make(),domain=d.historySnapshot().domain,first=deferred<Snapshot>(),second=deferred<Snapshot>()
+  read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const observing=d.checkPeriodically();expect(d.historySnapshot().outlineDuringRoutineCheck).toBe(true)
+  const prior=ws.update.mock.calls.length;void d.check()
+  expect(ws.update.mock.calls.length).toBeGreaterThan(prior)
+  expect(d.historySnapshot().outlineDuringRoutineCheck).toBeUndefined()
+  expect(d.historySnapshot().editable).toBe(false)
+  first.resolve(disk());await observing;await drain()
+  expect(d.historySnapshot().outlineDuringRoutineCheck).toBeUndefined()
+  second.resolve(disk('External','rev2'));await drain()
+  expect(d.text).toBe('External');expect(d.historySnapshot().domain).not.toBe(domain)
+  expect(d.historySnapshot().outlineDuringRoutineCheck).toBeUndefined()
+ })
  it('accepts exact local history after confirmed save while the existing GET is held',async()=>{
   const d=make(),domain=d.historySnapshot().domain,held=deferred<Snapshot>()
   read.mockReturnValueOnce(held.promise)

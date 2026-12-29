@@ -41,7 +41,7 @@ export interface EditorProps extends EditorAppearance {
   headingActionsBusy?:boolean
   // Owner-only, live BufferDoc authority. Visitors and standalone fixtures
   // retain the original read-only/ordinary change contract.
-  history?:HostHistoryState
+  history?:HostHistoryState & {outlineDuringRoutineCheck?:true}
   getHistorySnapshot?:()=>HostHistorySnapshot
   onHistoryChange?:(request:HostHistoryRequest,ownerAllowed:boolean)=>HostHistoryReceipt
   onHistorySync?:(domain:string,requestId:number,ownerAllowed:boolean)=>HostHistoryReceipt
@@ -70,7 +70,8 @@ function editorState(p:EditorProps,value?:string,snapshot?:HostHistorySnapshot){
   const image=(snapshot??p.history)?.imageReference
   const imageReference=value!==undefined&&image?.next===value&&image.seq===history?.seq&&image.domain===history?.domain?image:undefined
   return {type:'state',mode:p.mode,readOnly:p.readOnly||snapshot?.editorEditable===false,
-    allowMarkdownConversion:p.allowMarkdownConversion,value,history,toc,imageReference}
+    allowMarkdownConversion:p.allowMarkdownConversion,value,history,toc,imageReference,
+    ...((snapshot??p.history)?.outlineDuringRoutineCheck?{outlineDuringRoutineCheck:true}:{})}
 }
 
 // A fresh browsing context prevents a slow response or undo stack from crossing documents.
@@ -174,7 +175,7 @@ function IsolatedEditor(props: EditorProps) {
     // domain change. Send the full value with that barrier.
     port.current?.postMessage(editorState(props,value))
   }, [props.mode, props.readOnly, props.allowMarkdownConversion, props.value,
-    props.history?.domain,props.history?.seq,props.history?.editable,props.history?.requestFloor])
+    props.history?.domain,props.history?.seq,props.history?.editable,props.history?.requestFloor,props.history?.outlineDuringRoutineCheck])
 
   useEffect(()=>{port.current?.postMessage({type:'headingBaseline',...props.headingBaseline})},[props.headingBaseline?.rev,props.headingBaseline?.text])
   useEffect(()=>{port.current?.postMessage({type:'blockOptions',enabled:props.blockEditing===true})},[props.blockEditing])

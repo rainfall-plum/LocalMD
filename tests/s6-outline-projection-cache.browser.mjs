@@ -48,7 +48,8 @@ const control=[
 ].join('\n\n')+'\n'
 const fixtures=new Map([['count-wysiwyg.md',fixture(128,128*1024)],['count-ir.md',fixture(384,384*1024)],['count-control.md',{text:control}]])
 const names={wysiwyg:'所见即所得',ir:'即时渲染',sv:'分屏预览'}
-let svc,browser,ctx,p
+// Optional deterministic regression: delay a genuine scheduled conditional GET.
+let svc,browser,ctx,p,held
 const listen=async()=>{const s=net.createServer();await new Promise((r,j)=>s.once('error',j).listen(0,'127.0.0.1',r));const n=s.address().port;await new Promise(r=>s.close(r));assert.notEqual(n,17680);return n}
 const until=async(fn,label,ms=15000)=>{const end=Date.now()+ms;do{const x=await fn();if(x)return x;await new Promise(r=>setTimeout(r,40))}while(Date.now()<end);throw Error('Timed out '+label)}
 const evidence=()=>fs.writeFile(out,JSON.stringify(rep,null,2))
@@ -64,7 +65,13 @@ try{
  rep.runtime={editor:sha(await fs.readFile('dist/web/editor.html')),index:sha(await fs.readFile('dist/web/index.html'))}
  browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking','--disable-sync']});rep.chrome=browser.version()
  ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'})
- await ctx.route('**/*',route=>{const u=new URL(route.request().url());if(u.protocol==='http:'||u.protocol==='https:'){if(u.origin!==svc.origin){rep.external.push(u.origin);return route.abort('blockedbyclient')}}return route.continue()})
+ await ctx.route('**/*',async route=>{const u=new URL(route.request().url());if(u.protocol==='http:'||u.protocol==='https:'){if(u.origin!==svc.origin){rep.external.push(u.origin);return route.abort('blockedbyclient')}
+   if(held&&!held.seen&&route.request().method()==='GET'&&route.request().headers()['if-none-match']&&/^\/api\/docs\/[^/]+$/.test(u.pathname)){
+    const during=held;during.seen=Date.now();during.url=u.href
+    await new Promise(resolve=>{const timeout=setTimeout(resolve,8000);during.release=()=>{clearTimeout(timeout);resolve()}})
+   }
+  }return route.continue()})
+ ctx.on('response',response=>{if(held?.url===response.url()&&response.request().headers()['if-none-match'])held.status=response.status()})
  await ctx.addInitScript({content:oracleBundle.outputFiles[0].text+'\n;globalThis.OutlineFullOracle=OutlineFullOracle;'})
  await ctx.addInitScript(()=>{
   const now=()=>performance.timeOrigin+performance.now()
@@ -72,7 +79,7 @@ try{
   const qa=window.qaOutlineCount={frameToken:crypto.randomUUID(),phase:'boot',batches:[],errors:[],keys:[],history:[],changes:0,lastChange:null,mutations:{total:0,headings:[],other:0,paneChildren:0,unknown:0},overflow:false}
   MessagePort.prototype.postMessage=function(data,...rest){
    const result=rawPost.call(this,data,...rest)
-   if(window===top&&data?.type==='state'&&data.history)qa.history.push({t:now(),domain:data.history.domain,seq:data.history.seq,editable:data.history.editable,mode:data.mode})
+   if(window===top&&data?.type==='state'&&data.history)qa.history.push({t:now(),domain:data.history.domain,seq:data.history.seq,editable:data.history.editable,outlineDuringRoutineCheck:data.outlineDuringRoutineCheck===true,mode:data.mode})
    if(window!==top&&data?.type==='change'&&typeof data.value==='string'){qa.changes++;qa.lastChange={t:now(),domain:data.domain,source:data.value}}
    return result
   }
@@ -198,8 +205,13 @@ try{
   // A precise selection placement is allowed; all edits are trusted physical
   // browser keyboard events, never assignment to contenteditable/source.
   await loc.evaluate((el,at)=>{const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;while((n=walk.nextNode())){if(n.parentElement?.closest('.vditor-ir__marker,wbr'))continue;const i=n.data.indexOf(at);if(i>=0){getSelection().collapse(n,i+at.length);return}}throw Error('unique source marker not in native text')},insert)
-  await begin(label)
-  await p.keyboard.press('x')
+  const delayed=row.mode==='ir'&&label==='ordinary text mutation'
+  if(delayed){
+   held={};await until(()=>held.seen,'actual timer conditional read',17000)
+   held.history=await until(async()=>{const state=(await hostRead()).at(-1);return state?.editable===false&&state?.outlineDuringRoutineCheck?state:false},'separate write denial from display-only access')
+  }
+  await begin(label);await p.keyboard.press('x')
+  if(delayed)setTimeout(()=>held?.release?.(),1400)
   await until(async()=>await actualFrame().evaluate(({before,next})=>{const q=window.qaOutlineCount;return q.changes>before&&q.lastChange?.source===next},{before:child0,next}),'exact trusted canonical input')
   const h1=await until(async()=>{const h=(await hostRead()).at(-1);return h?.domain===h0.domain&&h.seq>h0.seq&&h.editable?h:false},'real host acceptance')
   const changedAt=await actualFrame().evaluate(()=>window.qaOutlineCount.lastChange.t)
@@ -212,6 +224,10 @@ try{
   // for the paragraph edit and replaced exactly one heading for title input.
   // Require the same live pane and this actual owner to reuse only untouched H.
   assert.equal(after.s.pane,a.s.pane)
+  if(delayed){
+   await until(()=>held?.status===304,'an actual unchanged-file HTTP 304')
+   row.routineRead={status:held.status,editable:held.history.editable,outlineOnly:held.history.outlineDuringRoutineCheck,domain:held.history.domain};held=undefined
+  }
   const expected=label==='ordinary text mutation'?0:1
   assert.equal(surviving,count-expected)
   const passes=after.s.batches.filter(b=>b.owner==='outline-tuple-serialization')
@@ -226,7 +242,7 @@ try{
    const hnext=source.replace(hmark,hmark+'x')
    await phase(row,'one top-level heading mutation',source,hnext,pane.locator('h2').filter({hasText:hmark}).first(),hmark,f.count)
    row.pass=true
-  }catch(e){row.pass=false;row.error=String(e.stack||e);try{row.lastFrame=await frameRead()}catch{}}finally{await p?.close();p=undefined;await evidence()}
+  }catch(e){row.pass=false;row.error=String(e.stack||e);try{row.lastFrame=await frameRead()}catch{}}finally{held?.release?.();held=undefined;await p?.close();p=undefined;await evidence()}
  }
  const ctrl={file:'count-control.md',phases:[]};rep.cases.push(ctrl)
  try{

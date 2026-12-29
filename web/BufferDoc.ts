@@ -28,12 +28,15 @@ type HistoryCheckReason=
   {kind:'revision';domain:string;rev:string}|
   {kind:'catalog';domain:string;entry:Entry;event:HistoryDiskEvent}
 const unknownHistoryCheck:HistoryCheckReason={kind:'unknown'}
+// Unknown for HISTORY/WRITES just like any other unknown check. The unique
+// instance only identifies a routine timer read with no observed external event.
+const routineDiskObservation:HistoryCheckReason=Object.freeze({kind:'unknown'})
 
 // Only this opaque UUID and local sequence counters cross the opaque editor
 // frame. Do not export lease tokens, branch IDs, or disk revision identities.
 export type HostSourceCommandWitness=Readonly<{domain:string;seq:number;before:string;next:string}>
 export type HostHistoryState=Readonly<{domain:string;seq:number;editable:boolean;requestFloor:number;toc?:HostSourceCommandWitness;imageReference?:HostSourceCommandWitness}>
-export type HostHistorySnapshot=HostHistoryState & Readonly<{text:string;editorEditable:boolean}>
+export type HostHistorySnapshot=HostHistoryState & Readonly<{text:string;editorEditable:boolean;outlineDuringRoutineCheck?:true}>
 export type HostHistoryRequest=Readonly<{domain:string;requestId:number;before:string;next:string}>
 export type HostHistoryReceipt=HostHistoryState & Readonly<{requestId:number;accepted:boolean;text:string;reason?:string}>
 
@@ -286,11 +289,11 @@ export class BufferDoc {
   historySnapshot(ownerAllowed=true):HostHistorySnapshot{
     const editorEditable=ownerAllowed&&this.editable&&!this.editorHold&&!this.lazy&&!this.currentDisk.truncated&&
       !workspace.leasesSuspended&&workspace.active===this&&workspace.tabs.includes(this)
-    const editable=editorEditable&&!workspace.closingBusy(this)&&!this.editorHold&&!this.pendingSave&&!workspace.closeReview&&!workspace.modal&&
+    const stable=editorEditable&&!workspace.closingBusy(this)&&!this.editorHold&&!this.pendingSave&&!workspace.closeReview&&!workspace.modal&&
       !workspace.eventStreamInterrupted&&!workspace.eventSessionExpired&&!this.readError&&
-      !this.historyReviewPending&&!this.historyLeaseUncertain&&
-      this.verifiedHistoryCheck(this.runningHistoryCheck)&&this.verifiedHistoryCheck(this.pendingHistoryCheck)
-    return {domain:this.historyDomainId,seq:this.seq,editable,requestFloor:this.historyRequestFloor,text:this.text,editorEditable,toc:this.tocWitness,imageReference:this.imageReferenceWitness}
+      !this.historyReviewPending&&!this.historyLeaseUncertain
+    const editable=stable&&this.verifiedHistoryCheck(this.runningHistoryCheck)&&this.verifiedHistoryCheck(this.pendingHistoryCheck)
+    return {domain:this.historyDomainId,seq:this.seq,editable,requestFloor:this.historyRequestFloor,text:this.text,editorEditable,...(stable&&!editable&&this.onlyRoutineObservation()?{outlineDuringRoutineCheck:true as const}:{}),toc:this.tocWitness,imageReference:this.imageReferenceWitness}
   }
   private knownRevision(rev=this.currentDisk.baseRev):HistoryCheckReason{return {kind:'revision',domain:this.historyDomainId,rev}}
   private verifiedHistoryCheck(reason:HistoryCheckReason|undefined){
@@ -334,7 +337,7 @@ export class BufferDoc {
   }
   acceptHistoryChange(request:HostHistoryRequest,ownerAllowed=true):HostHistoryReceipt{
     const reply=(accepted:boolean,reason?:string):HostHistoryReceipt=>{
-      const {editorEditable:_,...snapshot}=this.historySnapshot(ownerAllowed)
+      const {editorEditable:_,outlineDuringRoutineCheck:_outline,...snapshot}=this.historySnapshot(ownerAllowed)
       return {...snapshot,requestId:request.requestId,accepted,...(reason?{reason}:{})}
     }
     if(!Number.isSafeInteger(request.requestId)||request.requestId<=0||typeof request.domain!=='string'||
@@ -360,7 +363,7 @@ export class BufferDoc {
     // still current so a late duplicate cannot mutate later.
     if(domain===this.historyDomainId&&Number.isSafeInteger(requestId)&&requestId>this.historyRequestFloor)
       this.historyRequestFloor=requestId
-    const {editorEditable:_,...snapshot}=this.historySnapshot(ownerAllowed)
+    const {editorEditable:_,outlineDuringRoutineCheck:_outline,...snapshot}=this.historySnapshot(ownerAllowed)
     return {...snapshot,requestId,accepted:false,reason:'sync'}
   }
   onHistoryStreamInterrupted(){
@@ -685,11 +688,20 @@ export class BufferDoc {
     workspace.update()
   }
 
+  // An external observation, uncertain lease, or combined unknown check must
+  // never inherit the timer's display-only hint.
+  private onlyRoutineObservation(){
+    const r=this.runningHistoryCheck,p=this.pendingHistoryCheck
+    return (r===routineDiskObservation||p===routineDiskObservation)&&
+      (!r||r===routineDiskObservation)&&(!p||p===routineDiskObservation)
+  }
+  checkPeriodically(){return this.check(false,routineDiskObservation)}
   async check(afterLease = false,reason:HistoryCheckReason|null=unknownHistoryCheck): Promise<void> {
     if (this.lazy) return
+    const wasRoutine=this.onlyRoutineObservation()
     const wasUncertain=!this.verifiedHistoryCheck(this.pendingHistoryCheck)||!this.verifiedHistoryCheck(this.runningHistoryCheck)
     if(reason||!this.pendingHistoryCheck)this.queueCheck(afterLease?unknownHistoryCheck:reason??unknownHistoryCheck)
-    if(!wasUncertain&&!this.verifiedHistoryCheck(this.pendingHistoryCheck))workspace.update()
+    if((!wasUncertain&&!this.verifiedHistoryCheck(this.pendingHistoryCheck))||wasRoutine!==this.onlyRoutineObservation())workspace.update()
     if (afterLease && this.checking) {
       // Wait for an observation begun after the grant arrived if there was
       // already an older read in flight. An already queued read is sufficient.

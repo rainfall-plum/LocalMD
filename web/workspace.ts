@@ -454,7 +454,7 @@ class Workspace {
         for (const doc of this.tabs) doc.syncLease()
       }, this.session.lease.heartbeatSeconds * 1000)
       window.setInterval(() => {
-        if (!document.hidden&&!this.sessionBoundary) void this.active?.check()
+        if (!document.hidden&&!this.sessionBoundary) void this.active?.checkPeriodically()
       }, 12000)
       window.addEventListener('focus', () => this.resync())
       document.addEventListener('visibilitychange', () => {

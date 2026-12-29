@@ -109,6 +109,7 @@ function verifyOutlineOwner(r){
   for(const [i,mode,count,size] of [[0,'wysiwyg',128,128*1024],[1,'ir',384,384*1024]]){
     const c=r.cases[i];assert.equal(c.mode,mode);assert.equal(c.bytes,size);assert.equal(c.expectedHeadings,count)
     assert.deepEqual(c.phases.map(p=>p.label),['ordinary text mutation','one top-level heading mutation'])
+    if(mode==='ir')assert.deepEqual(c.routineRead,{status:304,editable:false,outlineOnly:true,domain:c.phases[0].hostBefore.domain},'ordinary text must run inside an actual unchanged-file recheck with write authority denied')
     for(const [miss,p] of c.phases.entries()){
       assert(digest(p.beforeSHA)&&digest(p.afterSHA)&&p.beforeSHA!==p.afterSHA)
       if(miss)assert.equal(p.beforeSHA,c.phases[miss-1].afterSHA)

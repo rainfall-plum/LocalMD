@@ -123,7 +123,7 @@ const richOutlineProof=(mode,count,size)=>{
     before:{frameToken:'frame-'+mode,pane:before.pane,nodes:before.nodes,tuples:before.tuples,oracle:before.oracle,batches:[before]},
     after:outlineState(after,history(miss+1))
   }))
-  return {file:'count-'+mode+'.md',mode,bytes:size,expectedHeadings:count,pass:true,phases}
+  return {file:'count-'+mode+'.md',mode,bytes:size,expectedHeadings:count,pass:true,phases,...(mode==='ir'?{routineRead:{status:304,editable:false,outlineOnly:true,domain:'authority'}}:{})}
 }
 const ownerProof=()=>{
   const nodes=outlineNodes(8).map((n,i)=>({...n,top:i<6})),full=outlineBatch('sv',nodes,nodes.map(n=>n.id))
@@ -149,6 +149,7 @@ test('S6 actual outline gate rejects missing source/owner/whole-oracle and fallb
     x=>first(x).after.batches[0].oracle.sameTuples=false,x=>first(x).after.batches[0].topOracle[0]=false,
     x=>first(x).after.rows[0].title='wrong',x=>first(x).survivingTopLevelHeadingNodes=127,
     x=>{const b=last(x).after.batches[0];b.markerCalls=2;b.markerNodes.push(b.markerNodes[0])},
+    x=>delete x.cases[1].routineRead,x=>x.cases[1].routineRead.status=200,x=>x.cases[1].routineRead.editable=true,x=>x.cases[1].routineRead.domain='other',
     x=>last(x).scanMarkerCounts=[0],x=>last(x).after.batches[0].oracle.count=383,
     x=>{const b=control(x)[0].state.batches[0];b.markerCalls=7;b.markerNodes.pop()},
     x=>control(x)[1].state.batches=[],x=>control(x)[1].anchorOwnerStacks=[],

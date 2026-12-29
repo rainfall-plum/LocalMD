@@ -54,7 +54,7 @@ import type {NativeHistoryDirection,NativeHistoryReceipt,NativeHistoryState} fro
 type HistoryAuthority=Readonly<{domain:string;seq:number;editable:boolean;requestFloor:number}>
 type HistoryReplayReceipt=HistoryAuthority & {type:'historyReceipt';requestId:number;accepted:boolean;text:string;reason?:string}
 type HostSourceCommand=Readonly<{domain:string;seq:number;before:string;next:string}>
-type State = { mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string;history?:HistoryAuthority;toc?:HostSourceCommand;imageReference?:HostSourceCommand }
+type State = { outlineDuringRoutineCheck?:boolean; mode: Mode; readOnly: boolean; allowMarkdownConversion?: boolean; value?: string;history?:HistoryAuthority;toc?:HostSourceCommand;imageReference?:HostSourceCommand }
 type Reply = string | Blob
 type LuteMethods = Record<string, (html: string, ...args: unknown[]) => string> & {SetHeadingID(enabled:boolean):void}
 const bridge = window as Window & typeof globalThis & {
@@ -118,6 +118,7 @@ let sourceRevision=0
 const historyShadow=new HistoryShadow(restoreNativeListCaret)
 let listTabIntent:{owner:object;token:object;epoch:number;mode:Mode;outdent:boolean}|undefined
 let historyAuthority:HistoryAuthority|undefined
+let outlineDuringRoutineCheck=false
 let historyRequestId=0
 let allowMarkdownConversion=false
 let historyReplay:{plan:HistoryPlan;requestId:number;epoch:number;mode:Mode;domain:string;prior:string;timer:number;syncing?:boolean}|undefined
@@ -147,7 +148,7 @@ let mode: Mode = 'wysiwyg'
 const outlineDocument=Object.freeze({})
 const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data),text=>editor?.vditor.lute.RenderJSON(text),()=>({
   document:outlineDocument,epoch,revision:sourceRevision,dialect:'vditor4-lute1.7.6/'+mode+'/'+allowMarkdownConversion,
-  authority:historyAuthority?.domain,eligible:!!editor&&mode!=='sv'&&!reading&&!loading&&!composing&&!blocked&&!readOnly&&historyAuthority?.editable===true
+  authority:historyAuthority?.domain,eligible:!!editor&&mode!=='sv'&&!reading&&!loading&&!composing&&!blocked&&!readOnly&&(historyAuthority?.editable===true||outlineDuringRoutineCheck)
 }))
 const folds=installFolds(root,()=>mode,{
   hint:message=>editor?.tip(message,3200),
@@ -1110,6 +1111,11 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
     latestState = { ...state, value: state.value ?? latestState?.value }
     return
   }
+  // Only retain validated display descriptors for this existing pane. The
+  // history/command permission remains false throughout the conditional GET.
+  outlineDuringRoutineCheck=state.outlineDuringRoutineCheck===true&&!state.readOnly&&!navigationHold&&
+    nextAuthority?.editable===false&&!domainChanged&&!forceAuthority&&!replay&&state.mode===mode&&!!editor&&
+    (state.value===undefined||state.value===source)
   const nextReadOnly=state.readOnly||!!navigationHold
   hostReadOnly=state.readOnly
   if (!forceAuthority&&!domainChanged&&!replay&&editor && state.mode === mode && (state.value === undefined || state.value === source)) {
