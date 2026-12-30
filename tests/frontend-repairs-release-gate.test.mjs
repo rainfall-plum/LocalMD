@@ -14,15 +14,18 @@ function expand(name,seen=[]){
     return alias||command==='npm test'?expand(alias?.[1]??'test',[...seen,name]):[command]
   })
 }
-test('frontend release gate remains last; all 175 original leaves keep order with four clipboard/list and nine block-editing regressions',()=>{
+test('frontend release gate remains last; all 175 original leaves keep order with clipboard/list, block-editing and selection regressions',()=>{
   const leaves=expand('verify:release'),entry='node tests/frontend-repairs-release-gate.mjs'
   const newLeaves=['node tests/mixed-image-paste.browser.mjs','node tests/rendered-image-copy.browser.mjs','node tests/nested-marker-mutations.browser.mjs','node tests/mixed-clipboard-native.browser.mjs']
   const blockLeaves=['node tests/block-controls.browser.mjs','node tests/block-drag-geometry.browser.mjs','node tests/block-rich-structural-move.browser.mjs','node tests/block-fold-move.browser.mjs','node tests/block-slash.browser.mjs','node tests/block-gap-proof-check.mjs','node tests/block-gap-normalization.browser.mjs','node tests/block-portable-host.browser.mjs','node tests/portable-copy.browser.mjs']
   const interactionLeaves=["node tests/code-block-tools.browser.mjs","node tests/document-edit-protection.browser.mjs"]
-  assert.equal(leaves.length,191)
-  for(const added of interactionLeaves)assert.equal(leaves.filter(x=>x===added).length,1)
+  const selectionLeaves=["node tests/auto-context-panel.browser.mjs","node tests/selection-conversions.browser.mjs"]
+  assert.equal(leaves.length,193)
+  for(const added of [...interactionLeaves,...selectionLeaves])assert.equal(leaves.filter(x=>x===added).length,1)
   assert.deepEqual(expand("test:four-interactions"),interactionLeaves)
-  const previousLeaves=leaves.filter(x=>!blockLeaves.includes(x)&&!interactionLeaves.includes(x))
+  assert.deepEqual(expand("test:selection-interactions"),selectionLeaves)
+  assert.equal(leaves.indexOf(selectionLeaves[0]),leaves.indexOf(interactionLeaves.at(-1))+1)
+  const previousLeaves=leaves.filter(x=>!blockLeaves.includes(x)&&!interactionLeaves.includes(x)&&!selectionLeaves.includes(x))
   assert.equal(previousLeaves.length,180)
   assert.equal(digest(JSON.stringify(previousLeaves.filter(x=>x!=='node tests/mixed-clipboard-native.browser.mjs'))),'3b8129a9b07873b5f3b928d947e705346695dc9c002857fd127b04d0fc911b04')
   for(const added of [...newLeaves,...blockLeaves])assert.equal(leaves.filter(x=>x===added).length,1)
@@ -33,7 +36,7 @@ test('frontend release gate remains last; all 175 original leaves keep order wit
   assert.equal(leaves.at(-1),entry)
   assert.equal(leaves.filter(x=>x===entry).length,1)
   assert.equal(digest(JSON.stringify(previousLeaves.slice(0,-1).filter(x=>!newLeaves.includes(x)))),'7bfa643abcd011ff817fbd369c1503900ccfee05d8e0ea1232fe32719f54bbaf')
-  assert.equal(expand('build').length,3);assert.equal(previousLeaves.length-expand('build').length+1,178);assert.equal(leaves.length-expand('build').length+1,189)
+  assert.equal(expand('build').length,3);assert.equal(previousLeaves.length-expand('build').length+1,178);assert.equal(leaves.length-expand('build').length+1,191)
   assert.equal(scripts['test:frontend-repairs'],entry)
   assert.deepEqual(frontendEntries,[
     ['frontend-unified-report.browser.mjs','QA_EVIDENCE',26],
