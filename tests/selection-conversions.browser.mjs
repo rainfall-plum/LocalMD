@@ -340,5 +340,69 @@ try{
   assert.equal(await value(),md)
   console.log('PASS',++count,mode,'completed mouse/keyboard selection, no focus steal, settings off/on, Escape, narrow geometry, unchanged source')
  }
+ // The Notion-like palette is a real two-row grid; the type submenu
+ // follows its right-hand edge when possible and never leaves the viewport.
+ for(const mode of ['wysiwyg','ir','sv']){
+  const pane=getPane(mode),md='Alpha Beta Gamma'
+  await mount(mode,md)
+  if(mode==='sv'){
+   await pane.focus();await page.keyboard.press('Control+Home')
+   await page.keyboard.down('Shift');for(let i=0;i<5;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
+  }else await openSelection(pane.locator('p').first(),pane.locator('p').first(),6,10)
+  await toolbar.waitFor({state:'visible'})
+  const layout=await toolbar.evaluate(el=>{
+   const r=el.getBoundingClientRect(),row=el.querySelector('.lmd-selection-type-button').getBoundingClientRect()
+   const buttons=[...el.querySelectorAll('.lmd-selection-actions button')].map(b=>{const q=b.getBoundingClientRect();return {x:q.left,y:q.top,w:q.width,h:q.height}})
+   return {width:r.width,row:{width:row.width,bottom:row.bottom},buttons,focus:document.activeElement===document.querySelector('.vditor-reset:focus'),typeLabel:el.querySelector('.lmd-selection-type-label').textContent}
+  })
+  assert.ok(layout.width>=180&&layout.width<=220)
+  assert.ok(layout.row.width>=layout.width-14)
+  assert.equal(layout.buttons.length,6)
+  assert.ok(layout.buttons.slice(0,3).every(b=>b.y===layout.buttons[0].y))
+  assert.ok(layout.buttons.slice(3).every(b=>b.y===layout.buttons[3].y))
+  assert.ok(layout.buttons[3].y>=layout.buttons[0].y+layout.buttons[0].h)
+  assert.ok(layout.buttons.every(b=>b.w===38&&b.h===38))
+  assert.equal(layout.focus,true);assert.equal(layout.typeLabel,'普通文本')
+  await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
+  const side=await menu.getAttribute('data-side'),pbox=await toolbar.boundingBox(),mbox=await menu.boundingBox()
+  assert.equal(side,'right');assert.ok(mbox.x>=pbox.x+pbox.width+4,'adjacent submenu must not cover the palette')
+  assert.ok(await menu.locator('[data-convert="paragraph"]').isDisabled())
+  assert.equal(await menu.locator('[data-convert="paragraph"]').getAttribute('aria-current'),'true')
+  await menu.locator('[data-convert="h2"]').click();await checkUndo(md,'## Alpha Beta Gamma')
+  await mount(mode,md);await page.setViewportSize({width:320,height:520})
+  if(mode==='sv'){await pane.focus();await page.keyboard.press('Control+a')}
+  else await openSelection(pane.locator('p').first(),pane.locator('p').first(),0,5)
+  await toolbar.waitFor({state:'visible'})
+  await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
+  const narrow=await menu.getAttribute('data-side'),a=await toolbar.boundingBox(),b=await menu.boundingBox()
+  assert.ok(['above','below'].includes(narrow));assert.ok(b.y>=a.y+a.height+3||b.y+b.height<=a.y-3,'vertical submenu fallback cannot overlap the main panel')
+  const inViewport=el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5}
+  assert.ok(await toolbar.evaluate(inViewport));assert.ok(await menu.evaluate(inViewport))
+  await page.keyboard.press('Escape');await page.setViewportSize({width:1230,height:780})
+  assert.equal(await value(),md)
+  console.log('PASS',++count,mode,'vertical type row + two square-icon rows, right-adjacent menu, narrow vertical fallback')
+ }
+ // A selection close to the right edge must open the type menu to the left.
+ await page.setViewportSize({width:640,height:600})
+ await mount('wysiwyg','Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu')
+ const pane=getPane('wysiwyg'),row=pane.locator('p').first()
+ await openSelection(row,row,48,54);await toolbar.waitFor({state:'visible'})
+ await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
+ const pbox=await toolbar.boundingBox(),mbox=await menu.boundingBox(),side=await menu.getAttribute('data-side')
+ assert.equal(side,'left');assert.ok(mbox.x+mbox.width<=pbox.x-4)
+ assert.ok(await menu.evaluate(el=>{const b=el.getBoundingClientRect();return b.left>=0&&b.right<=innerWidth+.5&&b.top>=0&&b.bottom<=innerHeight+.5}))
+ console.log('PASS',++count,'near-edge menu fits with side',side)
+ await page.setViewportSize({width:1230,height:780})
+ await mount('wysiwyg','Alpha **Beta** Gamma')
+ await send({type:'appearance',theme:'dark',toolbar:'compact'})
+ await openSelection(getPane('wysiwyg').locator('strong'),getPane('wysiwyg').locator('strong'))
+ await toolbar.waitFor({state:'visible'})
+ const bold=toolbar.locator('[data-format="bold"]')
+ assert.equal(await bold.getAttribute('aria-pressed'),'true')
+ assert.equal(await bold.evaluate(el=>getComputedStyle(el).color),'rgb(121, 186, 248)')
+ assert.equal(await toolbar.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(32, 32, 30)')
+ await page.keyboard.press('Escape');assert.equal(await toolbar.isVisible(),false)
+ assert.equal(await value(),'Alpha **Beta** Gamma')
+ console.log('PASS',++count,'dark palette, real bold state, blue active icon, unchanged source')
  assert.deepEqual(errors,[])
 }finally{await browser.close()}

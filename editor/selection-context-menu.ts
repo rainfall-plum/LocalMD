@@ -343,11 +343,27 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function menuPosition(){
   if(types.hidden||!typeButton)return
-  const box=toolbar.getBoundingClientRect(),a=typeButton.getBoundingClientRect(),inset=6,gap=4
+  const box=toolbar.getBoundingClientRect(),row=typeButton.getBoundingClientRect(),inset=6,gap=5
+  // A type submenu belongs beside its trigger, not on top of the selected
+  // text. Measure actual boxes so browser zoom/narrow split panes do not
+  // leave the submenu outside the editor viewport.
+  types.style.maxHeight=Math.max(32,innerHeight-2*inset)+'px'
+  const w=types.offsetWidth,h=types.offsetHeight
+  const right=box.right+gap,left=box.left-gap-w
+  if(right+w<=innerWidth-inset||left>=inset){
+   const side=right+w<=innerWidth-inset?'right':'left'
+   types.dataset.side=side
+   types.style.left=(side==='right'?right:left)+'px'
+   types.style.top=clamp(row.top-4,inset,innerHeight-inset-h)+'px'
+   return
+  }
+  // A narrow viewport may not fit both columns. Keep them together without
+  // covering one another; the taller menu can scroll in the available space.
   const below=innerHeight-inset-box.bottom-gap,above=box.top-inset-gap
-  const useBelow=below>=Math.min(types.scrollHeight,168)||below>=above
-  types.style.maxHeight=Math.max(40,useBelow?below:above)+'px'
-  types.style.left=clamp(a.left,inset,innerWidth-inset-types.offsetWidth)+'px'
+  const useBelow=below>=h||below>=above
+  types.dataset.side=useBelow?'below':'above'
+  types.style.maxHeight=Math.max(32,useBelow?below:above)+'px'
+  types.style.left=clamp(box.left,inset,innerWidth-inset-types.offsetWidth)+'px'
   types.style.top=clamp(useBelow?box.bottom+gap:box.top-gap-types.offsetHeight,inset,innerHeight-inset-types.offsetHeight)+'px'
  }
  function toggleTypes(){
@@ -361,7 +377,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   }catch{/* leave the original range and Markdown untouched */}
   if(selected!==s||!valid(s))return close()
   const definitions:readonly [Conversion['id'],string,string][]=[
-   ['paragraph','正文','正文'],['h1','一级标题','H1'],['h2','二级标题','H2'],['heading','三级标题','H3'],['h4','四级标题','H4'],['h5','五级标题','H5'],['h6','六级标题','H6'],
+   ['paragraph','普通文本','正文'],['h1','一级标题','H1'],['h2','二级标题','H2'],['heading','三级标题','H3'],['h4','四级标题','H4'],['h5','五级标题','H5'],['h6','六级标题','H6'],
    ['bullet','无序列表','无序列表'],['ordered','有序列表','有序列表'],['quote','引用','引用'],['fence','代码块 · txt','代码块'],['fold','折叠列表（整项）','折叠列表']
   ]
   const current=blockName(s,proof?.model,proof?.pick)
@@ -386,13 +402,27 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    .filter(r=>r.height>0&&r.bottom>Math.max(0,pane.top)&&r.top<Math.min(innerHeight,pane.bottom)&&r.right>=pane.left&&r.left<=pane.right)
   if(!rects.length)return false
   const top=Math.max(pane.top,rects.reduce((y,r)=>Math.min(y,r.top),Infinity)),bottom=Math.min(pane.bottom,rects.reduce((y,r)=>Math.max(y,r.bottom),-Infinity))
-  const first=rects[0],left=clamp((first.left+first.right-toolbar.offsetWidth)/2,inset,innerWidth-toolbar.offsetWidth-inset)
-  const above=top-gap-toolbar.offsetHeight,below=bottom+gap
-  // Stay out of the selected text where possible, including a wrapped
-  // compact native toolbar. A full-viewport selection may need to overlay.
-  const fitsAbove=above>=Math.max(inset,pane.top),fitsBelow=below+toolbar.offsetHeight<=innerHeight-inset
-  const y=fitsAbove?above:fitsBelow?below:top>=innerHeight-bottom?above:below
-  toolbar.style.left=left+'px';toolbar.style.top=clamp(y,inset,innerHeight-toolbar.offsetHeight-inset)+'px';return true
+  const first=rects[0],w=toolbar.offsetWidth,h=toolbar.offsetHeight
+  const x=clamp((first.left+first.right-w)/2,inset,innerWidth-w-inset)
+  const above=top-gap-h,below=bottom+gap
+  // This panel is two rows tall. Prefer below the range, then above it
+  // (never under the fixed editor toolbar when there's a better fit).
+  // If the selection fills the vertical space but not the width, use a
+  // free side rather than overlaying selected text.
+  let left=x,y:number,side:string
+  if(below+h<=innerHeight-inset){y=below;side='below'}
+  else if(above>=Math.max(inset,pane.top)){y=above;side='above'}
+  else{
+   const minX=Math.max(pane.left,rects.reduce((v,r)=>Math.min(v,r.left),Infinity))
+   const maxX=Math.min(pane.right,rects.reduce((v,r)=>Math.max(v,r.right),-Infinity))
+   if(maxX+gap+w<=innerWidth-inset){left=maxX+gap;y=top;side='right'}
+   else if(minX-gap-w>=inset){left=minX-gap-w;y=top;side='left'}
+   else if(top>=innerHeight-bottom){y=above;side='above'}
+   else{y=below;side='below'}
+  }
+  toolbar.dataset.side=side
+  toolbar.style.left=clamp(left,inset,innerWidth-w-inset)+'px'
+  toolbar.style.top=clamp(y,inset,innerHeight-h-inset)+'px';return true
  }
  function show(){
   timer=0
@@ -407,13 +437,21 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // Maintain a consistent, compact tool order even when some operations
   // do not apply. The current selection (not a stale toolbar icon) is the
   // authority for disabling controls.
-  const btn=(label:string,icon:Node,run:()=>void,available=true)=>{
+  const actions=document.createElement('div')
+  actions.className='lmd-selection-actions';actions.setAttribute('role','group');actions.setAttribute('aria-label','文字格式')
+  const btn=(label:string,icon:Node,run:()=>void,available=true,container:HTMLElement=actions)=>{
    const b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.title=available?label:label+' · 此选区不适用'
-   b.append(icon);b.disabled=!available;b.onclick=()=>{if(!b.disabled)run()};toolbar.append(b);return b
+   b.append(icon);b.disabled=!available;b.onclick=()=>{if(!b.disabled)run()};container.append(b);return b
   }
-  const title=document.createElement('span');title.className='lmd-selection-type-label';title.textContent=blockName(s,proof?.model,proof?.pick)
-  typeButton=btn('转换块类型',title,toggleTypes);typeButton.className='lmd-selection-type-button';typeButton.append(glyph('⌄'))
+  const current=blockName(s,proof?.model,proof?.pick)
+  const title=document.createElement('span');title.className='lmd-selection-type-label';title.textContent=current==='正文'?'普通文本':current
+  const icon=glyph(current==='正文'?'T':current==='源码'?'‹›':current==='无序列表'?'•':current==='有序列表'?'1.':current==='折叠列表'?'▸':current==='任务列表'?'☐':current==='引用'?'❝':current==='表格'?'▦':current==='代码块'?'{ }':/^H[1-6]$/.test(current)?current:'≡')
+  icon.classList.add('lmd-selection-type-icon')
+  typeButton=btn('转换块类型',icon,toggleTypes,true,toolbar);typeButton.className='lmd-selection-type-button'
+  const arrow=glyph('›');arrow.classList.add('lmd-selection-type-arrow')
+  typeButton.append(title,arrow)
   typeButton.setAttribute('aria-haspopup','menu');typeButton.setAttribute('aria-expanded','false');typeButton.setAttribute('aria-controls',types.id)
+  toolbar.append(actions)
   for(const name of ['bold','italic','strike','link'] as const){
    const available=!!viewOwner&&nativeAvailable(s,name,viewOwner.mode)
    const b=btn(formatLabels[name],nativeGlyph(root,name),()=>format(name),available);b.dataset.format=name
@@ -477,8 +515,18 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!inUi(e.target)){close();return}
   if(e.key==='Tab'){const s=selected;close();if(s&&host.current()&&host.pane()===s.pane)restore(s);return}
   const list=Array.from((types.contains(e.target as Node)?types:toolbar).querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
-  if(e.key==='ArrowDown'&&e.target===typeButton){
+  if((e.key==='ArrowDown'||e.key==='ArrowRight')&&e.target===typeButton){
    e.preventDefault();e.stopPropagation();if(types.hidden)toggleTypes();types.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true});return
+  }
+  if((e.key==='ArrowUp'||e.key==='ArrowDown')&&e.target instanceof HTMLButtonElement&&e.target.closest('.lmd-selection-actions')){
+   const row=Array.from(toolbar.querySelectorAll<HTMLButtonElement>('.lmd-selection-actions button')),i=row.indexOf(e.target)
+   if(i>=0){
+    const start=i<3?3:0,targetRow=e.key==='ArrowUp'?(i<3?undefined:0):(i<3?3:undefined)
+    e.preventDefault();e.stopPropagation()
+    if(targetRow===undefined){typeButton?.focus({preventScroll:true});return}
+    const preferred=row[targetRow+i%3],other=row.slice(start,start+3).filter(b=>!b.disabled)
+    ;(preferred&&!preferred.disabled?preferred:other[0]??typeButton)?.focus({preventScroll:true});return
+   }
   }
   const i=list.indexOf(document.activeElement as HTMLButtonElement),next=['ArrowRight','ArrowDown'].includes(e.key)?(i+1)%list.length:['ArrowLeft','ArrowUp'].includes(e.key)?(i+list.length-1)%list.length:e.key==='Home'?0:e.key==='End'?list.length-1:undefined
   if(next!==undefined){e.preventDefault();e.stopPropagation();list[next]?.focus({preventScroll:true})}

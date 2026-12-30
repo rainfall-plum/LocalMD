@@ -366,7 +366,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     drag=true;dragItem=!row&&item?.root===hit?item:undefined;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
     const selection=bounds(),chosen=model.blocks.slice(selection.first,selection.last+1)
     const roots=dragItem?[dragItem.item]:!row&&hit?[hit]:owner&&owner.mode!=='sv'&&owner.pane.children.length===model.blocks.length?Array.from(owner.pane.children).slice(selection.first,selection.last+1):[]
-    ghost.show(roots,model.source.slice(chosen[0].start,chosen[chosen.length-1].end),e.dataTransfer)
+    ghost.show(roots,model.source.slice(chosen[0].start,chosen[chosen.length-1].end),e.dataTransfer,row?undefined:e.clientY)
     ghost.move(e.clientX,e.clientY)
   }
   function dragOver(e:DragEvent,verify=false){

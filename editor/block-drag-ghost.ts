@@ -59,12 +59,12 @@ export function createBlockDragGhost(){
   ghost.setAttribute('aria-hidden','true');ghost.inert=true
   canvas.width=canvas.height=1
   ghost.append(scene);document.body.append(ghost)
-  let shown=false,originalWidth=0,originalHeight=0,lastX=0,lastY=0,lastW=0,lastH=0
+  let shown=false,originalWidth=0,originalHeight=0,grabOffsetY=0,lastX=0,lastY=0,lastW=0
   function clear(){
     shown=false;ghost.hidden=true;scene.replaceChildren()
-    originalWidth=originalHeight=lastW=lastH=0;ghost.removeAttribute('data-lmd-clipped')
+    originalWidth=originalHeight=grabOffsetY=lastW=0;scene.style.removeProperty('top');ghost.removeAttribute('data-lmd-clipped')
   }
-  function show(roots:readonly Element[],fallback:string,data:DataTransfer){
+  function show(roots:readonly Element[],fallback:string,data:DataTransfer,gripY?:number){
     clear()
     const visual=roots.flatMap(root=>{
       if(!(root instanceof HTMLElement))return []
@@ -174,6 +174,16 @@ export function createBlockDragGhost(){
     for(const {node,x,y} of scrolls){node.scrollLeft=x;node.scrollTop=y}
     if(!originalHeight)originalHeight=scene.getBoundingClientRect().height
     scene.style.height=Math.max(1,originalHeight)+'px'
+    // Preserve where the pointer actually grabbed the block in source
+    // coordinates. In a long scrolled block the handle is clamped to a
+    // visible line, so the offset can be far below its true leading edge.
+    // A block-panel row is not located beside its original block; anchor
+    // that fallback to the first line instead of its unrelated page Y.
+    const leading=visual[0]?.root
+    const lineHeight=leading?parseFloat(getComputedStyle(leading).lineHeight):NaN
+    const fallbackY=Math.min(originalHeight/2,Number.isFinite(lineHeight)&&lineHeight>0?lineHeight/2:13)
+    const measured=gripY===undefined?NaN:gripY-top
+    grabOffsetY=visual.length&&Number.isFinite(measured)&&measured>=-2&&measured<=originalHeight+24?measured:fallbackY
     ghost.toggleAttribute('data-lmd-clipped',clipped)
     // Suppress the browser's native grip-only image. The pointer-transparent
     // in-iframe replica is the only visual feedback other than the blue line.
@@ -187,16 +197,24 @@ export function createBlockDragGhost(){
     ghost.hidden=false
     // A crop window, not a responsive layout. The absolute child scene
     // always has its original width and height, including after resize.
-    if(lastW!==innerWidth||lastH!==innerHeight){
-      lastW=innerWidth;lastH=innerHeight
+    if(lastW!==innerWidth){
+      lastW=innerWidth
       ghost.style.width=Math.max(1,Math.min(originalWidth+10,innerWidth-8))+'px'
-      ghost.style.height=Math.max(1,Math.min(originalHeight+10,innerHeight-8))+'px'
     }
-    const w=Math.max(1,Math.min(originalWidth+10,innerWidth-8)),h=Math.max(1,Math.min(originalHeight+10,innerHeight-8))
+    const w=Math.max(1,Math.min(originalWidth+10,innerWidth-8))
+    // Match the pointer's measured start offset, not an arbitrary gap
+    // below it. At either vertical edge clip surplus content; moving the
+    // entire replica to make it fit would detach it from the grab line.
+    const sceneY=y-grabOffsetY
+    const cropTop=Math.max(0,sceneY-5)
+    const cropBottom=Math.min(innerHeight,sceneY+originalHeight+5)
+    if(cropBottom<=cropTop){ghost.hidden=true;return}
     ghost.style.left=Math.max(4,Math.min(x+16,innerWidth-w-4))+'px'
-    ghost.style.top=Math.max(4,Math.min(y+16,innerHeight-h-4))+'px'
+    ghost.style.top=cropTop+'px'
+    ghost.style.height=(cropBottom-cropTop)+'px'
+    scene.style.top=(sceneY-cropTop)+'px'
   }
   function leave(){ghost.hidden=true}
-  function resize(){if(shown)move(Math.min(Math.max(0,lastX),innerWidth-1),Math.min(Math.max(0,lastY),innerHeight-1))}
+  function resize(){if(shown)move(lastX,lastY)}
   return {clear,show,move,leave,resize}
 }
