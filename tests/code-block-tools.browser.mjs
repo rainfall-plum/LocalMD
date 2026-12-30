@@ -34,7 +34,9 @@ try{
   async function copyText(expected){
     await tools.waitFor({state:'visible'});await copy.click()
     assert.equal((await copy.innerText()).trim(),'已复制')
-    assert.equal(await readClipboard(),expected)
+    // Windows native clipboard text uses CRLF; only normalize that platform newline.
+    const text=await readClipboard()
+    assert.equal(process.platform==='win32'?text.replaceAll('\r\n','\n'):text,expected)
   }
   async function checkGeometry(code){
     const c=await code.boundingBox(),t=await tools.boundingBox();assert(c&&t)
