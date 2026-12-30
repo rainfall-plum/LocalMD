@@ -173,8 +173,8 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const large=truncated||doc.file.size>ws.session.ui.maxFileMiB*1048576
   const canTakeover=doc.canTakeover&&!large
   const holdingLocal=truncated&&doc.conflict&&doc.dirty
-  const readonlyNote=holdingLocal?'磁盘文件超过大小限制。当前显示尚未写入原文件的本地内容。':warning||'当前文档只读'
-  const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':access!=='edit'?readonlyNote:canTakeover?'当前标签只读：编辑权暂被占用，释放后会自动重新核对。':''
+  const readonlyNote=holdingLocal?'磁盘文件超过大小限制。当前显示尚未写入原文件的本地内容。':warning||(doc.userReadOnly?'当前文档已设为只读，可通过文档菜单取消编辑保护。':'当前文档只读')
+  const note=doc.missing||doc.acquiring||doc.leaseUncertain?'':(doc.userReadOnly||access!=='edit')?readonlyNote:canTakeover?'当前标签只读：编辑权暂被占用，释放后会自动重新核对。':''
   const takeover=()=>{if(ws.active===doc && doc.canTakeover&&!large)ws.dialog('takeover')}
   const copy=()=>{if(ws.active===doc)void copyDocumentMarkdown(doc)}
   const showHost=large||!!(warning&&!doc.text)||view.reading||view.toolbar==='hidden'

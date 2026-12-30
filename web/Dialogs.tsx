@@ -487,7 +487,7 @@ export function DocumentInfo({ doc, onDismiss }: { doc: BufferDoc; onDismiss: ()
       <dt>磁盘大小</dt><dd>{sizeOf(doc.file.size)}</dd>
       <dt>最后修改</dt><dd>{dateTime(timestamp(doc.file.mtimeNs))}</dd>
       <dt>编码 / 换行</dt><dd>{format ? (format.bom ? 'UTF-8 BOM' : 'UTF-8') + ' · ' + (format.eol === '\r\n' ? 'CRLF' : format.eol === '\r' ? 'CR' : 'LF') : '不可用'}</dd>
-      <dt>编辑权限</dt><dd>{doc.editable ? '可编辑' : '只读'}</dd>
+      <dt>编辑权限</dt><dd>{doc.userReadOnly?'已设为只读':doc.editable ? '可编辑' : '只读'}</dd>
       <dt>保存方式</dt><dd>{ws.persistenceMode==='direct'?'直写模式':'草稿模式'} · {ws.saveTrigger === 'auto' ? '自动保存到原文件' : '手动保存到原文件'}</dd>
     </dl></div>
     <PanelActions><button className="primary" onClick={onDismiss}>完成</button></PanelActions>

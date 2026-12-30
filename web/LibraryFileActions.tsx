@@ -21,7 +21,10 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
   const action = view.action as FileAction
   const creating = action==='create' || action==='folder'
   const trash = action==='trash'
-  const [value,setValue] = useState(creating ? (source ? source+'/' : '') : source)
+  const renaming = action==='rename'
+  const parentEnd = source.lastIndexOf('/')+1
+  const originalName = renaming ? source.slice(parentEnd) : source
+  const [value,setValue] = useState(creating ? (source ? source+'/' : '') : originalName)
   const [templates,setTemplates] = useState<string[]>([])
   const [template,setTemplate] = useState('')
   const [error,setError] = useState('')
@@ -35,6 +38,7 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
   const returnToRetry = useRef(false)
   const formId = useId()
   const hintId = useId()
+  const errorId = useId()
   useEffect(()=>{
     if(action!=='create')return
     const controller = new AbortController()
@@ -68,13 +72,19 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     if(!el)return
     el.focus({preventScroll:true})
     if (!creating && !trash) {
-      const end = !view.folder && /\.(?:md|markdown)$/i.test(source) ? source.lastIndexOf('.') : source.length
-      el.setSelectionRange(source.lastIndexOf('/')+1,end)
+      const end = !view.folder && /\.(?:md|markdown)$/i.test(originalName) ? originalName.lastIndexOf('.') : originalName.length
+      el.setSelectionRange(renaming ? 0 : parentEnd,end)
     }
-  },[creating,trash,view.folder,source])
+  },[creating,trash,view.folder,originalName,renaming,parentEnd])
   const target = value.trim()
-  const completed = !view.folder && !['folder','trash'].includes(action) && !/\.(?:md|markdown)$/i.test(target) ? target+'.md' : target
-  const allowed = !!root && (trash ? !!source : !!target && !target.endsWith('/') && (creating || completed!==source))
+  const renameError = renaming && (/[\\/]/.test(target) || /^\.{1,2}$/.test(target))
+    ? '请输入单个有效的名称，重命名不会改变所在目录。' : ''
+  const suffix = renaming ? source.match(/\.(?:md|markdown)$/i)?.[0] ?? '.md' : '.md'
+  const completedName = !view.folder && !['folder','trash'].includes(action) && !/\.(?:md|markdown)$/i.test(target) ? target+suffix : target
+  // A rename edits only the leaf name. Keep the original parent path for the
+  // existing identity/lease checks and file transaction; movement stays explicit.
+  const completed = renaming ? source.slice(0,parentEnd)+completedName : completedName
+  const allowed = !!root && (trash ? !!source : !!target && !renameError && !target.endsWith('/') && (creating || completed!==source))
   const id = useId()
   async function submit(){
     // Keep the initiating field/button focused while the transaction is in flight.
@@ -134,14 +144,14 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
     action==='rename' ? (ws.persistenceMode==='direct'?'仅重命名当前文档；打开时会先确认原文件已保存，再重命名。':'仅重命名当前文档；打开时会先核对并保留未保存草稿。') :
     action==='move' ? '请先关闭相关编辑标签。更改路径后，请检查文档中的相对链接。' :
     '用 / 分隔已有目录；同名文件不会被覆盖。'
-  return <Panel title={labels[action]} variant={trash?'confirm':'form'} lightDismiss subtitle={creating || trash ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
+  return <Panel title={labels[action]} variant={trash?'confirm':'form'} lightDismiss subtitle={creating || trash || renaming ? undefined : root+'/'+source} onDismiss={()=>{if(!lock.current)done()}}>
     <div className="dialog-content file-action-content">
       {trash ? <><p className="file-trash-path">{root}/{source}</p><p>本页已打开的文档会先保存再关闭。可在「设置 → 存储与维护 → 回收站」还原。</p></> :
         <form id={formId} className="file-action-form" onSubmit={e=>{e.preventDefault();void submit()}}>
           <div className="file-field">
-            <label htmlFor={id}>目标相对路径</label>
-            <input id={id} ref={input} aria-describedby={hintId} readOnly={busy} autoComplete="off" spellCheck={false}
-              placeholder={action==='folder'?'例如：工作记录':'例如：工作记录/周报'} value={value}
+            <label htmlFor={id}>{renaming ? (view.folder?'文件夹名':'文件名') : '目标相对路径'}</label>
+            <input id={id} ref={input} aria-describedby={hintId+(renameError?' '+errorId:'')} aria-invalid={!!renameError||undefined} readOnly={busy} autoComplete="off" spellCheck={false}
+              placeholder={renaming ? (view.folder?'例如：工作记录':'例如：周报') : action==='folder'?'例如：工作记录':'例如：工作记录/周报'} value={value}
               onKeyDown={e=>{if(e.key==='Enter' && (e.nativeEvent.isComposing||e.nativeEvent.keyCode===229))e.preventDefault()}}
               onChange={e=>{setValue(e.target.value);setError('')}}/>
             <small id={hintId}>{pathHint}</small>
@@ -155,7 +165,7 @@ export function FileTools({view,done,onComplete=done}:{view:View;done:()=>void;o
           {templateError && <div className="file-template-error" role="alert"><span>模板未能载入：{templateError}</span>
             <button type="button" ref={templateRetry} onClick={e=>retryTemplates(e.currentTarget)} disabled={busy}>重试</button></div>}
         </form>}
-      {error && <p role="alert" className="panel-error-text file-error">{error}</p>}
+      {(error||renameError) && <p id={errorId} role="alert" className="panel-error-text file-error">{error||renameError}</p>}
     </div>
     <PanelActions><button type="button" className="plain" disabled={busy} onClick={done}>取消</button>
       {trash ? <button type="button" className="plain danger file-operation-submit" disabled={!allowed} aria-disabled={busy||undefined} aria-busy={busy||undefined} onClick={()=>void submit()}>{busy?'正在移入…':labels[action]}</button> :

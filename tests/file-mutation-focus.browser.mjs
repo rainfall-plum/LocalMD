@@ -6,6 +6,7 @@ import path from 'node:path'
 import {tmpdir} from 'node:os'
 import {access,mkdir,mkdtemp,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises'
 import {chromium} from 'playwright'
+import {parse} from 'yaml'
 import {createServer} from '../dist/server/server.js'
 import {loadConfig} from '../dist/server/config.js'
 
@@ -32,7 +33,7 @@ try {
   const files=Object.values(paths)
   const snap=()=>Promise.all(files.map(async p=>({bytes:await readFile(p),mtimeNs:(await stat(p,{bigint:true})).mtimeNs})))
   const initial=await snap()
-  const cfg=loadConfig('localmd.example.yaml')
+  const cfg=process.platform==='win32'?loadConfig('localmd.example.yaml'):parse(await readFile('localmd.example.yaml','utf8'))
   cfg.roots=[{id:'notes',path:notes,access:'edit'}]
   cfg.save.mode='manual';cfg.logging.enabled=false;cfg.plantuml.enabled=false
   Object.assign(cfg.storage,{stateDir:path.join(tmp,'state'),imageDir:path.join(tmp,'images')})
@@ -66,7 +67,7 @@ try {
   })
   const doc=name=>main.tree.getByRole('button',{name,exact:true})
   const getDialog=()=>page.getByRole('dialog')
-  const input=()=>getDialog().getByRole('textbox',{name:'目标相对路径'})
+  const input=()=>getDialog().getByRole('textbox',{name:/^(?:目标相对路径|文件名)$/})
   const button=name=>getDialog().getByRole('button',{name,exact:true})
   const focused=l=>l.evaluate(el=>el===document.activeElement)
   const row=(word)=>getDialog().getByRole('alert').filter({hasText:word})
@@ -97,11 +98,11 @@ try {
   const unblock=()=>{release();release=null}
   async function fillPath(text) {await page.keyboard.press('Control+a');await page.keyboard.insertText(text);assert.equal(await input().inputValue(),text)}
   async function dialogClosed() {await getDialog().waitFor({state:'hidden'})}
-  async function rejectPathAction(action,label,bad) {
+  async function rejectPathAction(action,label,bad,expectedFailure={status:404,code:'NOT_FOUND',message:'文件已移动或不存在'}) {
     await choose(doc(names.source),label)
     assert.ok(await focused(input()))
     await fillPath(bad)
-    const refused=expected(endpoint,'POST',404)
+    const refused=expected(endpoint,'POST',expectedFailure.status)
     const before=await begin(action,()=>page.keyboard.press('Enter'))
     await button('正在处理…').waitFor()
     assert.ok(await focused(input()))
@@ -114,13 +115,13 @@ try {
     assert.ok(await getDialog().isVisible())
     assert.equal(sent.length,before+1,'a real waiting Enter cannot queue a second file operation')
     unblock()
-    assert.equal((await (await refused).json()).code,'NOT_FOUND')
-    await row('文件已移动或不存在').waitFor()
+    assert.equal((await (await refused).json()).code,expectedFailure.code)
+    await row(expectedFailure.message).waitFor()
     assert.ok(await focused(input()),'failure must leave the path immediately editable by keyboard')
     assert.equal(await input().evaluate(el=>el.readOnly),false)
     assert.equal(await input().inputValue(),bad)
     assert.deepEqual(await snap(),initial)
-    states.push(action+': 404 retains focused path')
+    states.push(action+': '+expectedFailure.status+' retains focused path')
   }
   await rejectPathAction('copy','复制文档','未建立目录/副本')
   await fillPath('归档/副本')
@@ -131,7 +132,25 @@ try {
   await page.frameLocator('iframe').getByRole('heading',{name:'事务副本哨兵',exact:true,level:1}).waitFor()
   assert.ok((await readFile(path.join(archive,'副本.md'))).equals(bytes))
   assert.equal(new URL(page.url()).searchParams.get('doc'),copied.docId)
-  await rejectPathAction('rename','重命名','未建立目录/新名称')
+  // Rename no longer exposes directory paths; malformed leafs are rejected
+  // locally, and the existing conflict path still retains the initiating field.
+  await choose(doc(names.source),'重命名')
+  assert.equal(await input().inputValue(),names.source)
+  const count=sent.length
+  for(const invalid of ['未建立目录/新名称','未建立目录\\新名称','.','..']){
+    await fillPath(invalid)
+    await row('请输入单个有效的名称').waitFor()
+    assert.equal(await input().getAttribute('aria-invalid'),'true')
+    assert.ok(await button('重命名').isDisabled())
+    await page.keyboard.press('Enter')
+    assert.equal(sent.length,count)
+    assert.ok(await focused(input()))
+  }
+  await fillPath(names.source)
+  assert.ok(await button('重命名').isDisabled())
+  await page.keyboard.press('Escape');await dialogClosed()
+  states.push('rename: path separators, dot names and unchanged name do not submit')
+  await rejectPathAction('rename','重命名',names.protected,{status:409,code:'EXISTS',message:'目标已存在'})
   await page.keyboard.press('Escape');await dialogClosed()
   await rejectPathAction('move','移动文档','未建立目录/移动后')
   await page.keyboard.press('Escape');await dialogClosed()

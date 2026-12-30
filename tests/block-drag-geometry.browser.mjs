@@ -21,7 +21,7 @@ try{
       const {port1,port2}=new MessageChannel(),f=window.fixture={port:port1,events:[],latest:md}
       port1.onmessage=({data})=>{f.events.push(data.type);if(data.type==='hello'){
         port1.postMessage({type:'appearance',theme:'light',toolbar:'compact'})
-        port1.postMessage({type:'state',mode,readOnly:false,value:md,history:{domain:'qa-block-'+mode,seq:1,editable:true,requestFloor:0}})
+        port1.postMessage({type:'state',mode,readOnly:false,allowMarkdownConversion:true,value:md,history:{domain:'qa-block-'+mode,seq:1,editable:true,requestFloor:0}})
       }if(data.type==='change')f.latest=data.value}
       el.onload=()=>el.contentWindow.postMessage({type:'connect',challenge:'blocks'},'*',[port2]);document.body.append(el)
     },{mode,md})
@@ -109,6 +109,51 @@ try{
     assert.equal(await frame.locator('.lmd-block-drop').isVisible(),false,'off-screen insertion line should not cover chrome')
     await page.mouse.up();assert.equal(await value(),longDocument)
     console.log('PASS',mode,width,'continuous gutter, paragraph margins, first/last, undo, toolbar rejection, scroll clipping')
+  }
+  await page.setViewportSize({width:1230,height:780})
+  for(const mode of ['wysiwyg','ir']){
+    const pane=frame.locator('.vditor-'+mode+' > .vditor-reset:visible'),roots=pane.locator(':scope > *')
+    async function load(raw){await mount(mode,raw);await send({type:'blockOptions',enabled:true});await frame.getByRole('button',{name:'块操作',exact:true}).waitFor()}
+    async function drag(a,b){
+      const r=await a.boundingBox(),d=await b.boundingBox();assert.ok(r&&d)
+      await page.mouse.move(r.x+28,r.y+5);await grip.waitFor({state:'visible'});const g=await grip.boundingBox()
+      await page.mouse.move(g.x+g.width/2,g.y+g.height/2,{steps:12});await page.mouse.down()
+      await page.mouse.move(g.x+g.width/2+8,g.y+g.height/2+2,{steps:5});await page.mouse.move(d.x+30,d.y+3,{steps:14});await page.mouse.move(d.x+31,d.y+3);await page.mouse.up()
+    }
+    for(const heading of ['##     X','## X ####','## X\n\n\nPrimer','## Y']){
+      const raw=[heading,'One','## Y','Two','Three'].join('\n\n');await load(raw)
+      const n=await roots.count()
+      const first=heading==='## Y'?raw:'## Y\n\n'+[heading,'One','Two','Three'].join('\n\n')
+      await drag(roots.nth(n-3),roots.first());await match(first)
+      const second=first.replace('Two\n\nThree','Three\n\nTwo')
+      await drag(roots.nth(n-1),roots.nth(n-2));await match(second)
+      await page.keyboard.press('Control+z');await match(first)
+      if(first!==raw){await page.keyboard.press('Control+z');await match(raw)}
+      console.log('PASS',mode,'heading recovery, independent drag, exact undo',heading)
+    }
+    const listCases=[
+      ['1. Alpha\n1. Bravo\n1. Charlie',':scope > ol > li',2,0,'1. Charlie\n1. Alpha\n1. Bravo'],
+      ['5. Alpha\n5. Bravo\n5. Charlie',':scope > ol > li',2,0,'5. Charlie\n5. Alpha\n5. Bravo'],
+      ['9. Alpha\n   - Child A\n10. Bravo\n    - Child B',':scope > ol > li',1,0,'9. Bravo\n   - Child B\n10. Alpha\n    - Child A'],
+      ['1. Alpha\n2. Bravo\n3. Charlie',':scope > ol > li',2,0,'1. Charlie\n2. Alpha\n3. Bravo'],
+      ['- Alpha\n  - Child\n- Bravo\n- Charlie',':scope > ul > li',2,0,'- Charlie\n- Alpha\n  - Child\n- Bravo'],
+      ['- Parent\n  - Alpha\n    - Child\n  - Bravo\n- Tail',':scope > ul > li > ul > li',1,0,'- Parent\n  - Bravo\n  - Alpha\n    - Child\n- Tail'],
+      ['1. Parent\n   1. Alpha <!-- localmd:ol:a -->\n   2. Bravo\n2. Tail',':scope > ol > li > ol > li',1,0,'1. Parent\n   1. Bravo <!-- localmd:ol:a -->\n   2. Alpha\n2. Tail']
+    ]
+    for(const [raw,sel,from,to,want] of listCases){
+      await load(raw);const rows=pane.locator(sel);await drag(rows.nth(from),rows.nth(to));await match(want)
+      await page.keyboard.press('Control+z');await match(raw);await page.keyboard.press('Control+y');await match(want)
+      console.log('PASS',mode,'same-list item subtree move/renumber/undo/redo',sel)
+    }
+    const unchanged='1. A\n1. B\n1. C\n\nP\n\nQ'
+    await load(unchanged)
+    const ps=pane.locator(':scope > p')
+    await drag(ps.last(),ps.first());await match('1. A\n1. B\n1. C\n\nQ\n\nP')
+    await page.keyboard.press('Control+z');await match(unchanged)
+    const numbered='## 1. Alpha\n\n## 2. Beta\n\n## 3. Gamma\n\n[Go](#2-beta)',moved='## 1. Gamma {3-gamma}\n\n## 2. Alpha {1-alpha}\n\n## 3. Beta {2-beta}\n\n[Go](#2-beta)'
+    await load(numbered);await drag(roots.nth(2),roots.first());await match(moved)
+    await page.keyboard.press('Control+z');await match(numbered);await page.keyboard.press('Control+y');await match(moved)
+    console.log('PASS',mode,'explicit heading renumber preserving anchor and native undo/redo')
   }
   assert.deepEqual(errors,[])
 }finally{await browser.close()}

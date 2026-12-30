@@ -1,7 +1,7 @@
 // Pure command planner. An edit is a proposal, never permission to write:
 // the adapter must still compare document/iframe epoch, baseRevision, exact
 // baseText, edit rights and IME state immediately before ONE history action.
-import {blockWitnesses,readBlockNodes,sameBlockAst,BLOCK_LIMITS,type BlockModel,type BlockFailure} from './block-model'
+import {buildBlockModel,blockWitnesses,readBlockNodes,sameBlockAst,BLOCK_LIMITS,type BlockModel,type BlockFailure} from './block-model'
 import {headingKey,headingTargets} from '../shared/headingTargets'
 import {applySourceEdits,createSourceSnapshot,proveSourceRange} from './source-proof'
 import type {AstJson,AstJsonObject,RenderAstJson} from './ast-view'
@@ -69,11 +69,17 @@ function headings(root:AstJsonObject):HeadingInfo[]{
       while(inline.length){
         const v=inline.pop()!,t=String(v.Type)
         if(t==='NodeHeadingID')explicit=String(v.Data??'')
-        else if(t==='NodeText'||t==='NodeCodeSpanContent'){
+        else if(t==='NodeText'||t==='NodeCodeSpanContent'||t==='NodeLinkText'){
           // Fold headings hide a real code-span disclosure token in the DOM.
           // The AST alone cannot prove its displayed title in this context.
           if(t==='NodeCodeSpanContent'&&v.Data==='lmd:toggle')proven=false
           title+=String(v.Data??'')
+        }
+        else if(t==='NodeLink'){
+          const c=children(v),end=c.findIndex(x=>x.Type==='NodeCloseBracket')
+          if(c[0]?.Type!=='NodeOpenBracket'||end<2||c[end+1]?.Type!=='NodeOpenParen'||c.at(-1)?.Type!=='NodeCloseParen'||
+             !c.slice(end+2,-1).every(x=>['NodeLinkDest','NodeLinkSpace','NodeLinkTitle'].includes(String(x.Type))))proven=false
+          else inline.push(...c.slice(1,end).reverse())
         }
         else if(t==='NodeEmphasis'||t==='NodeStrong'||t==='NodeStrikethrough'||t==='NodeCodeSpan')inline.push(...children(v).slice().reverse())
         else if(t!=='NodeHeadingC8hMarker'&&!/(?:OpenMarker|CloseMarker)$/.test(t))proven=false
@@ -83,7 +89,7 @@ function headings(root:AstJsonObject):HeadingInfo[]{
   }
   headingCache.set(root,out);return out
 }
-function headingAliasesStable(original:readonly AstJsonObject[],next:readonly AstJsonObject[],origins:readonly number[]){
+function headingAliasesStable(original:readonly AstJsonObject[],next:readonly AstJsonObject[],origins:readonly number[],renumbered:ReadonlySet<number>=new Set(),references:ReadonlySet<string>=new Set()){
   const collect=(nodes:readonly AstJsonObject[],owner:(i:number)=>number)=>nodes.flatMap((node,i)=>
     headings(node).map((h,k)=>({...h,owner:owner(i)+':'+k})))
   const a=collect(original,i=>i),b=collect(next,i=>origins[i])
@@ -97,8 +103,84 @@ function headingAliasesStable(original:readonly AstJsonObject[],next:readonly As
     return m
   }
   const after=aliases(b),survivors=new Set(b.map(h=>h.owner))
-  for(const [key,prev] of aliases(a))if(after.get(key)!==prev&&(after.has(key)||survivors.has(prev)))return false
+  for(const [key,prev] of aliases(a)){
+    if(after.get(key)===prev||!after.has(key)&&!survivors.has(prev))continue
+    // Explicitly renumbered titles may lose a text alias, but never
+    // retarget one. Local links to any lost spelling remain protected.
+    if(renumbered.has(Number(prev.split(':')[0]))&&!after.has(key)&&!references.has(key))continue
+    return false
+  }
   return true
+}
+
+type NumberedHeading={number:number;prefix:string;delimiter:string;label:string;id:string}
+function numberedHeading(node:AstJsonObject,raw:string):NumberedHeading|undefined{
+  if(node.Type!=='NodeHeading'||node.HeadingSetext)return
+  const parts=children(node),text=parts[1],id=parts[2]
+  const m=/^(#{1,6} )([1-9]\d{0,5})([.)、] )([^\n\r]+)$/.exec(raw)
+  if(!m||text?.Type!=='NodeText'||typeof text.Data!=='string'||parts.length<2||parts.length>3||
+    id&&id.Type!=='NodeHeadingID')return
+  const suffix=id?' {'+id.Data+'}':''
+  if(suffix&&!m[4].endsWith(suffix)||m[2]+m[3]+m[4]!==text.Data+suffix)return
+  return {prefix:m[1],number:Number(m[2]),delimiter:m[3],label:m[4].slice(0,suffix?-suffix.length:undefined),id:id?String(id.Data):''}
+}
+function headingRefs(nodes:readonly AstJsonObject[]){
+  const refs=new Set<string>(),work=[...nodes]
+  while(work.length){
+    const n=work.pop()!
+    if(n.Type==='NodeLinkDest'&&typeof n.Data==='string'&&n.Data.includes('#')){
+      const v=n.Data.slice(n.Data.indexOf('#')+1);refs.add(headingKey(v));try{refs.add(headingKey(decodeURIComponent(v)))}catch{}
+    }
+    work.push(...children(n))
+  }
+  return refs
+}
+// Number ONLY an authored contiguous, same-parent ATX sequence. Move source
+// first, then update that exact numbered series and keep each old natural ID
+// as an explicit anchor when it did not have an ID. No guesses at versions,
+// dates, arbitrary headings, nested containers or nonconsecutive numbers.
+function renumberMove(model:BlockModel,rawNodes:readonly AstJsonObject[],expected:AstJsonObject[],origins:number[],first:number,last:number,source:string,render:RenderAstJson){
+  if(first!==last||rawNodes[first].Type!=='NodeHeading')return
+  const level=Number(rawNodes[first].HeadingLevel)
+  const family=(nodes:readonly AstJsonObject[],at:number)=>{
+    let left=at-1,right=at+1
+    while(left>=0&&!(nodes[left].Type==='NodeHeading'&&Number(nodes[left].HeadingLevel)<level))left--
+    while(right<nodes.length&&!(nodes[right].Type==='NodeHeading'&&Number(nodes[right].HeadingLevel)<level))right++
+    return Array.from({length:right-left-1},(_,i)=>left+i+1).filter(i=>nodes[i].Type==='NodeHeading'&&nodes[i].HeadingLevel===level)
+  }
+  const before=family(rawNodes,first),after=family(expected,origins.indexOf(first))
+  if(before.length<2||after.length!==before.length||after.some(i=>!before.includes(origins[i])))return
+  const items=before.map(i=>numberedHeading(rawNodes[i],model.source.slice(model.blocks[i].start,model.blocks[i].end)))
+  if(items.some(i=>!i))return
+  const list=items as NumberedHeading[]
+  // Requiring a series beginning at 1 avoids treating e.g. '2024. ...'
+  // or authored version identifiers as automatic numbering.
+  if(list[0].number!==1||list.some((h,i)=>h.number!==i+1||h.delimiter!==list[0].delimiter))return
+  const parsed=buildBlockModel(source,model.revision,render)
+  if(!parsed.ok)return false
+  const all=rawNodes.flatMap((n,i)=>headings(n).map((h,j)=>({...h,i,j})))
+  if(all.some(h=>!h.proven))return false
+  const targets=headingTargets(all),targetMap=new Map(all.flatMap((h,i)=>h.j===0?[[h.i,targets[i].id] as const]:[]))
+  const changes:{start:number;end:number;text:string}[]=[],changed=new Set<number>(),next=[...expected]
+  for(let k=0;k<after.length;k++){
+    const at=after[k],origin=origins[at],item=list[before.indexOf(origin)]
+    if(item.number===k+1)continue
+    const block=parsed.model.blocks[at]
+    const oldId=item.id||targetMap.get(origin)
+    if(!oldId||!item.id&&!/^[\p{L}\p{N}_-]+$/u.test(oldId))return false
+    const raw=item.prefix+(k+1)+item.delimiter+item.label+' {'+oldId+'}'
+    changes.push({start:block.start,end:block.end,text:raw});changed.add(origin)
+    const head=rawNodes[origin],parts=children(head)
+    next[at]={...head,Children:[parts[0],{...parts[1],Data:String(k+1)+item.delimiter+item.label},parts[2]??{Type:'NodeHeadingID',Data:oldId}]}
+  }
+  if(!changes.length)return
+  if(!headingAliasesStable(rawNodes,next,origins,changed,headingRefs(rawNodes)))return false
+  let out='',pos=0
+  for(const c of changes){out+=source.slice(pos,c.start)+c.text;pos=c.end}
+  out+=source.slice(pos)
+  const actual=readBlockNodes(out,model.revision,render)
+  if(!actual||actual.length!==next.length||actual.some((n,i)=>!sameBlockAst(n,next[i])))return false
+  return {text:out,expected:next,renumbered:changed}
 }
 
 export function planBlockTransaction(model:BlockModel,selection:BlockSelection,command:BlockCommand,render:RenderAstJson):BlockPlan{
@@ -175,6 +257,15 @@ export function planBlockTransaction(model:BlockModel,selection:BlockSelection,c
     const got=shape(node);return !got||got.type!==wanted.type||!sameBlockAst(got.inline,wanted.inline)
   }))return fail('wouldChangeStructure')
   if(!headingAliasesStable(rawNodes,expected.map((node,i)=>converted.has(i)?actual[i]:node),origins))return fail('wouldRetargetHeading')
+  if(command.type==='move'){
+    const numbered=renumberMove(model,rawNodes,expected,origins,first,last,applied.text,render)
+    if(numbered===false)return fail('wouldRetargetHeading')
+    if(numbered&&numbered.text.startsWith(source.slice(0,start))&&numbered.text.endsWith(source.slice(end))){
+      const renumbered=numbered.text.slice(start,numbered.text.length-(source.length-end))
+      return {ok:true,kind:'edit',operation:command.type,baseText:source,baseRevision:revision,start,end,replacement:renumbered,
+        expectedText:numbered.text,selection:nextSelection}
+    }
+  }
   return {ok:true,kind:'edit',operation:command.type,baseText:source,baseRevision:revision,start,end,replacement,
     expectedText:applied.text,selection:nextSelection}
 }

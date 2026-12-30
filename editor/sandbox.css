@@ -103,7 +103,13 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
   & > :is(.vditor-wysiwyg__pre,.vditor-wysiwyg__preview) { margin-block:0 }
   & > .vditor-wysiwyg__pre:not([style*="display: none"],[style*="display:none"],[hidden]) + .vditor-wysiwyg__preview { display:none }
 }
-#editor .vditor-reset pre>code[data-localmd-language]::before{content:attr(data-localmd-language);display:block;color:var(--text-muted);font:500 11px/1.35 var(--sans);letter-spacing:.015em;margin:0 0 9px;user-select:none}
+/* Language is a single generated, non-editable label on the left; the
+   external copy action sits in the same reserved header on the right. */
+#editor .vditor-reset pre>code[data-localmd-language]::before{
+ content:attr(data-localmd-language);display:block;position:sticky;left:0;max-width:calc(100% - 96px);
+ overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);
+ font:500 12px/20px var(--sans);margin:0 0 9px;user-select:none;
+}
 #editor :is(.vditor-wysiwyg__block,.vditor-ir div[data-type=code-block])::before{content:none}
 #editor .vditor-reset pre>code:is(.language-puml,.language-plantuml):has(img){background:var(--bg-primary);padding:0;white-space:normal}
 /* Vditor emits diagrams as divs (puml uses a code block). While no rendered
@@ -176,8 +182,11 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #lmd-outline nav p{font-size:13px;color:var(--text-muted);padding:0 6px}
 #lmd-outline nav button{display:block;width:100%;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:5px 5px 5px calc(6px + (var(--level) - 1)*10px)}
 #lmd-outline nav button[aria-current]{background:var(--bg-active);color:var(--text-primary)}
-#lmd-code-tools{display:flex;align-items:center;gap:7px;position:fixed;z-index:31;background:var(--bg-code);border-radius:4px;color:var(--text-muted);font:11px var(--mono);padding:1px 3px}
-#lmd-code-tools button{font-size:12px;padding:3px 5px}
+#lmd-code-tools{position:fixed;z-index:7;display:flex;align-items:center;pointer-events:none}
+#lmd-code-tools button{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;pointer-events:auto;
+ min-height:28px;padding:4px 7px;background:var(--bg-code);border:1px solid transparent;font-size:12px;font-weight:500}
+#lmd-code-tools button:is(:hover,:focus-visible){background:var(--bg-hover);border-color:var(--border-divider)}
+#lmd-code-tools svg{width:14px;height:14px;flex:none}
 .lmd-copy-buffer{position:fixed;top:0;left:-10000px}
 #lmd-zoom{width:min(92vw,1150px);max-height:90vh;padding:0;color:var(--text-primary);background:var(--bg-primary);border:1px solid var(--border-divider);border-radius:8px;overflow:hidden}
 #lmd-zoom::backdrop{background:#171715a6}#lmd-zoom header{display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--border-subtle);padding:8px 12px}
@@ -324,8 +333,6 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #lmd-outline nav{max-height:min(58vh,490px)}
 #lmd-outline nav button{min-height:32px;margin-bottom:2px}
 #lmd-outline nav button[aria-current]{box-shadow:inset 2px 0 var(--accent)}
-#lmd-code-tools{gap:5px;background:var(--bg-primary);border:1px solid var(--border-divider);box-shadow:var(--shadow-popup);padding:2px 4px}
-#lmd-code-tools button{min-height:28px;padding:4px 7px;font-weight:600}
 #lmd-zoom{width:min(92vw,1150px);max-height:calc(100vh - 20px);box-shadow:var(--shadow-popup);border-radius:10px}
 #lmd-zoom::backdrop{background:var(--overlay-bg)}
 #lmd-zoom header{gap:6px;padding:8px 11px;min-height:36px}

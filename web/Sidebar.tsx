@@ -80,7 +80,7 @@ function FileRow({ file, recent, onOpen, option, context, flatContext }: { file:
     <FileText size={15} />{option ? <span className="result-text"><FileCaption name={name} /><small className="truncate" aria-hidden="true">{context ?? filepath}</small></span> : flatContext
       ? <span className="flat-file-caption"><FileCaption name={name} /><small className="truncate flat-file-context" aria-hidden="true">{flatContext}</small></span>
       : <FileCaption name={name} />}
-    {file.access === 'read' && <LockKeyhole size={12} />}
+    {(file.access === 'read'||file.userReadOnly) && <LockKeyhole size={12} aria-label={file.userReadOnly?'已设为只读':'只读文档'}/>}
     {selected && option && <Check className="result-current" size={14} aria-hidden="true" />}
     {date && <time>{date}</time>}
   </button>

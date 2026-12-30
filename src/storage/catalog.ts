@@ -20,6 +20,8 @@ export interface Entry {
   access: Access;
   mtimeNs: string;
   size: number;
+  userReadOnly?:boolean;
+  userReadOnlyRevision?:number;
   generatedIndex?:boolean;
   generatedFolderId?:string;
   generatedIndexIssue?:string|null;

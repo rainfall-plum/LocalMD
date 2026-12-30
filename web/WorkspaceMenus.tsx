@@ -212,7 +212,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
   },[target])
   const close=()=>{setTarget(undefined);if(target?.trigger.isConnected)(target.trigger.matches('button')?target.trigger:target.trigger.querySelector<HTMLElement>('button'))?.focus({preventScroll:true})}
   const run=(action:()=>void)=>{close();action()}
-  const file=target&&target.type!=='folder'?target.file:undefined
+  const file=target&&target.type!=='folder'?ws.catalog.docs.find(d=>d.docId===target.file.docId)??target.file:undefined
   const doc=file&&ws.tabs.find(d=>d.id===file.docId)
   const favorite=!!file && ws.library.value.favorites.includes(file.docId)
   const folderKey=target?.type==='folder'?target.key:undefined

@@ -103,6 +103,7 @@ class Workspace {
     if(value){this.back=[...this.back.slice(-99),value];this.forward=[]}
   }
   async openFolder(address:FolderAddress,replace=false,stillWanted?:()=>boolean,expectedIndex?:string){
+    if(this.editProtectionMutation)return false
     if(this.persistenceMode==='direct')return this.supersedeDirect({kind:'folder',address,replace,stillWanted,expectedIndex})
     if(this.modeReview)return false
     if(this.active?.composing||this.active?.uploading){this.notify('请先完成当前编辑或上传。');return false}
@@ -221,7 +222,8 @@ class Workspace {
   private directWanted?:DirectPending
   private directRunning=false
   private directFileMutation=false
-  get navigationPending(){return this.directRunning||!!this.directWanted||this.directFileMutation}
+  private editProtectionMutation=false
+  get navigationPending(){return this.directRunning||!!this.directWanted||this.directFileMutation||this.editProtectionMutation}
   tabs: BufferDoc[] = []
   active?: BufferDoc
   closeReview?: { docs: BufferDoc[]; busy: boolean; error: string; single: boolean }
@@ -344,7 +346,7 @@ class Workspace {
     const {rootId,path,access,mtimeNs,size}=data
     const current=this.catalog.docs.find(d=>d.docId===id)
     // New paths may include new ancestors or permission changes. Reconcile those in one batch.
-    if(!current || current.rootId!==rootId || current.path!==path || current.access!==access || data.generatedIndex!==current.generatedIndex || data.generatedFolderId!==current.generatedFolderId || data.generatedIndexIssue!==current.generatedIndexIssue)return false
+    if(!current || current.rootId!==rootId || current.path!==path || current.access!==access || data.generatedIndex!==current.generatedIndex || data.generatedFolderId!==current.generatedFolderId || data.generatedIndexIssue!==current.generatedIndexIssue||data.userReadOnly!==current.userReadOnly||data.userReadOnlyRevision!==current.userReadOnlyRevision)return false
     // A coalesced catalog group is not a unique save receipt.
     this.pendingEntryEvents.set(id,this.pendingEntries.has(id)?null:{instanceId:data.instanceId,seq:data.seq})
     this.pendingEntries.set(id,{...current,docId:id,rootId,path,access,mtimeNs,size})
@@ -559,7 +561,7 @@ class Workspace {
       const file = byId.get(tab.id)
       if (!file) {if(!tab.renaming)tab.missing = true}
       else {
-        const changed = tab.missing || file.path!==tab.file.path || file.rootId!==tab.file.rootId || file.mtimeNs !== tab.file.mtimeNs || file.access !== tab.file.access
+        const changed = tab.missing || file.path!==tab.file.path || file.rootId!==tab.file.rootId || file.mtimeNs !== tab.file.mtimeNs || file.access !== tab.file.access || file.userReadOnly!==tab.file.userReadOnly || file.userReadOnlyRevision!==tab.file.userReadOnlyRevision
         tab.file = file
         if (changed) void tab.check()
       }
@@ -1143,7 +1145,7 @@ class Workspace {
     // Menus/search results can carry an older catalogue object. Resolve the
     // current classification before choosing an editor.
     file=this.catalog.docs.find(d=>d.docId===file.docId)??file
-    if(this.modeReview)return false
+    if(this.modeReview||this.editProtectionMutation)return false
     if(this.persistenceMode==='direct'){
       if((stillWanted&&!stillWanted())||!this.canOpen(file))return false
       if(this.active?.id===file.docId&&!this.navigationPending){
@@ -1311,6 +1313,53 @@ class Workspace {
       this.directFileMutation=false;this.update()
     }
   }
+  async setDocumentReadOnly(file:Entry,enabled:boolean){
+    if(this.navigationPending||this.modeReview||this.closeReview||this.sessionBoundary||this.leasesSuspended||this.opening){
+      this.notify('请先完成当前工作区操作。',true);return
+    }
+    const current=this.catalog.docs.find(d=>d.docId===file.docId)
+    if(!current||current.generatedIndex||(!current.userReadOnly&&current.access!=='edit')||
+      current.userReadOnlyRevision!==file.userReadOnlyRevision){
+      this.notify('文档位置或编辑权限已变化，请重新选择。',true);return
+    }
+    const doc=this.tabs.find(d=>d.id===file.docId&&!d.lazy)
+    this.editProtectionMutation=true;this.update()
+    let held:FrozenDoc|undefined
+    try{
+      if(doc&&enabled){
+        if(doc.conflict||doc.leaseUncertain||doc.missing||doc.editorHold)
+          throw Error('请先核对文件内容和编辑权限。')
+        held=await this.freezeDoc(doc,doc===this.active)
+        if(!await doc.settleForTransition())throw Error('保存结果尚未核对。')
+        {
+          if(doc.persistenceMode==='direct'){
+            if(doc.dirty&&!await doc.persistForTransition()||doc.dirty||doc.conflict||doc.saveOutcomeUnknown)
+              throw Error('原文件尚未可靠保存，编辑保护未更改。')
+          }else if((doc.dirty||doc.seq>0&&doc.draftSeq!==doc.seq)&&(!await doc.flush()||doc.draftSeq!==doc.seq))
+            throw Error('草稿尚未可靠保存，编辑保护未更改。')
+          if(doc.dirty&&!doc.protectionOwner)throw Error('编辑权限已变化，原草稿仍保留。')
+        }
+        if(!this.tabs.includes(doc)||doc.editorHold!==held.token||doc.historySnapshot().domain!==held.domain||doc.conflict||doc.composing||doc.uploading||this.sessionBoundary||this.leasesSuspended)
+          throw Error('文档状态已变化，请重新操作。')
+      }
+      const result=await api<{enabled:boolean;revision:number}>(docPath(current.docId)+'/edit-protection','PUT',{
+        enabled,revision:current.userReadOnlyRevision??0,...(doc?.protectionOwner?{owner:doc.protectionOwner}:{})})
+      const apply=(entry:Entry)=>entry.docId===current.docId&&(entry.userReadOnlyRevision??0)<=result.revision?{...entry,userReadOnly:result.enabled,userReadOnlyRevision:result.revision}:entry
+      this.catalog={...this.catalog,docs:this.catalog.docs.map(apply)}
+      this.refreshSeq++ // ignore an older in-flight full catalogue
+      this.pendingEntries.delete(current.docId);this.pendingEntryEvents.delete(current.docId)
+      if(doc&&this.tabs.includes(doc)){
+        doc.file=apply(doc.file)
+        if(doc.file.userReadOnly)doc.release()
+        await doc.check(true)
+      }
+      this.notify(enabled?'已设为只读 · '+nameOf(current):'已取消编辑保护 · '+nameOf(current)+(doc?.currentDisk.access==='read'||current.access==='read'?'（文件本身仍只读）':''))
+    }catch(error){this.notify(message(error),true)}
+    finally{
+      if(held)this.thawDoc(held)
+      this.editProtectionMutation=false;this.scheduleCatalog();this.update()
+    }
+  }
   async renameDocument(root:string,source:string,target:string,id:string|undefined,
                        perform:(proof?:ActiveRenameProof)=>Promise<{file?:Entry}>){
     if(this.navigationPending||this.modeReview)throw Error('请先完成工作区切换。')
@@ -1385,7 +1434,7 @@ class Workspace {
     this.requestClose([doc], 'single')
   }
   requestClose(docs: BufferDoc[], scope: 'single' | 'all' | 'group' = 'group') {
-    if (this.closeReview || this.modeReview || !docs.length) return
+    if (this.closeReview || this.modeReview || this.editProtectionMutation || !docs.length) return
     if(this.persistenceMode==='direct'){
       if(this.active&&docs.includes(this.active))void this.supersedeDirect({kind:'close'})
       return

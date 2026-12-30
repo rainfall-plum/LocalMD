@@ -1,3 +1,5 @@
+import {buildBlockModel,blockWitnesses,sameBlockAst} from './block-model'
+import {proveListMarkerProjection} from './list-item-move'
 // Pure preflight for an explicitly requested block command. A successful
 // witness is NOT permission to write: editor ownership, consent, alias,
 // live selection, history and command range must all be checked by caller.
@@ -80,4 +82,31 @@ export function proveParagraphGapProjection(raw:string,view:string,scope:GapScop
     }
     if(offset>a[a.length-1].end)return b[b.length-1].end+offset-a[a.length-1].end
   }})
+}
+
+/**
+ * A drag can render a noncanonical document without changing its source.
+ * Admit only equal complete Lute subtrees, identical non-heading source
+ * slices, equivalent ATX marker whitespace, and whitespace-only root gaps.
+ * The alias belongs to two fully proven snapshots, never to a fuzzy block.
+ */
+export function proveBlockMoveProjection(raw:string,view:string,revision:number,render:GapRender):boolean{
+  if(raw===view)return true
+  const a=buildBlockModel(raw,revision,render),b=buildBlockModel(view,revision,render)
+  if(!a.ok||!b.ok||a.model.blocks.length!==b.model.blocks.length)return false
+  const an=blockWitnesses(a.model)!,bn=blockWitnesses(b.model)!
+  const normalizeHeading=(s:string)=>s.replace(/^ {0,3}(#{1,6})[ \t]+/,'$1 ').replace(/[ \t]+#+[ \t]*$/,'').replace(/[ \t]+$/,'')
+  let ai=0,bi=0
+  for(let i=0;i<an.length;i++){
+    const x=a.model.blocks[i],y=b.model.blocks[i]
+    const old=raw.slice(x.start,x.end),next=view.slice(y.start,y.end)
+    const listProof=old!==next&&x.movable&&y.movable&&x.type==='NodeList'&&proveListMarkerProjection(old,next,an[i],bn[i])
+    if(!sameBlockAst(an[i],bn[i])&&!listProof)return false
+    const gapA=raw.slice(ai,x.start),gapB=view.slice(bi,y.start)
+    if(gapA!==gapB&&(!/^[ \t\n]*$/.test(gapA)||!/^\n*$/.test(gapB)))return false
+    if(old!==next&&!listProof&&(x.protected||y.protected||x.type!=='NodeHeading'||/\r|\n/.test(old+next)||
+       !/^ {0,3}#{1,6}[ \t]+/.test(old)||!/^#{1,6} /.test(next)||normalizeHeading(old)!==normalizeHeading(next)))return false
+    ai=x.end;bi=y.end
+  }
+  return raw.slice(ai)===view.slice(bi)
 }

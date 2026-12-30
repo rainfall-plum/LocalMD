@@ -65,3 +65,63 @@ New findings from the additional Windows scenarios:
 Actual candidate Chromium results: 6 geometry viewport/mode combinations, and
 12 fold cases including source-exact movement, history-reconstructed table
 target, nested fold, opened/closed fold, SV and deliberate anchor refusal.
+
+## Follow-up: recovery, title numbering and sibling list items
+
+The 052e0d5 build reproduced a rejected heading drag followed by a rejected
+ordinary paragraph drag in both rich modes when the source included extra ATX
+spacing, optional closing hashes or an unrelated irregular blank-line gap.
+The failed drag itself did not universally lock later gestures: an intentional
+same-title anchor refusal was followed by a successful ordinary move.
+
+- Reclaim cancelled/stale native drag state on the next trusted mouse gesture;
+  finish every drop in a finally block. Enlarge only the editing-surface
+  virtual gutter and endpoint tolerances. Sampling has to prove the current
+  element even when a native input flush invalidates the old hover.
+- Preserve untouched formatting through the existing exact, bounded
+  source-alias/native-history mechanism. Both projected endpoints must have
+  the same complete AST, equivalent ATX marker spelling and whitespace-only
+  inter-root differences. The conversion preference still controls this
+  exception. Unsupported projections, managed content and permissions remain
+  guarded. The ordinary scoped blank-gap normalization still works.
+- An ordinary numbered ATX heading series (same parent and level, consecutive
+  from 1 with identical punctuation) now renumbers affected siblings on
+  a successful move. Retain authored IDs; assign the old natural ID as an
+  explicit stable anchor if it did not have an ID. Refuse reordering if a
+  known anchor would silently retarget or a referenced alias would disappear.
+  An ambiguous series, arbitrary title, date, other numeric prefix, or
+  heading under a different parent is not inferred to be automatic numbering.
+- Rich editors expose a sibling-list-item drag handle on the item itself.
+  The one-transaction planner moves a whole source subtree within its own
+  parent list, retains checkbox state and nested content, updates numerical
+  prefixes and transfers the authored nested ordered-list style annotation
+  to the new first item. A normal root-block handle/toolbar still moves the
+  entire list. Unknown source mappings, cross-parent drops, embedded headings
+  that could retarget outline links, unproved fence/HTML spans and ambiguous
+  projection remain guarded rather than applying a partial edit. The split
+  source editor's root-block operations remain available; it has no rich
+  item handle.
+- Tests: in pinned Chromium, the old 6 viewport/mode geometry combinations
+  and 18 new cases (4 recovery, 4 list and 1 numbering case per rich mode)
+  passed, including real stepped pointer moves, exact source preservation and
+  native undo/redo. Existing blank-gap (7), fold (12) and rich-structure (14)
+  browser cases passed, including deliberate refusals. The focused planner
+  suites passed 59 tests. Native Windows and integrated host verification
+  are the release owner's next independent step.
+
+Further browser checks confirmed that a duplicate-text numbered title series
+(e.g. 9. 日志 and 10. 日志) cannot safely change its legacy text aliases:
+both rich modes refuse the operation and preserve the original IDs and text.
+WYS actual modifier-click on both original anchors still reveals the original
+targets. Moving ordered siblings 9/10 that both own nested children succeeds
+in each rich mode, adjusts the child prefix width and undoes byte-exactly;
+a fenced item remains safely refused with original code intact.
+
+Compact all-same numerical marker spelling (e.g. every item authored as
+`1.` or `5.`) was another confirmed projection obstacle. A follow-up proof
+compares the complete ordered item ancestry and AST, identical content and
+marker delimiter, and identical starting ordinal. When the rich serializer
+chooses consecutive ordinals, the source alias retains the original spelling.
+Unrelated paragraph movement is also permitted without rewriting the list.
+Six additional real-browser groups (two starts and unrelated paragraph
+movement in each rich mode) passed native undo/redo; 60 focused unit tests pass.

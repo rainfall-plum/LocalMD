@@ -1,27 +1,29 @@
-// Direct, actual Windows Chrome + disposable NTFS data; never touches user notes.
+// Direct, real Chromium + disposable filesystem data; never touches user notes.
 import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,readFile,realpath,rm,writeFile,stat} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import net from 'node:net'
 import {chromium} from 'playwright'
+import {parse} from 'yaml'
 import {loadConfig} from '../dist/server/config.js'
 import {createServer} from '../dist/server/server.js'
 const root=await realpath(os.tmpdir()),dir=await mkdtemp(path.join(root,'lmd-direct-file-')),notes=path.join(dir,'notes')
-const originals={A:'# A\n\nAlpha\n',B:'# B\n\nBeta\n',C:'# C\n\nGamma\n',Guard:'# 图集\n\n![海湾](<海湾 图.png> "原图")\n\n![路线](航线(测试(2)).png)\n\n![缺图](无此文件.png)\n\n`![示例](示例.png)`\n\n操作记录。\n'}
+const nested='Nested/Inner/Alpha', nestedRenamed='Nested/Inner/Beta', nestedDraftRenamed='Nested/Inner/DraftBeta'
+const originals={A:'# A\n\nAlpha\n',B:'# B\n\nBeta\n',C:'# C\n\nGamma\n',Guard:'# 图集\n\n![海湾](<海湾 图.png> "原图")\n\n![路线](航线(测试(2)).png)\n\n![缺图](无此文件.png)\n\n`![示例](示例.png)`\n\n操作记录。\n',[nested]:'# Nested\n\nContent\n'}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const until=async(fn,label,ms=10000)=>{const t=Date.now();while(Date.now()-t<ms){if(await fn())return;await sleep(50)}throw Error(label)}
 const requests=[],errors=[],outside=[]
 let browser,context,service,port
 try{
- await mkdir(notes);for(const [name,source]of Object.entries(originals))await writeFile(path.join(notes,name+'.md'),Buffer.from('\ufeff'+source.replaceAll('\n','\r\n')))
- const cfg=loadConfig('localmd.example.yaml');cfg.roots=[{id:'qa',path:notes,access:'edit'}]
+ await mkdir(path.join(notes,'Nested','Inner'),{recursive:true});for(const [name,source]of Object.entries(originals))await writeFile(path.join(notes,name+'.md'),Buffer.from('\ufeff'+source.replaceAll('\n','\r\n')))
+ const cfg=process.platform==='win32'?loadConfig('localmd.example.yaml'):parse(await readFile('localmd.example.yaml','utf8'));cfg.roots=[{id:'qa',path:notes,access:'edit'}]
  Object.assign(cfg.storage,{stateDir:path.join(dir,'state'),imageDir:path.join(dir,'images')})
  if(cfg.lan)cfg.lan.sharesFile=path.join(dir,'shares.yaml')
  cfg.plantuml.enabled=false;cfg.save.mode='manual';cfg.ui.mode='sv'
  port=await new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject).listen(0,'127.0.0.1',()=>{const n=s.address().port;s.close(()=>resolve(n))})})
  cfg.server.port=port;service=await createServer(cfg);await service.app.listen({host:'127.0.0.1',port})
- browser=await chromium.launch({headless:true,channel:'chrome'});context=await browser.newContext({viewport:{width:1440,height:900}})
+ browser=await chromium.launch({headless:true,...(process.env.LOCALMD_BROWSER_EXECUTABLE?{executablePath:process.env.LOCALMD_BROWSER_EXECUTABLE}:{channel:'chrome'})});context=await browser.newContext({viewport:{width:1440,height:900}})
  await context.route(u=>/^https?:/.test(u.href)&&u.origin!==service.origin,r=>{outside.push(r.request().url());return r.abort()})
  await context.addInitScript(()=>{if(window===top){localStorage.setItem('localmd.ui.persistenceMode','"direct"');localStorage.setItem('localmd.ui.startup','"blank"')}})
  const p=await context.newPage();p.setDefaultTimeout(8000);p.on('pageerror',e=>errors.push(e.message))
@@ -96,6 +98,27 @@ try{
  await until(async()=>await p.locator('iframe.lmd-editor').count()===0,'dirty IR close')
  assert.deepEqual(await disk('B'),expected(originals.B.replace('Beta','Beta-IR')))
  console.log('PASS actual IR keystrokes and Alt+W save original before actual close')
+ const expandNested=async page=>{
+   for(const folder of ['qa/Nested','qa/Nested/Inner']){
+     const row=page.locator('aside.sidebar [data-menu-folder='+JSON.stringify(folder)+']')
+     if(await row.getAttribute('aria-expanded')!=='true')await row.click()
+   }
+ }
+ await expandNested(p);await open(nested);await setMode('分屏预览');await until(()=>area().isEditable(),'nested direct editor')
+ const nestedText=await append('NESTED-DIRECT');mark=requests.length
+ await menu(nested,'重命名')
+ const nestedInput=dlg.getByRole('textbox',{name:'文件名'})
+ assert.equal(await nestedInput.inputValue(),'Alpha.md');assert.ok(!(await dlg.innerText()).includes('Nested/Inner'))
+ await nestedInput.fill('Beta');await nestedInput.press('Enter');await dlg.waitFor({state:'hidden'})
+ await until(async()=>await label()==='qa/'+nestedRenamed+'.md'&&await area().isEditable(),'nested direct rename')
+ const nestedPut=write(nested,mark).find(r=>r.status===200),nestedMove=mutation('rename',mark)[0]
+ assert(nestedPut&&nestedMove&&nestedMove.time>=nestedPut.ack)
+ assert.equal(nestedMove.body.source,nested+'.md');assert.equal(nestedMove.body.target,nestedRenamed+'.md');assert.equal(nestedMove.body.expectedDocId,id(nested))
+ assert.deepEqual(await disk(nestedRenamed),expected(nestedText));await assert.rejects(stat(path.join(notes,nested+'.md')),{code:'ENOENT'})
+ assert.equal(await area().inputValue(),nestedText)
+ await p.locator('.breadcrumb .path-copy-button').focus();await p.keyboard.press('Alt+w')
+ await until(async()=>await p.locator('iframe.lmd-editor').count()===0,'close nested direct editor')
+ console.log('PASS nested direct rename saves current dirty version; full transaction stays in original folder')
  const draftContext=await browser.newContext({viewport:{width:1440,height:900}})
  try{
    await draftContext.route(u=>/^https?:/.test(u.href)&&u.origin!==service.origin,r=>{outside.push(r.request().url());return r.abort()})
@@ -108,6 +131,30 @@ try{
    const dialog=other.getByRole('dialog')
    await dialog.getByText('仅重命名当前文档；打开时会先核对并保留未保存草稿。',{exact:true}).waitFor()
    await dialog.getByRole('button',{name:'取消',exact:true}).click();await dialog.waitFor({state:'hidden'})
+   await expandNested(other)
+   const nestedRow=other.locator('aside.sidebar .tree-body button[data-menu-doc='+JSON.stringify(id(nested))+']').first()
+   await nestedRow.click()
+   await other.getByRole('button',{name:'分屏预览',exact:true}).click()
+   const draftBox=other.frameLocator('iframe.lmd-editor').locator('textarea.vditor-sv:visible').first()
+   await until(()=>draftBox.isEditable(),'nested draft editor')
+   const draftAck=other.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname.startsWith(docPath(nested)+'/drafts/')&&r.ok())
+   draftAck.catch(()=>{})
+   await draftBox.click();await draftBox.press('Control+End');await other.keyboard.insertText('NESTED-DRAFT')
+   const draftText=await draftBox.inputValue();await draftAck
+   await nestedRow.press('Shift+F10');await other.locator('.workspace-context').getByRole('menuitem',{name:'重命名',exact:true}).press('Enter')
+   const draftInput=dialog.getByRole('textbox',{name:'文件名'})
+   assert.equal(await draftInput.inputValue(),'Beta.md');assert.ok(!(await dialog.innerText()).includes('Nested/Inner'))
+   await draftInput.fill('DraftBeta');await draftInput.press('Enter');await dialog.waitFor({state:'hidden'})
+   await until(async()=>await other.locator('.breadcrumb').getAttribute('title')==='qa/'+nestedDraftRenamed+'.md'&&await draftBox.isEditable(),'nested draft rename')
+   assert.equal(await draftBox.inputValue(),draftText)
+   assert.deepEqual(await disk(nestedDraftRenamed),expected(nestedText),'rename does not save the retained draft to the original')
+   await assert.rejects(stat(path.join(notes,nestedRenamed+'.md')),{code:'ENOENT'})
+   assert.equal(await nestedRow.getAttribute('data-menu-doc'),id(nested))
+   const draftSaved=other.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname===docPath(nested)+'/content'&&r.ok())
+   draftSaved.catch(()=>{})
+   await draftBox.click();await other.keyboard.press('Control+s');await draftSaved
+   assert.deepEqual(await disk(nestedDraftRenamed),expected(draftText))
+   console.log('PASS nested draft rename retains edited buffer, source identity, original bytes and later saves to new leaf')
  }finally{await draftContext.close()}
  console.log('PASS rename hint matches direct original save and existing draft behavior, no mutation from inspection')
  assert.deepEqual(errors,[]);assert.deepEqual(outside,[])

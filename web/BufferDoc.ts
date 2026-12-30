@@ -276,9 +276,11 @@ export class BufferDoc {
   get dirty() { return this.disk.text !== this.text }
   // A conflict keeps the old editing baseline, not the current disk's permissions.
   get currentDisk() { return this.conflict ?? this.disk }
-  get writable() { return this.currentDisk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
+  get userReadOnly(){return this.file.userReadOnly===true||this.currentDisk.userReadOnly===true}
+  get protectionOwner(){return this.lease&&!this.leaseUncertain?{...this.lease,tabId:this.tabId}:undefined}
+  get writable() { return !this.userReadOnly && this.currentDisk.access === 'edit' && !!this.lease && !this.leaseUncertain && !this.missing }
   get editable() { return this.writable && !this.conflict && !this.restoring && !this.recycling }
-  private get canRequestLease() { return this.currentDisk.access === 'edit' && !this.missing && !this.recycling && !this.lease && !this.acquiring && !this.leaseUncertain }
+  private get canRequestLease() { return !this.userReadOnly && this.currentDisk.access === 'edit' && !this.missing && !this.recycling && !this.lease && !this.acquiring && !this.leaseUncertain }
   get canTakeover() { return this.canRequestLease && this.leaseWait === 'occupied' }
   get canRetryLease() { return this.canRequestLease && this.leaseWait === 'retry' }
   get label() { return fullPath(this.file) }
@@ -461,7 +463,7 @@ export class BufferDoc {
   }
 
   async acquire(takeover = false) {
-    if (workspace.sessionBoundary || workspace.leasesSuspended || this.acquiring || this.recycling || this.missing || this.currentDisk.access !== 'edit') return
+    if (workspace.sessionBoundary || workspace.leasesSuspended || this.acquiring || this.recycling || this.missing || this.userReadOnly || this.currentDisk.access !== 'edit') return
     if (this.lease || this.renaming || (takeover && !this.canTakeover)) return
     if (this.saving || this.composing) {
       if (!takeover) this.waiting('retry', '当前操作结束后将重新核对编辑权。')
@@ -473,7 +475,7 @@ export class BufferDoc {
     this.acquiring = true
     this.pendingOrdinaryLease = false
     workspace.update()
-    const eligible = () => request.generation === this.leaseGeneration && this.currentDisk.access === 'edit' &&
+    const eligible = () => request.generation === this.leaseGeneration && !this.userReadOnly && this.currentDisk.access === 'edit' &&
       !workspace.leasesSuspended && !this.missing && !this.recycling && workspace.tabs.includes(this)
     const accepts = (lease: Lease) => eligible() && lease.epoch >= request.minimumEpoch
     try {

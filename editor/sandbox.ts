@@ -1,5 +1,5 @@
 import {installBlockControls} from './block-controls'
-import {proveParagraphGapProjection} from './block-gap-proof'
+import {proveBlockMoveProjection,proveParagraphGapProjection} from './block-gap-proof'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
 import {normalizeTaskHome} from './list-keyboard'
 import {prepareRichFidelity,planPlainHardBreak,pendingIRInline,stripPendingInline,pendingFormatAttr} from './rich-inline-fidelity'
@@ -431,27 +431,32 @@ const refreshCodeColors=editableCodeColors(root,()=>bridge.hljs,tag=>skippedLang
 bridge.localHighlight = pane => {
   refreshCodeColors()
   const hl=bridge.hljs;if(!hl)return
-  for (const code of pane.querySelectorAll<HTMLElement>('pre > code[class*="language-"],pre > code[data-localmd-code-view]')) {
+  for (const code of pane.querySelectorAll<HTMLElement>('pre > code')) {
     if (!code.closest(previewContainers)) continue
     const tag=[...code.classList].find(c=>c.startsWith('language-'))?.slice(9).toLowerCase()??''
-    // Share only the generated badge with the paired WYSIWYG source. Never put
+    // Share only the generated badge with the paired rich-edit source. Never put
     // syntax markup or a second copy of the text in the live editable node.
     const pre=code.parentElement
-    const live=pre?.matches('.vditor-wysiwyg__preview') && pre.previousElementSibling?.matches('.vditor-wysiwyg__pre')
-      ? pre.previousElementSibling.querySelector<HTMLElement>(':scope > code') : null
+    const live=pre?.matches('.vditor-wysiwyg__preview,.vditor-ir__preview') && pre.parentElement?.matches('[data-type=code-block]')
+      ? pre.parentElement.querySelector<HTMLElement>(':scope > :is(.vditor-wysiwyg__pre,.vditor-ir__marker--pre) > code') : null
     const syncBadge=(badge?:string)=>{
       if(!live||live.dataset.localmdLanguage===badge)return
       if(badge)live.dataset.localmdLanguage=badge
       else delete live.dataset.localmdLanguage
     }
     // Never tokenize (or reset a sibling renderer's) math, diagrams or embeds.
-    if(skippedLanguages.has(tag)){syncBadge();continue}
+    if(skippedLanguages.has(tag)||tag==='chart'||tag==='media'){syncBadge();code.removeAttribute('data-localmd-language');continue}
+    // Reserve the same header in preview and source, including plain text,
+    // empty code and tags without an installed grammar. The badge is decoration.
+    const badge=tag||'纯文本'
+    if(code.dataset.localmdLanguage!==badge)code.dataset.localmdLanguage=badge
+    syncBadge(badge)
     const source=code.textContent||'',grammar=grammarFor(tag),unpaint=()=>{
       if(code.hasAttribute('data-localmd-code-view')){
         code.replaceChildren(document.createTextNode(source));code.classList.remove('hljs')
-        code.removeAttribute('data-localmd-code-view');code.removeAttribute('data-localmd-language')
+        code.removeAttribute('data-localmd-code-view')
       }
-      syncBadge();renderedCode.delete(code)
+      renderedCode.delete(code)
     }
     if(!source || source.length>65536 || !/^[a-z0-9_+#.-]{1,32}$/.test(tag) || !hl.getLanguage(grammar) || grammar==='plaintext'){unpaint();continue}
     const prior=renderedCode.get(code)
@@ -844,6 +849,10 @@ const blockControls=installBlockControls(root,{
     if(parsed===undefined)return
     const strip=(s:string)=>s.replace(/\n+$/,''),raw=strip(source.slice(b.start,b.end))
     if(strip(parsed)===raw)return i
+    if(allowMarkdownConversion&&(b.type==='NodeHeading'&&!b.protected||b.type==='NodeList'&&b.movable)&&blockProjection(()=>{
+      const normalized=strip(parsed),render=(s:string)=>v.lute.RenderJSON(s)
+      return proveBlockMoveProjection(raw,normalized,model.revision,render)
+    }))return i
     if(b.protected&&b.movable&&b.type==='NodeList'){
       // Only this AST-proved complete fold subtree may restore its known
       // blank-line normalization; no fuzzy list text or partial-item match.
@@ -880,7 +889,7 @@ const blockControls=installBlockControls(root,{
     // the live view. No aliases may silently map the expected text elsewhere.
     const seen=text(),resolve=(value:string)=>headingAliases.get(value)??(openingConversion?.normalized===value?openingConversion.original:value)
     if(!exact()||resolve(next)!==next)return false
-    let write=next,normalized=false,focusAfter=Math.min(plan.start,next.length)
+    let write=next,normalized=false,moveAlias:Map<string,string>|undefined,priorAliases:Map<string,string>|undefined,viewExpected=next,focusAfter=Math.min(plan.start,next.length)
     const formattedMove=mode!=='sv'&&!!(tableLayout?.records.length||foldLayout.length)
     const previousLayout=layoutPair()
     // Like a fresh mount, establish provenance from the AST-proved *candidate*
@@ -921,23 +930,30 @@ const blockControls=installBlockControls(root,{
         // opening alias must already account for any noncanonical live input;
         // never adopt an arbitrary DOM reading as the current source.
         if(!allowMarkdownConversion||projected===undefined||resolve(seen)!==prior||
-          resolve(projected)!==projected||projected===seen)return false
-        if(seen!==prior&&(openingConversion?.original!==prior||openingConversion.normalized!==seen||
-          !proveParagraphGapProjection(prior,seen,{start:plan.start,end:plan.end},owner.render)))return false
-        if(projected!==next){
-          const w=proveParagraphGapProjection(next,projected,{start:plan.start,end:plan.start+plan.replacement.length},owner.render)
-          const mapped=w?.project(focusAfter)
-          if(mapped===undefined)return false
-          focusAfter=mapped
+          projected===seen)return false
+        const localScope=seen===prior||(openingConversion?.original===prior&&openingConversion.normalized===seen&&
+          !!proveParagraphGapProjection(prior,seen,{start:plan.start,end:plan.end},owner.render))
+        const gap=projected===next?undefined:proveParagraphGapProjection(next,projected,{start:plan.start,end:plan.start+plan.replacement.length},owner.render)
+        const mapped=projected===next?focusAfter:gap?.project(focusAfter)
+        if(localScope&&mapped!==undefined&&resolve(projected)===projected){
+          const toDom=(md:string)=>mode==='ir'?v.lute.Md2VditorIRDOM(md):v.lute.Md2VditorDOM(md)
+          const proved=(md:string,at:number)=>blockProjection(()=>proveSelectionProjection(mode,md,
+            {kind:'source',mode,anchor:at,focus:at},()=>toDom(md),true))===true
+          if(proved(prior,plan.start)&&proved(projected,mapped)){
+            write=projected;viewExpected=projected;focusAfter=mapped;normalized=true
+          }
         }
-        write=projected
-        // Pre-prove both history endpoints against the active dialect. A
-        // visually equivalent heading need not have a provable caret.
-        const toDom=(md:string)=>mode==='ir'?v.lute.Md2VditorIRDOM(md):v.lute.Md2VditorDOM(md)
-        const proved=(md:string,at:number)=>blockProjection(()=>proveSelectionProjection(mode,md,
-          {kind:'source',mode,anchor:at,focus:at},()=>toDom(md),true))===true
-        if(!proved(prior,plan.start)||!proved(write,focusAfter))return false
-        normalized=true
+        if(!normalized){
+          // Formatting outside the move is not permission to delete it.
+          // Preserve all raw bytes via the existing native-history alias
+          // mechanism, provided BOTH projected endpoints have the same
+          // complete AST and only benign whitespace differs.
+          if(plan.operation!=='move'||formattedMove||
+             !proveBlockMoveProjection(prior,seen,owner.revision,owner.render)||
+             !proveBlockMoveProjection(next,projected,owner.revision,owner.render))return false
+          try{moveAlias=headingSourceAliases(seen,prior,projected,next)}catch{return false}
+          viewExpected=projected
+        }
       }
     }else if(seen!==prior||!(pane instanceof HTMLTextAreaElement)||pane.value!==prior||next.includes('\r'))return false
     const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean;localHistoryState?:(mode:Mode)=>NativeHistoryState;addToUndoStack:(owner:typeof v,origin?:'pending'|'explicit')=>void}
@@ -970,15 +986,17 @@ const blockControls=installBlockControls(root,{
         if(!proof)throw Error('block source layout')
         useLayout(proof)
       }
-      if(text()!==write||!exact()||!stable()||resolve(write)!==write)throw Error('block projection')
+      if(text()!==viewExpected||!exact()||!stable()||
+        (moveAlias?(moveAlias.get(viewExpected)??resolve(viewExpected)):resolve(write))!==write)throw Error('block projection')
       if(!focusAt(write,focusAfter)&&normalized)throw Error('block caret')
       pane.scrollTop=scroll
+      if(moveAlias){priorAliases=new Map(headingAliases);headingAliases.clear();moveAlias.forEach((raw,key)=>headingAliases.set(key,raw))}
       mark();flush();refreshHistory()
       return source===write
     }catch{
       // In particular, do not publish a partially projected view to the
       // host. Only roll back while this exact document is still the owner.
-      if(stable()){current.setValue(prior,false);if(formattedMove)useLayout(previousLayout);undo.takePending?.(mode);focusAt(prior,plan.start);pane.scrollTop=scroll}
+      if(stable()){if(priorAliases){headingAliases.clear();priorAliases.forEach((raw,key)=>headingAliases.set(key,raw))}current.setValue(prior,false);if(formattedMove)useLayout(previousLayout);undo.takePending?.(mode);focusAt(prior,plan.start);pane.scrollTop=scroll}
       return false
     }
   }

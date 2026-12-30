@@ -142,8 +142,20 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
     const data=z.object({action:z.enum(['renew','acquire','release','takeover']),tabId:key,token:key.optional()}).parse(req.body)
     const id=req.params.id
     return locks.run(id,async()=>{
-      if(data.action!=='release')await files.pathFor(id,true)
+      if(data.action!=='release')await files.editablePathFor(id)
       return locks.update(id,req.cookies[cookieName]!,data)
+    })
+  })
+  app.put<Doc>(doc+'/edit-protection',async req=>{
+    const id=req.params.id,session=req.cookies[cookieName]!
+    const {enabled,revision,owner}=z.strictObject({enabled:z.boolean(),revision:z.number().int().nonnegative(),
+      owner:z.strictObject({token:key,epoch:z.number().int().positive(),tabId:key}).optional()}).parse(req.body)
+    return locks.run(id,async()=>{
+      if(owner)locks.checkEditor(id,session,owner)
+      else if(locks.occupied(id))fail(409,'BUSY','请在拥有编辑权的标签页设置只读，避免影响尚未保存的内容。')
+      const result=await files.setDocumentProtection(id,enabled,revision)
+      if(enabled&&owner)locks.releaseExact(id,session,owner)
+      return result
     })
   })
   for(const restore of [true,false]){
@@ -179,7 +191,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
     const body=req.body
     return locks.run(id,async()=>{
       locks.check(id,req.cookies[cookieName]!,req.headers['x-lease-token'])
-      return archiveImage(cfg,await files.pathFor(id,true),body)
+      return archiveImage(cfg,await files.editablePathFor(id),body)
     })
   })
   app.get<Doc>(doc+'/images',async(req,res)=>{

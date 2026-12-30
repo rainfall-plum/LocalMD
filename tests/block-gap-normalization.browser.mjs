@@ -44,14 +44,17 @@ try{
     await frame.locator('#guard').waitFor({state:'visible'})
     assert.equal(await launch.isVisible(),false);s=await snapshot();assert.equal(s.latest,raw);assert.equal(s.events.filter(t=>t==='change').length,0)
     console.log('PASS '+mode+' disabled keeps guard and no changes')
-    // The irregular first gap is not in the selected B/C movement. Refuse
-    // to rewrite it even though projected documents would otherwise agree.
+    // The irregular first gap is not in the selected B/C movement.
+    // Preserve it as exact source while the rich projection normalizes it.
     const outside='Start\n\n\nNext\n\nBravo\n\nCharlie'
     await mount(mode,outside,true);await send({type:'blockOptions',enabled:true});await launch.click()
     await rows.nth(2).click();await frame.getByRole('button',{name:'下移选中的块'}).click()
-    await frame.getByText('当前视图不能无损执行此操作。请切换分屏预览后重试。').waitFor()
-    s=await snapshot();assert.equal(s.latest,outside);assert.equal(s.events.filter(t=>t==='change').length,0)
-    console.log('PASS '+mode+' unselected gap unchanged')
+    const outsideMoved='Start\n\n\nNext\n\nCharlie\n\nBravo'
+    await match(outsideMoved)
+    s=await snapshot();assert.equal(s.events.filter(t=>t==='change').length,1)
+    await page.keyboard.press('Control+z');await match(outside)
+    await page.keyboard.press('Control+y');await match(outsideMoved)
+    console.log('PASS '+mode+' unselected gap unchanged after move/undo/redo')
   }
   await mount('sv',raw,true);await send({type:'blockOptions',enabled:true});await launch.click()
   await rows.nth(0).click();await frame.getByRole('button',{name:'下移选中的块'}).click()

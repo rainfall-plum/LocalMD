@@ -1,6 +1,7 @@
 // UI lives outside the editable pane. A row number is scoped to one exact
 // source/permission snapshot, never a permanent document or DOM node ID.
 import {buildBlockModel,type BlockModel} from './block-model'
+import {planListItemMove} from './list-item-move'
 import {planBlockTransaction} from './block-transaction'
 import {exportPortableMarkdown,portableWarningText} from '../shared/portableMarkdown'
 type Command=Parameters<typeof planBlockTransaction>[2]
@@ -31,15 +32,17 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   panel.append(head,help,rows,ops);document.body.append(panel,grip,marker)
   let enabled=false,listeners:AbortController|undefined,owner:Owner|undefined,model:BlockModel|undefined
   let anchor=0,focus=0,hover:Element|undefined,drag=false,before:number|undefined
+  type ItemHit={root:Element;list:Element;item:Element;path:number[];index:number}
+  let hoverItem:ItemHit|undefined,dragItem:ItemHit|undefined
   let opener:HTMLElement|undefined,rangePress:Element|undefined
   const same=(a:Owner,b:Owner)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
   const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
   const active=()=>enabled&&host.current()
   const visible=()=>enabled&&host.visible()
-  function stopDrag(){drag=false;before=undefined;marker.hidden=true;rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
+  function stopDrag(){drag=false;dragItem=undefined;before=undefined;marker.hidden=true;rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
   function reset(restore=false){
     if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
-    const back=opener;opener=undefined;rangePress=undefined;owner=undefined;model=undefined;hover=undefined
+    const back=opener;opener=undefined;rangePress=undefined;owner=undefined;model=undefined;hover=undefined;hoverItem=undefined
     if(typeof Highlight!=='undefined'&&CSS.highlights)CSS.highlights.delete('lmd-selected-blocks')
     stopDrag();panel.hidden=true;rows.replaceChildren();grip.hidden=true;launch.setAttribute('aria-expanded','false')
     launch.disabled=!active()
@@ -47,10 +50,10 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   }
   function sample(){
     const next=active()?host.sample():undefined
-    if(!next)return
+    if(!next){reset();return}
     if(owner&&model&&same(owner,next))return true
     const parsed=buildBlockModel(next.source,next.revision,next.render)
-    if(!parsed.ok){host.notice(parsed.reason.toLowerCase().includes('budget')?'文档超出块操作处理范围，仍可正常编辑。':'当前文档无法安全分块，原文未修改。');return}
+    if(!parsed.ok){host.notice(parsed.reason.toLowerCase().includes('budget')?'文档超出块操作处理范围，仍可正常编辑。':'当前文档无法安全分块，原文未修改。');reset();return}
     owner=next;model=parsed.model;return true
   }
   function fresh(){
@@ -119,6 +122,16 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     panel.style.left=Math.max(8,innerWidth-panel.offsetWidth-8)+'px'
     panel.style.top=Math.max(8,innerWidth<560?innerHeight-panel.offsetHeight-8:Math.min(innerHeight-panel.offsetHeight-8,r.bottom+4))+'px'
   }
+  function runItem(item:ItemHit,dest:number){
+    if(!model||!owner||!fresh())return
+    const index=nodeIndex(item.root)
+    const plan=index===undefined?undefined:planListItemMove(model,index,item.path,item.index,dest,owner.render)
+    if(!plan){host.notice('此列表项的原文边界不能安全调整，未修改内容。');return}
+    let ok=false
+    try{ok=host.apply(owner,plan)}catch{}
+    reset()
+    if(!ok)host.notice('当前视图不能保存此列表调整，原文未修改。')
+  }
   function run(cmd:Command){
     if(!model||!owner||!fresh())return
     const plan=planBlockTransaction(model,bounds(),cmd,owner.render)
@@ -165,6 +178,21 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     while(el.parentElement&&el.parentElement!==pane)el=el.parentElement
     if(el.parentElement===pane)return el
   }
+  function hitItem(target:EventTarget|null,block:Element):ItemHit|undefined{
+    if(!(target instanceof Element)||!block.matches('ul,ol'))return
+    const item=target.closest('li'),list=item?.parentElement
+    if(!item||!list?.matches('ul,ol')||!block.contains(item)||list.children.length<2)return
+    const index=Array.from(list.children).indexOf(item)
+    const path:number[]=[];let cursor:Element=list
+    while(cursor!==block){
+      const parentItem=cursor.parentElement,parent=parentItem?.parentElement
+      if(!parentItem?.matches('li')||!parent?.matches('ul,ol')||!block.contains(parent))return
+      path.unshift(Array.from(parent.children).indexOf(parentItem),Array.from(parentItem.children).filter(c=>c.matches('ul,ol')).indexOf(cursor))
+      if(path.length>20||path.some(i=>i<0))return
+      cursor=parent
+    }
+    return {root:block,item,list,path,index}
+  }
   function nodeIndex(el:Element|undefined){return el&&model?host.index(el,model):undefined}
   grip.onclick=()=>{
     if(!hover||!sample())return
@@ -181,7 +209,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(block)return block
     const pane=host.pane()
     if(!pane||pane instanceof HTMLTextAreaElement||target!==pane||!pane.children.length)return
-    const hit=(el:Element,r:DOMRect)=>x>=Math.max(0,r.left-27)&&x<=r.right&&y>=r.top&&y<=r.bottom?el:undefined
+    const hit=(el:Element,r:DOMRect)=>x>=Math.max(0,r.left-36)&&x<=r.right+12&&y>=r.top&&y<=r.bottom?el:undefined
     if(hover&&hover.parentElement===pane&&hit(hover,hover.getBoundingClientRect()))return hover
     // Entering through the gutter, or crossing paragraph margins. Do not
     // build an AST or scan all rows on every pointermove.
@@ -197,12 +225,12 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     for(const el of [prev,next]){
       if(!el)continue
       const r=el.getBoundingClientRect()
-      if(!r.height||x<Math.max(0,r.left-27)||x>r.right)continue
+      if(!r.height||x<Math.max(0,r.left-36)||x>r.right+12)continue
       const distance=Math.max(r.top-y,y-r.bottom,0)
       // Adjacent blocks can have generous Markdown margins. A drag into
       // those internal gaps means insert between them. At document ends
       // deliberately do not catch drops far out in the empty workspace.
-      if(distance<best&&distance<=(drop&&prev&&next?Infinity:drop?32:6)){best=distance;candidate=el}
+      if(distance<best&&distance<=(drop&&prev&&next?Infinity:drop?56:10)){best=distance;candidate=el}
     }
     return candidate
   }
@@ -210,19 +238,26 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const rect=surface.getBoundingClientRect()
     return {top:Math.max(0,rect.top),bottom:Math.min(innerHeight,rect.bottom)}
   }
-  function unhover(){grip.hidden=true;hover=undefined}
+  function unhover(){grip.hidden=true;hover=undefined;hoverItem=undefined}
   let pointerX=0,pointerY=0,hoverFrame=0
   function placeGrip(target:EventTarget|null){
     const el=fromSurface(target,pointerX,pointerY)
     if(!el){unhover();return}
     const pane=host.pane()
     if(!pane){unhover();return}
-    const r=el.getBoundingClientRect(),view=verticalWindow(pane)
+    // A direct list-item handle occupies the left gutter of the actual
+    // item; moving diagonally through the virtual gutter preserves the hit.
+    let item=hitItem(target,el)
+    if(!item&&hoverItem?.root===el){
+      const rect=hoverItem.item.getBoundingClientRect()
+      if(pointerY>=rect.top&&pointerY<=rect.bottom&&pointerX>=rect.left-36&&pointerX<=rect.right+12)item=hoverItem
+    }
+    const r=(item?.item??el).getBoundingClientRect(),view=verticalWindow(pane)
     const width=Math.min(22,Math.floor(r.left)-2),height=23
     // The editor surface begins below the real (possibly wrapped) toolbar.
     // A partly scrolled block's handle must not float over that toolbar.
     if(width<8||view.bottom-view.top<height||r.bottom<=view.top||r.top>=view.bottom){unhover();return}
-    hover=el;grip.hidden=false
+    hover=el;hoverItem=item;grip.hidden=false
     // A 17px mobile gutter still has room for a narrower handle. Do not
     // paint the handle over the first characters or allocate layout space.
     const left=Math.max(0,r.left-width-2),top=Math.max(view.top,Math.min(r.top+1,view.bottom-height))
@@ -231,6 +266,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(grip.style.top!==top+'px')grip.style.top=top+'px'
   }
   function pointer(e:PointerEvent){
+    if(drag&&e.isTrusted&&e.pointerType==='mouse'&&e.buttons===0)stopDrag()
     if(!active()||!panel.hidden||drag||e.pointerType!=='mouse'||e.buttons){if(!active())unhover();return}
     pointerX=e.clientX;pointerY=e.clientY
     if(e.target!==grip)placeGrip(e.target)
@@ -265,18 +301,44 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   function dragStart(e:DragEvent){
     const row=rowOf(e.target)
     if(!row&&e.target!==grip)return
+    stopDrag()
     if(!active()||!e.dataTransfer){e.preventDefault();return}
+    // Sampling may synchronously settle pending input and clear hover; the
+    // original DOM element remains only a candidate for fresh source proof.
+    const hit=hover,item=hoverItem
     if(!(row?!panel.hidden&&rows.contains(row)&&fresh():sample())||!model){e.preventDefault();return}
-    const i=row?Number(row.dataset.index):nodeIndex(hover)
-    if(i===undefined){e.preventDefault();return}
+    const i=row?Number(row.dataset.index):nodeIndex(hit)
+    if(i===undefined){host.notice('此块原文位置尚不能准确确认，请尝试块操作列表。');e.preventDefault();return}
     const {first,last}=bounds()
     if(!row||i<first||i>last)select(i,false,false)
     if(model.blocks.slice(bounds().first,bounds().last+1).some(b=>!b.movable)){e.preventDefault();return}
-    drag=true;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
+    drag=true;dragItem=!row&&item?.root===hit?item:undefined;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
   }
   function dragOver(e:DragEvent,verify=false){
     if(!drag||!active()||!model)return
-    const row=rowOf(e.target);const el=row??fromSurface(e.target,e.clientX,e.clientY,true)
+    const row=rowOf(e.target)
+    if(dragItem){
+      let item:Element|null=e.target instanceof Element?e.target.closest('li'):null
+      while(item&&item.parentElement!==dragItem.list)item=item.parentElement?.closest('li')??null
+      // Extend the hit target over blank inter-item space, but not across
+      // the parent list or into another nested branch.
+      if(!item&&e.target===dragItem.list){
+        let distance=Infinity
+        for(const sibling of Array.from(dragItem.list.children)){
+          const r=sibling.getBoundingClientRect(),d=Math.max(r.top-e.clientY,e.clientY-r.bottom,0)
+          if(d<distance){distance=d;item=sibling}
+        }
+      }
+      if(!item||item.parentElement!==dragItem.list||verify&&nodeIndex(dragItem.root)===undefined){before=undefined;marker.hidden=true;return}
+      const rect=item.getBoundingClientRect(),i=Array.from(dragItem.list.children).indexOf(item),after=e.clientY>rect.top+rect.height/2
+      before=i+(after?1:0)
+      const view=verticalWindow(host.pane()!),edge=after?rect.bottom:rect.top
+      marker.hidden=edge<view.top||edge>view.bottom
+      if(!marker.hidden)marker.style.cssText='left:'+rect.left+'px;top:'+Math.min(edge,view.bottom-2)+'px;width:'+rect.width+'px'
+      e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
+      return
+    }
+    const el=row??fromSurface(e.target,e.clientX,e.clientY,true)
     if(!el){before=undefined;marker.hidden=true;return}
     const i=row?Number(row.dataset.index):verify?nodeIndex(el):Array.prototype.indexOf.call(host.pane()?.children??[],el) as number
     if(i===undefined||i<0||i>=model.blocks.length){before=undefined;marker.hidden=true;return}
@@ -302,6 +364,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     document.addEventListener('dragover',dragOver,opt)
     document.addEventListener('dragend',stopDrag,opt)
     document.addEventListener('pointerdown',e=>{
+      if(drag)stopDrag()
       rangePress=undefined
       if(panel.hidden||panel.contains(e.target as Node)||e.target===launch)return
       if(e.button===0&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&owner?.mode!=='sv'&&fresh()){
@@ -330,7 +393,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     // without changing edit ownership or text. Keep the view/selection,
     // abort a drag and disable every command until fresh authority returns.
     // Source adoption and hard mount/lease changes still reset the view.
-    if(!active()){grip.hidden=true;hover=undefined;stopDrag()}
+    if(!active()){grip.hidden=true;hover=undefined;hoverItem=undefined;stopDrag()}
     launch.disabled=!active()&&panel.hidden
     if(!panel.hidden)syncActions()
     const bar=root.querySelector<HTMLElement>('.vditor-toolbar')
@@ -338,8 +401,11 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   }
   function drop(e:DragEvent){
     if(!drag&&!e.dataTransfer?.types.includes('application/x-localmd-block'))return false
-    e.preventDefault();e.stopImmediatePropagation();before=undefined;dragOver(e,true)
-    const dest=before;stopDrag();if(dest!==undefined)run({type:'move',before:dest})
+    e.preventDefault();e.stopImmediatePropagation()
+    try{
+      before=undefined;dragOver(e,true)
+      const dest=before,item=dragItem;if(dest!==undefined){if(item)runItem(item,dest);else run({type:'move',before:dest})}
+    }finally{stopDrag();refreshHover()}
     return true
   }
   return {sync,reset,drop,copyTo,actions:{enabled:active,open:()=>{if(active())show()}},setEnabled(value:boolean){if(value!==enabled){enabled=value;hook(value)}sync()}}

@@ -1,6 +1,7 @@
 import {documentColumnLimit} from '../shared/documentWidth'
 import {updateStandaloneImages} from './standalone-images'
 import {documentHeadings,headingTitle,explicitHeadingId,installDocumentAnchors,revealHeading} from './document-anchors'
+import {bindCodeTools} from './code-tools'
 import {OutlineDescriptorCache,type OutlineProjectionStamp,type OutlineDescriptor} from './outline-descriptor-cache'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
@@ -8,6 +9,7 @@ import type {Mode} from './Editor'
 type Appearance = {legacyOrderedMarkers?:unknown;nestedOrderedMarkers?:unknown;reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
 export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined, projectionStamp:()=>OutlineProjectionStamp) {
   const html=document.documentElement
+  const codeTools=bindCodeTools(root)
   const button=(label:string,fn:()=>void) => {
     const b=document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',fn); return b
   }
@@ -144,6 +146,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   // A different editor/reader pane must never keep clickable headings from the
   // previous one while Vditor rebuilds (split preview is asynchronous).
   function resetHeadings(){
+    codeTools.reset()
     headingDescriptors.reset()
     hideOutlineTitle()
     clearTimeout(timer);timer=0;headings=[];outlineIdentity=[];visibleIndexes=undefined;signature='';displayed=-1
@@ -208,12 +211,13 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   function observeChanges(records:MutationRecord[],defer=true){
     updateStandaloneImages(root,records)
     headingDescriptors.invalidate(records)
+    codeTools.refresh()
     if(defer)schedule()
   }
   const observer=new MutationObserver(records=>observeChanges(records));observer.observe(root,{childList:true,subtree:true,characterData:true})
   const foldObserver=new MutationObserver(()=>{visibleIndexes=undefined;mark()})
   foldObserver.observe(root,{subtree:true,attributes:true,attributeFilter:['data-lmd-fold']})
-  window.addEventListener('scroll',()=>{if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark();hideCode()})},true)
+  window.addEventListener('scroll',()=>{if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark()})},true)
   outline.addEventListener('keydown',e=>{
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){
       const items=[...list.querySelectorAll('button')],i=items.indexOf(document.activeElement as HTMLButtonElement)
@@ -259,38 +263,6 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
   window.addEventListener('click', e=>showImage(e,false),true)
   window.addEventListener('dblclick', e=>showImage(e,true),true)
 
-  const codeTools=document.createElement('div');codeTools.id='lmd-code-tools';codeTools.hidden=true
-  const codeLabel=document.createElement('span');let currentCode:HTMLElement|undefined
-  const copy=button('复制',()=>{
-    if(!currentCode?.isConnected)return
-    const code=currentCode.textContent||''
-    const selection=getSelection(), range=selection?.rangeCount?selection.getRangeAt(0).cloneRange():undefined
-    const previous=document.activeElement as HTMLElement|null
-    const buffer=document.createElement('textarea');buffer.value=code;buffer.className='lmd-copy-buffer';document.body.append(buffer);buffer.select()
-    let ok=false;try{ok=document.execCommand('copy')}catch{/* unavailable in some enterprise browser configurations */}
-    buffer.remove();previous?.focus({preventScroll:true})
-    if(range && selection && range.commonAncestorContainer.isConnected){selection.removeAllRanges();selection.addRange(range)}
-    copy.textContent=ok?'已复制':'无法复制'
-  })
-  copy.addEventListener('mousedown',e=>e.preventDefault());codeTools.append(codeLabel,copy);document.body.append(codeTools)
-  function hideCode(){codeTools.hidden=true;currentCode=undefined}
-  function findCode(el:Element|null){
-    return el?.closest('pre')?.querySelector<HTMLElement>(':scope > code')
-  }
-  function showCode(el:Element|null){
-    const code=findCode(el); if(!code||!root.contains(code)||!code.closest('.vditor-preview,.vditor-ir__preview,.vditor-wysiwyg__preview')||code.querySelector('img,math')||code.classList.contains('language-plantuml')||code.classList.contains('language-puml')){hideCode();return}
-    const box=code.getBoundingClientRect();if(box.width<90||box.height<18){hideCode();return}
-    if(currentCode!==code)copy.textContent='复制';currentCode=code
-    // Highlighted blocks already print their language in the body header.
-    // Keep the copy affordance, not a second label; unlabelled blocks retain context.
-    codeLabel.hidden=!!code.dataset.localmdLanguage
-    codeLabel.textContent=codeLabel.hidden?'':([...code.classList].find(c=>c.startsWith('language-'))?.slice(9)||'代码')
-    codeTools.hidden=false;const size=codeTools.getBoundingClientRect()
-    codeTools.style.left=Math.max(4,Math.min(innerWidth-size.width-6,box.right-size.width-6))+'px'
-    codeTools.style.top=Math.max(3,box.top+3)+'px'
-  }
-  document.addEventListener('pointerover',e=>{if(e.target instanceof Element && !codeTools.contains(e.target))showCode(e.target)})
-  document.addEventListener('pointerout',e=>{if(!e.relatedTarget)hideCode()})
   let canSearch=false, canExitMode=false
   window.addEventListener('keydown',e=>{
     if(canSearch&&!e.isComposing && (e.ctrlKey||e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='k') {e.preventDefault();e.stopImmediatePropagation();emit({type:'search'})}
@@ -349,9 +321,9 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     accessNote.textContent=a.accessNote||'';accessNote.title=a.accessNote||''
     if (!a.canTakeover || reader==='yes') cancelTakeoverFocus()
     copyAction.hidden=!a.canAccessCopy;takeover.hidden=!a.canTakeover
-    positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule()
+    positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule();codeTools.refresh()
   }
-  window.addEventListener('resize',()=>{hideCode();positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule();measureWidth()})
+  window.addEventListener('resize',()=>{positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule();measureWidth()})
   window.addEventListener('pagehide',()=>{headingDescriptors.reset();observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
   let pendingHandback: (()=>void)|undefined
   function cancelTakeoverFocus(){pendingHandback?.()}

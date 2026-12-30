@@ -1,4 +1,4 @@
-import { Clipboard, Copy, FileText, Images, X } from 'lucide-react'
+import { Clipboard, Copy, FileText, Images, LockKeyhole, LockKeyholeOpen, X } from 'lucide-react'
 import { docPath, fullPath, nameOf, readSnapshot, message, type Entry } from './api'
 import { BufferDoc, workspace as ws } from './workspace'
 import { DocumentShareItem } from './lanControls'
@@ -19,6 +19,12 @@ export function DocumentActions({file,currentLabel,run,onPanel}:{
     <div className="menu-caption" aria-hidden="true" title={fullPath(file)}>{currentLabel?'文档':nameOf(file)}</div>
     <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>void load(d=>onPanel('images',d)))}><Images/>文档图片</button>
     <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>void load(d=>onPanel('info',d)))}><FileText/>文档信息</button>
+    {!file.generatedIndex&&(file.access==='edit'||file.userReadOnly)&&<button tabIndex={-1} role="menuitem"
+      title={file.userReadOnly&&file.access==='read'?'仅取消本机编辑保护；文件本身仍只读':undefined}
+      disabled={ws.navigationPending||!!ws.modeReview||!!ws.closeReview||!!open&&!file.userReadOnly&&(open.acquiring||open.leaseUncertain||open.composing||!!open.uploading||!!open.conflict)}
+      onClick={()=>run(()=>void ws.setDocumentReadOnly(file,!file.userReadOnly))}>
+      {file.userReadOnly?<LockKeyholeOpen/>:<LockKeyhole/>}{file.userReadOnly?'设为可编辑':'设为只读'}
+    </button>}
     <DocumentShareItem key={file.docId} docId={file.docId}/>
     <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>void copyValue(nativePath(file.rootId,file.path)))}><Clipboard/>复制文件路径</button>
     <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>copy())}><Copy/>复制 Markdown 内容</button>

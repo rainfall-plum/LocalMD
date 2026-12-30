@@ -33,6 +33,13 @@ export class Leases {
     if(lock.tabId!==proof.tabId)fail(423,'WRONG_TAB','标签页不匹配')
     return lock
   }
+  // After an already confirmed metadata transaction, clear only its exact
+  // former owner; a lease may have expired during the disk check.
+  releaseExact(id:string,session:string,proof:{token:string;epoch:number;tabId:string}){
+    const lock=this.current.get(id)
+    if(lock&&lock.session===session&&lock.token===proof.token&&lock.epoch===proof.epoch&&lock.tabId===proof.tabId)
+      this.current.delete(id)
+  }
   occupied(id:string){return (this.current.get(id)?.expires ?? 0)>Date.now()}
   check(id:string,session:string,token:unknown,epoch?:number){
     const lock=this.current.get(id)

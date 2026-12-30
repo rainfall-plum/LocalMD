@@ -149,6 +149,24 @@ function completeFoldRoot(root:AstJsonObject,raw:string){
   }
   return found===tokens
 }
+// A nested ordered style belongs to the list and is serialized as an
+// inline comment on its first item. No other managed marker is movable.
+function verifiedOrderedStyles(root:AstJsonObject,raw:string){
+  const hits=raw.match(/<!-- localmd:ol:[1ai] -->/g)??[]
+  if(!hits.length||root.Type!=='NodeList')return false
+  const kids=(n:AstJsonObject)=>Array.isArray(n.Children)?n.Children as AstJsonObject[]:[]
+  const work=[{n:root,nested:false}];let verified=0
+  while(work.length){
+    const {n,nested}=work.pop()!,children=kids(n)
+    const d=n.ListData as {Typ?:number}|undefined
+    if(n.Type==='NodeList'&&nested&&d?.Typ===1){
+      const first=children[0],label=first&&kids(first)[0],tail=label&&kids(label).at(-1)
+      if(tail?.Type==='NodeInlineHTML'&&typeof tail.Data==='string'&&/^<!-- localmd:ol:[1ai] -->$/.test(tail.Data))verified++
+    }
+    work.push(...children.map(child=>({n:child,nested:n.Type==='NodeListItem'})))
+  }
+  return hits.length===verified
+}
 export function buildBlockModel(source:string,revision:number,render:RenderAstJson):{ok:true;model:BlockModel}|BlockFailure{
   if(!Number.isSafeInteger(revision)||revision<0||typeof source!=='string')return fail('invalidSnapshot')
   const budget=blockParseBudget(source);if(budget)return fail(budget)
@@ -191,11 +209,13 @@ export function buildBlockModel(source:string,revision:number,render:RenderAstJs
     const closes=type==='NodeHTMLBlock'&&/<!--\s*localmd:toc:end\s*-->/.test(raw)
     if(opens&&toc||closes&&!toc&&!opens)broken=true
     if(opens)toc=true
+    const styled=verifiedOrderedStyles(nodes[j],raw)
+    const inspected=styled?raw.replace(/<!-- localmd:ol:[1ai] -->/g,''):raw
     const hardProtected=managed||toc||s.start<preambleEnd||!eligible.has(type)||raw.includes('\uFEFF')||
-      type!=='NodeCodeBlock'&&(/<!--\s*localmd:|<(?:details|summary)\b/i.test(raw)||
+      type!=='NodeCodeBlock'&&(/<!--\s*localmd:|<(?:details|summary)\b/i.test(inspected)||
         /"Type":"(?:NodeLinkRefDefBlock|NodeFootnotesDefBlock)"/.test(JSON.stringify(nodes[j])))
     const foldMarker=type!=='NodeCodeBlock'&&/`lmd:toggle`/i.test(raw)
-    const protectedBlock=hardProtected||foldMarker
+    const protectedBlock=hardProtected||foldMarker||styled
     const movable=!hardProtected&&(!foldMarker||completeFoldRoot(nodes[j],raw))
     if(closes)toc=false
     return Object.freeze({...s,index:j,type,protected:protectedBlock,movable})

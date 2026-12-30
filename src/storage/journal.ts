@@ -67,6 +67,18 @@ export interface Pending extends Submission {
 
 export type GeneratedIndexBinding={folderId:string;docId:string;rootId:string;token:string;active:number;digest:string;preparedDigest?:string|null}
 export class Journal {
+  private editProtection=new Map<string,{enabled:boolean;revision:number}>();
+  documentProtection(id:string){return this.editProtection.get(id)??{enabled:false,revision:0}}
+  setDocumentProtection(id:string,enabled:boolean,revision:number){
+    if(!this.writable)fail(507,'STATE_READONLY','状态库不可写，未更改编辑保护。')
+    const old=this.documentProtection(id);
+    if(old.revision!==revision)fail(409,'PROTECTION_CHANGED','编辑保护状态已更改，请刷新后重试。')
+    if(old.enabled===enabled)return old;
+    const next={enabled,revision:revision+1};
+    this.db.prepare('INSERT OR REPLACE INTO document_edit_protection VALUES(?,?,?)').run(id,enabled?1:0,next.revision);
+    this.editProtection.set(id,next);
+    return next;
+  }
   readonly generatedIndexDocs=new Map<string,GeneratedIndexBinding>();
   private generatedByFolder=new Map<string,GeneratedIndexBinding>();
   generatedIndex(id:string){return this.generatedByFolder.get(id)}
@@ -111,6 +123,7 @@ export class Journal {
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS generated_directory_indexes(folderId TEXT NOT NULL,docId TEXT PRIMARY KEY,rootId TEXT NOT NULL,token TEXT UNIQUE NOT NULL,active INTEGER NOT NULL,digest TEXT NOT NULL,preparedDigest TEXT);
       CREATE UNIQUE INDEX IF NOT EXISTS one_active_directory_index ON generated_directory_indexes(folderId) WHERE active=1;
+      CREATE TABLE IF NOT EXISTS document_edit_protection(doc TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS document_path_conflicts(pathKey TEXT PRIMARY KEY,docId TEXT NOT NULL,rootId TEXT NOT NULL,paths TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS document_conflicts_doc ON document_path_conflicts(docId);
@@ -145,6 +158,8 @@ export class Journal {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_writer ON operations(doc) WHERE pending IS NOT NULL;
     `);
+    for(const row of db.prepare('SELECT doc,enabled,revision FROM document_edit_protection').all())
+      this.editProtection.set(String(row.doc),{enabled:Number(row.enabled)===1,revision:Number(row.revision)});
     // A branch has one immutable kind for its entire life, including after
     // deletion/save. Keep just its metadata, not a second copy of the text.
     // Do not add a column to saved_sequences: older binaries insert its four
@@ -237,6 +252,7 @@ export class Journal {
       if(dest!==destinationId || this.blocked.has(prior.docId) || prior.detached===2 ||
          (prior.detached ? old===prior.docId || !!this.db.prepare('SELECT 1 FROM document_aliases WHERE doc=? LIMIT 1').get(prior.docId) : old!==prior.docId))return undefined;
       if(this.db.prepare('SELECT 1 FROM document_path_witnesses WHERE docId=?').get(destinationId) ||
+         this.editProtection.has(destinationId) ||
          this.db.prepare('SELECT 1 FROM drafts WHERE doc=? LIMIT 1').get(destinationId) ||
          this.db.prepare('SELECT 1 FROM versions WHERE doc=? LIMIT 1').get(destinationId) ||
          this.db.prepare('SELECT 1 FROM recycle WHERE doc=? LIMIT 1').get(destinationId) ||

@@ -53,6 +53,7 @@ export class Storage {
 
   constructor(private config: Config, private emit: Emit = noop, private readonly log?: DiagnosticLog) {
     this.index = new Catalog(config, (type,data)=>{
+      if(type==='catalog.upsert'&&this.journal)data={...data,...this.protectionMeta(String(data.docId))};
       if(type==='catalog.upsert'&&this.journal&&this.managedIndex(String(data.docId))){data={...data,...this.generatedMeta(String(data.docId))};this.directoryEpoch++;}
       emit(type,data);
       if(type==='catalog.folders')this.directoryEpoch++;
@@ -90,6 +91,33 @@ export class Storage {
   }
   private protectGeneratedIndex(id:string,observed?:BigIntStats){
     if(this.managedIndex(id,observed))fail(409,'GENERATED_INDEX','目录索引为只读，由应用维护。');
+  }
+  private protectionMeta(id:string) {
+    const {enabled,revision}=this.journal.documentProtection(id);
+    return revision?{userReadOnly:enabled,userReadOnlyRevision:revision}:{};
+  }
+  setDocumentProtection(id:string,enabled:boolean,revision:number){
+    return this.libraryTask(async()=>{
+      const item=this.index.get(id);
+      await this.pathFor(id,enabled); // underlying filesystem permission, not the local editing preference
+      this.protectGeneratedIndex(id);
+      if(enabled){
+        const {doc}=await this.readRecord(id);
+        if(doc.warning||doc.truncated||item.meta.access!=='edit')fail(403,'READ_ONLY','该文件本身只读，无法设置编辑保护。');
+      }
+      const fresh=this.index.get(id);
+      if(fresh!==item&&fresh.filename!==item.filename)fail(409,'SOURCE_CHANGED','文档位置已变化，请重试。');
+      const next=this.journal.setDocumentProtection(id,enabled,revision);
+      this.emit('catalog.upsert',{...fresh.meta,...this.protectionMeta(id)});
+      return next;
+    });
+  }
+  private assertEditorProtection(id:string){
+    if(this.journal.documentProtection(id).enabled)fail(403,'USER_READ_ONLY','文档已设为只读，可在文档操作中取消编辑保护。');
+  }
+  async editablePathFor(id:string){
+    this.assertEditorProtection(id);
+    return this.pathFor(id,true);
   }
   private storageWarning(event: 'storage.read-only' | 'storage.recovery-deferred' | 'storage.prune-failed', message: string) {
     if (this.log) this.log.record(event);
@@ -186,6 +214,7 @@ export class Storage {
     for (const doc of data.docs) {
       if(this.journal.generatedIndexDocs.has(doc.docId)||this.relocatedGeneratedDocument(doc.docId)||this.candidateInFolder(doc,pending))Object.assign(doc,this.generatedMeta(doc.docId));
       if (!this.journal.writable || this.isPending(doc.docId)) doc.access = 'read';
+      Object.assign(doc,this.protectionMeta(doc.docId));
     }
     return data;
   }
@@ -314,7 +343,7 @@ export class Storage {
         if(!binding&&this.relocatedGeneratedDocument(id,disk.stat))info.warning='目录索引已移动，原绑定尚未确认。';
       }
       if (access === 'edit'&&!managed) this.draftable.add(id);
-      const doc = { ...info, access:managed&&!generatedSync?'read' as const:access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
+      const doc = { ...info, ...this.protectionMeta(id), access:managed&&!generatedSync||this.journal.documentProtection(id).enabled&&!generatedSync?'read' as const:access, baseRev: disk.baseRev, ...(disk.large ? { truncated: true as const } : {}) };
       return { doc, observed, policy: this.policy(id, item,disk.stat) };
     } catch (error) { fileError(error); }
   }
@@ -441,7 +470,7 @@ export class Storage {
   }
 
   private policy(id: string, item: Item, observed?:BigIntStats) {
-    return [item.meta.access, this.journal.writable, this.isPending(id),this.managedIndex(id,observed)].join(':');
+    return [item.meta.access, this.journal.writable, this.isPending(id),this.managedIndex(id,observed),this.journal.documentProtection(id).revision].join(':');
   }
 
   async snapshot(id: string, instance: string, validator?: string) {
@@ -602,6 +631,7 @@ export class Storage {
           return { pending: true, requestId: opts.requestId };
         }
         this.assertWritable(item);
+        if(ordinary)this.assertEditorProtection(id);
         const initial = await prepared;
         const disk = initial && await this.livePublishedStamp(item) === this.publishedStamp(item,initial.stat)
           ? initial : await this.current(item);
