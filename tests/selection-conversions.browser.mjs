@@ -374,18 +374,18 @@ try{
    const buttons=[...el.querySelectorAll('.lmd-selection-actions button')].map(b=>{const q=b.getBoundingClientRect();return {x:q.left,y:q.top,w:q.width,h:q.height}})
    return {width:r.width,row:{width:row.width,bottom:row.bottom},buttons,focus:document.activeElement===document.querySelector('.vditor-reset:focus'),typeLabel:el.querySelector('.lmd-selection-type-label').textContent}
   })
-  assert.ok(layout.width>=180&&layout.width<=220)
+  assert.equal(layout.width,185)
   assert.ok(layout.row.width>=layout.width-16)
   assert.equal(layout.buttons.length,10)
   assert.ok(layout.buttons.slice(0,5).every(b=>b.y===layout.buttons[0].y))
   assert.ok(layout.buttons.slice(5).every(b=>b.y===layout.buttons[5].y))
   assert.ok(layout.buttons[5].y>=layout.buttons[0].y+layout.buttons[0].h)
-  assert.ok(layout.buttons.every(b=>b.w===34&&b.h===32))
+  assert.ok(layout.buttons.every(b=>b.w===31&&b.h===29))
   const icons=await toolbar.locator('.lmd-selection-actions button').evaluateAll(buttons=>buttons.map(b=>{
    const svg=b.querySelector('svg.lmd-selection-glyph'),r=svg?.getBoundingClientRect()
    return {size:r&&[r.width,r.height],hidden:svg?.getAttribute('aria-hidden'),stroke:svg?.getAttribute('stroke'),path:svg ? Array.from(svg.querySelectorAll('path'),p=>p.getAttribute('d')).join('|') : undefined}
   }))
-  assert.ok(icons.every(i=>i.size?.[0]===18&&i.size?.[1]===18&&i.hidden==='true'&&i.stroke==='currentColor'&&i.path))
+  assert.ok(icons.every(i=>i.size?.[0]===16.5&&i.size?.[1]===16.5&&i.hidden==='true'&&i.stroke==='currentColor'&&i.path))
   assert.equal(new Set(icons.map(i=>i.path)).size,10)
 
   assert.equal(layout.focus,true);assert.equal(layout.typeLabel,'普通文本')
