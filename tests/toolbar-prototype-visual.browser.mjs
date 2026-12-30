@@ -75,19 +75,19 @@ async function check(theme,viewport,coarse=false){
   }
   async function shortSelect(){const r=await pane.locator('strong').evaluate(s=>{const r=document.createRange();r.selectNodeContents(s);const b=r.getBoundingClientRect();return {x:b.left+1,y:b.top+b.height/2,end:b.right-1}});await page.mouse.move(r.x,r.y);await page.mouse.down();await page.mouse.move(r.end,r.y,{steps:8});await page.mouse.up();await palette.waitFor();assert.equal(await palette.locator('[data-format="bold"]').getAttribute('aria-pressed'),'true')}
   const expand=main.locator('.lmd-more-tools');const strike=main.locator('[data-type="strike"]');if(!(await strike.isVisible()))await expand.click()
-  for(const [command,id] of Object.entries(commands)){const svg=main.locator('[data-type="'+command+'"] > svg').first();await svg.waitFor();const r=await icon(svg,id);assert.equal(r.size,20,'top '+id+' size')}
+  for(const [command,id] of Object.entries(commands)){const svg=main.locator('[data-type="'+command+'"] > svg').first();await svg.waitFor();const r=await icon(svg,id);assert.equal(r.size,14,'top '+id+' size')}
   await expand.click();assert.ok(!(await strike.isVisible()),'compact hides existing secondary commands');await expand.click();assert.ok(await strike.isVisible());
   await shortSelect()
   const buttons=palette.locator('.lmd-selection-actions button');assert.equal(await buttons.count(),10)
   const geom=await buttons.evaluateAll(bs=>bs.map(b=>{const r=b.getBoundingClientRect();return [r.left,r.top,r.width,r.height]}));assert.equal(new Set(geom.slice(0,5).map(r=>r[1])).size,1);assert.equal(new Set(geom.slice(5).map(r=>r[1])).size,1);assert.ok(geom[5][1]>geom[0][1]);
-  for(let i=0;i<10;i++){const r=await icon(buttons.nth(i).locator('svg'),actionIds[i]);assert.equal(r.size,20);assert.equal(geom[i][0],geom[i%5][0]);if(i<5&&i>0)assert.ok(geom[i][0]>=geom[i-1][0]+geom[i-1][2]);assert.equal(geom[i][2],coarse?44:34);assert.equal(geom[i][3],coarse?44:32)}
-  await icon(trigger.locator('svg').first(),'paragraph');await icon(trigger.locator('svg').last(),'chevron')
+  for(let i=0;i<10;i++){const r=await icon(buttons.nth(i).locator('svg'),actionIds[i]);assert.equal(r.size,18);assert.equal(geom[i][0],geom[i%5][0]);if(i<5&&i>0)assert.ok(geom[i][0]>=geom[i-1][0]+geom[i-1][2]);assert.equal(geom[i][2],coarse?44:34);assert.equal(geom[i][3],coarse?44:32)}
+  assert.equal((await icon(trigger.locator('svg').first(),'paragraph')).size,18);assert.equal((await icon(trigger.locator('svg').last(),'chevron')).size,14)
   const before=await page.evaluate(()=>window.fixture.value)
   const bold=palette.locator('[data-format="bold"]');assert.equal(await bold.evaluate(n=>getComputedStyle(n).color),theme==='dark'?'rgb(125, 186, 255)':'rgb(35, 131, 226)');
   if(!coarse){await bold.hover();await bold.evaluate(n=>Promise.all(n.getAnimations().map(a=>a.finished)));assert.equal(await bold.evaluate(n=>getComputedStyle(n).backgroundColor),theme==='dark'?'rgb(57, 57, 55)':'rgb(243, 243, 242)');await page.mouse.move(1,1)}
   await trigger.click();await menu.waitFor();assert.equal(await trigger.getAttribute('aria-expanded'),'true');assert.deepEqual(await menu.locator('[data-convert]').evaluateAll(ns=>ns.map(n=>n.dataset.convert)),types)
-  for(const id of types)await icon(menu.locator('[data-convert="'+id+'"] > svg').first(),id==='heading'?'h3':id)
-  const current=menu.locator('[aria-current="true"]');assert.equal(await current.getAttribute('data-convert'),'paragraph');assert.ok(await current.isDisabled());await icon(current.locator('svg').last(),'check')
+  for(const id of types)assert.equal((await icon(menu.locator('[data-convert="'+id+'"] > svg').first(),id==='heading'?'h3':id)).size,18)
+  const current=menu.locator('[aria-current="true"]');assert.equal(await current.getAttribute('data-convert'),'paragraph');assert.ok(await current.isDisabled());assert.equal((await icon(current.locator('svg').last(),'check')).size,15)
   const a=await menu.boundingBox(),b=await palette.boundingBox();assert.ok(a.x>=0&&a.y>=0&&a.x+a.width<=viewport.width+1&&a.y+a.height<=viewport.height+1);assert.ok(b.x>=0&&b.y>=0&&b.x+b.width<=viewport.width+1&&b.y+b.height<=viewport.height+1);assert.ok(a.x>=b.x+b.width||b.x>=a.x+a.width||a.y>=b.y+b.height||b.y>=a.y+a.height,'type menu overlaps panel')
   await page.mouse.move(1,1);await shot(theme+'-'+viewport.width+(coarse?'-touch':'')+'-expanded');
   await trigger.click();await menu.waitFor({state:'hidden'});await shot(theme+'-'+viewport.width+(coarse?'-touch':'')+'-selection')

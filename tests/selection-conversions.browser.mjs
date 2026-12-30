@@ -385,7 +385,7 @@ try{
    const svg=b.querySelector('svg.lmd-selection-glyph'),r=svg?.getBoundingClientRect()
    return {size:r&&[r.width,r.height],hidden:svg?.getAttribute('aria-hidden'),stroke:svg?.getAttribute('stroke'),path:svg ? Array.from(svg.querySelectorAll('path'),p=>p.getAttribute('d')).join('|') : undefined}
   }))
-  assert.ok(icons.every(i=>i.size?.[0]===20&&i.size?.[1]===20&&i.hidden==='true'&&i.stroke==='currentColor'&&i.path))
+  assert.ok(icons.every(i=>i.size?.[0]===18&&i.size?.[1]===18&&i.hidden==='true'&&i.stroke==='currentColor'&&i.path))
   assert.equal(new Set(icons.map(i=>i.path)).size,10)
 
   assert.equal(layout.focus,true);assert.equal(layout.typeLabel,'普通文本')

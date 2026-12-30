@@ -5,7 +5,7 @@ import { api, ApiError, readSnapshot, docPath, fullPath, message, nameOf, upload
 
 type Saving = { baseRev?: string; mtimeNs?: string; unchanged?: boolean; pending?: boolean; conflict?: boolean }
 type RestoreRequest={version:string;text:string}
-// A restored equal-text record is not the active editing branch. Keep its
+// A restored record on a fresh branch is not the active editing branch. Keep its
 // provenance and the authority which selected it; commit only that origin's
 // exact version, never the active branch's newer draft/recovery checkpoint.
 type RestoredOrigin=Readonly<{docId:string;draft:Readonly<Draft>;activeBranch:string;lease:Lease;instanceId:string}>
@@ -1135,7 +1135,7 @@ export class BufferDoc {
     this.draftSeq=newBranch?-1:draft.editSeq
     this.draftAt=newBranch?0:draft.updatedAt
     this.text=draft.text
-    if(equal){
+    if(newBranch){
       this.restoredOrigin={docId:this.id,draft:{...draft},activeBranch:this.branch,lease:this.lease!,instanceId:workspace.session.instanceId}
       if(this.persistenceMode==='draft')this.restoredActiveCheckpoint={branch:this.branch,confirmedSeq:-1}
     }
@@ -1189,15 +1189,27 @@ export class BufferDoc {
     const branch=initial?.branch??this.branch,lease=initial?.lease??this.lease,instance=initial?.instanceId??workspace.session.instanceId
     const sameAuthority=()=>this.branch===branch&&!workspace.sessionBoundary&&workspace.session.instanceId===instance&&
       this.lease?.token===lease?.token&&this.lease?.epoch===lease?.epoch&&!this.leaseUncertain
+    const saveAndRetireOrigin=async(request:RestoreRequest|undefined,manual:boolean)=>{
+      const ok=await this.saveOne(request,false,manual)
+      // Direct mode and restored recovery copies use a new activity branch.
+      // Committing it does not retire the selected origin. When the exact
+      // restored text is now on disk, consume that independent record using
+      // the existing strict no-op operation in this same explicit save flight.
+      // No cleanup follows a failed/uncertain write, a changed authority, or
+      // divergent editor text; all original CAS and version checks still apply.
+      if(ok&&manual&&!request&&sameAuthority()&&this.hasRestoredDraftToClean)
+        return this.saveOne(undefined,false,true)
+      return ok
+    }
     const flight=Promise.resolve().then(async()=>{
-      let ok=await this.saveOne(restore,false,explicit)
+      let ok=await saveAndRetireOrigin(restore,explicit)
       while(ok&&this.queuedSave){
         if(!sameAuthority())return false
         const nextExplicit=this.queuedExplicit
         this.queuedSave=false
         this.queuedExplicit=false
         if(!this.dirty&&!this.pendingSave&&!(nextExplicit&&this.hasRestoredDraftToClean))break
-        ok=await this.saveOne(undefined,false,nextExplicit)
+        ok=await saveAndRetireOrigin(undefined,nextExplicit)
       }
       return ok
     }).finally(()=>{

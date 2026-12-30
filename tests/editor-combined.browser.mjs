@@ -92,9 +92,9 @@ try{
         nativeIcon:document.querySelector('.vditor-toolbar button[data-type=undo] svg').getBoundingClientRect().width,hidden:svg.getAttribute('aria-hidden'),
         centered:Math.abs(g.x+g.width/2-b.x-b.width/2)<1&&Math.abs(g.y+g.height/2-b.y-b.height/2)<1,ink:svg.getBBox().width}
     })
-    assert.deepEqual(glyph.size,[20,20],'fold insertion uses the 20px toolbar glyph')
+    assert.deepEqual(glyph.size,[14,14],'fold insertion uses the compact 14px toolbar glyph')
     assert.deepEqual(glyph.touch,glyph.peer,'the two actions have matching hit areas')
-    assert.equal(glyph.peerIcon,20,'shared fold and bold artwork uses the same 20px box')
+    assert.equal(glyph.peerIcon,14,'shared fold and bold artwork uses the same compact 14px box')
     assert.equal(glyph.nativeIcon,14,'unmapped native sprite size remains unchanged')
     assert.ok(glyph.centered&&glyph.ink>=15&&glyph.hidden==='true',JSON.stringify(glyph))
     if(out)await f.locator('.vditor-toolbar').screenshot({path:path.join(out,'fold-toolbar-'+width+'-'+theme+'.png'),animations:'disabled'})

@@ -21,8 +21,11 @@ const cases=[
  {id:'ordinary-different-control',policy:'draft',kind:'draft',equal:false},
  {id:'direct-restore-ordinary-equal',policy:'direct',kind:'draft',equal:true},
  {id:'direct-restore-recovery-equal',policy:'direct',kind:'recovery',equal:true,button:true},
- {id:'draft-restore-recovery-equal',policy:'draft',kind:'recovery',equal:true}
-]
+ {id:'draft-restore-recovery-equal',policy:'draft',kind:'recovery',equal:true},
+ {id:'direct-restore-ordinary-different',policy:'direct',kind:'draft',equal:false},
+ {id:'direct-restore-recovery-different',policy:'direct',kind:'recovery',equal:false,other:true},
+ {id:'draft-restore-recovery-different',policy:'draft',kind:'recovery',equal:false}
+].filter(c=>!process.argv.includes('--fresh-branch-only')||(!c.equal&&(c.policy==='direct'||c.kind==='recovery')))
 const file=id=>path.join(notes,id+'.md')
 for(const c of cases)await fs.writeFile(file(c.id),encode(initial))
 const sock=net.createServer();await new Promise((r,j)=>sock.once('error',j).listen(0,'127.0.0.1',r));const port=sock.address().port;await new Promise(r=>sock.close(r));assert(![17680,18680].includes(port))
@@ -108,16 +111,21 @@ try{
     await p.getByText('原文件已是最新版本',{exact:true}).waitFor()
     assert.equal(rec.requests.length,count,'plain clean save makes no write')
    }else{
-    assert.equal(rec.afterSave.rows.drafts.length,0,'differing restored control consumes normal same branch')
+    assert.deepEqual(rec.afterSave.rows.drafts,rec.before.drafts.filter(d=>d.branch!=='chosen-branch'),'first explicit save consumes only the chosen source')
     assert.equal(Buffer.compare(await fs.readFile(file(c.id)),encode(changed)),0)
     assert(!rec.receipt.unchanged)
-    assert.equal(rec.afterSave.newRequests.filter(w=>w.path.endsWith('/content')).length,1)
+    const writes=rec.afterSave.newRequests.filter(w=>w.path.endsWith('/content'))
+    if(c.policy==='direct'||c.kind==='recovery'){
+      assert.equal(writes.length,2);assert.notEqual(writes[0].branch,'chosen-branch');assert.equal(writes[1].branch,'chosen-branch');assert.equal(writes[1].seq,3);assert.equal(writes[1].unchangedOnly,true);assert.equal(writes[1].baseRev,rec.receipt.baseRev);
+    }else assert.equal(writes.length,1)
+    assert.equal(rec.afterSave.history.length,rec.historyBefore.length+1,'only the original write creates history')
    }
    await p.reload();await ready();await p.waitForFunction(id=>document.title===id,c.id)
    rec.afterReload=await rows()
    assert.deepEqual(rec.afterReload.drafts,rec.afterSave.rows.drafts,'cleared source must not reappear on reload')
    assert.equal(rec.afterReload.diskText,changed)
    if(c.equal){assert.deepEqual(await stamp(c.id),rec.diskBefore);assert.deepEqual(await history(),rec.historyBefore)}
+   assert.equal(await banner.isVisible(),!!c.other,'only an unrelated draft may keep the notice visible')
    rec.ok=true
   }catch(e){rec.error=e.stack;try{rec.last=await p.locator('body').innerText()}catch{}}
   finally{await ctx.close()}

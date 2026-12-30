@@ -37,12 +37,14 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   type ItemHit={root:Element;list:Element;item:Element;path:number[];index:number}
   let hoverItem:ItemHit|undefined,dragItem:ItemHit|undefined
   let opener:HTMLElement|undefined,rangePress:Element|undefined
+  let resumeHover=false
   const same=(a:Owner,b:Owner)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
   const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
   const active=()=>enabled&&host.current()
   const visible=()=>enabled&&host.visible()
   function stopDrag(){drag=false;dragItem=undefined;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
   function reset(restore=false){
+    resumeHover=false
     if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
     const back=opener;opener=undefined;rangePress=undefined;owner=undefined;model=undefined;hover=undefined;hoverItem=undefined
     if(typeof Highlight!=='undefined'&&CSS.highlights)CSS.highlights.delete('lmd-selected-blocks')
@@ -256,7 +258,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const rect=surface.getBoundingClientRect()
     return {top:Math.max(0,rect.top),bottom:Math.min(innerHeight,rect.bottom)}
   }
-  function unhover(){grip.hidden=true;hover=undefined;hoverItem=undefined}
+  function unhover(){resumeHover=false;grip.hidden=true;hover=undefined;hoverItem=undefined}
   let pointerX=0,pointerY=0,hoverFrame=0
   function placeGrip(target:EventTarget|null){
     const el=fromSurface(target,pointerX,pointerY)
@@ -318,8 +320,13 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   }
   function pointer(e:PointerEvent){
     if(drag&&e.isTrusted&&e.pointerType==='mouse'&&e.buttons===0)stopDrag()
-    if(!active()||!panel.hidden||drag||e.pointerType!=='mouse'||e.buttons){if(!active())unhover();return}
+    if(e.pointerType!=='mouse'||e.buttons){if(!active())unhover();return}
+    if(!panel.hidden||drag)return
     pointerX=e.clientX;pointerY=e.clientY
+    if(!active()){
+      const next=visible()&&fromSurface(e.target,pointerX,pointerY)
+      unhover();resumeHover=!!next;return
+    }
     if(e.target!==grip)placeGrip(e.target)
   }
   function refreshHover(){
@@ -421,6 +428,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     document.addEventListener('dragend',stopDrag,opt)
     document.addEventListener('dragleave',e=>{if(drag&&!e.relatedTarget)ghost.leave()},opt)
     document.addEventListener('pointerdown',e=>{
+      resumeHover=false
       if(drag)stopDrag()
       rangePress=undefined
       if(panel.hidden||panel.contains(e.target as Node)||e.target===launch)return
@@ -450,7 +458,16 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     // without changing edit ownership or text. Keep the view/selection,
     // abort a drag and disable every command until fresh authority returns.
     // Source adoption and hard mount/lease changes still reset the view.
-    if(!active()){grip.hidden=true;hover=undefined;hoverItem=undefined;stopDrag()}
+    if(!active()){
+      // The host may pause commands for a conditional disk read while a
+      // saved draft is being observed. Do not strand a stationary pointer
+      // in the now empty grip gutter after that check completes.
+      const restore=panel.hidden&&!drag&&(resumeHover||!grip.hidden&&!!hover)
+      unhover();resumeHover=restore;stopDrag()
+    }else if(resumeHover){
+      resumeHover=false
+      if(panel.hidden&&!drag)placeGrip(document.elementFromPoint(pointerX,pointerY))
+    }
     launch.disabled=!active()&&panel.hidden
     if(!panel.hidden)syncActions()
     const bar=root.querySelector<HTMLElement>('.vditor-toolbar')

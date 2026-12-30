@@ -315,3 +315,71 @@ describe('restore equal source, explicitly consume just that durable record',()=
   expect(requests()).toHaveLength(0);expect(call.mock.calls.filter(([,m])=>m==='DELETE').every(q=>q[2].editSeq===1)).toBe(true)
  })
 })
+
+// Different-text restores in direct mode or from a recovery copy use a new
+// activity branch. One explicit save must write it and retire the reviewed
+// source using the strict clean operation, not require another restoration.
+describe('first save of a distinct restored origin',()=>{
+ const different=(mode:PersistenceMode,kind:Draft['kind'])=>{
+  const chosen=row(kind),sibling=row('draft','other')
+  current={text:'old text',baseRev:'r0',access:'edit',drafts:[chosen,sibling]}
+  const d=new BufferDoc(file,current,false,mode);d.lease={token:'owner',epoch:1}
+  ws.tabs=[d];ws.active=d;d.restore(chosen)
+  const simulate=async(url:string,method:string,body:any)=>{
+   if(url.endsWith('/content')){
+    if(body.unchangedOnly)return clean(chosen)
+    current={...current,text:body.text,baseRev:'r1',drafts:current.drafts.filter(r=>r.branch!==body.branch||r.editSeq>body.editSeq)}
+    return {baseRev:'r1',mtimeNs:'1'}
+   }
+   if(method==='PUT'){
+    current={...current,drafts:[...current.drafts.filter(r=>r.branch!==d.branch),{...row(body.kind,d.branch,body.editSeq,body.text),baseText:body.baseText,baseRev:body.baseRev}]}
+    return {saved:true,editSeq:body.editSeq,updatedAt:100}
+   }
+   if(method==='DELETE'){current={...current,drafts:current.drafts.filter(r=>r.branch!==d.branch||r.editSeq>body.editSeq)};return {deleted:true}}
+  }
+  return {d,chosen,sibling,simulate}
+ }
+ it.each([['direct','draft'],['direct','recovery'],['draft','recovery']] as const)('%s mode / %s source completes on first explicit save',async(mode,kind)=>{
+  const {d,chosen,sibling,simulate}=different(mode,kind)
+  expect(d.dirty).toBe(true);expect(d.hasRestoredDraftToClean).toBe(false)
+  call.mockImplementation(simulate)
+  expect(await d.save()).toBe(true)
+  expect(requests().map(q=>[q[2].branch,q[2].baseRev,!!q[2].unchangedOnly])).toEqual([[d.branch,'r0',false],[chosen.branch,'r1',true]])
+  expect(current.drafts).toEqual([sibling]);expect(d.drafts).toEqual([sibling])
+  expect(d.dirty).toBe(false);expect(d.hasRestoredDraftToClean).toBe(false)
+ })
+ it('no origin cleanup on failed first commit; successful retry retires the origin',async()=>{
+  const {d,chosen,sibling,simulate}=different('direct','draft')
+  let fail=true
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content')&&fail)throw new ApiError(403,'refused','FORBIDDEN')
+   return simulate(url,method,body)
+  })
+  expect(await d.save()).toBe(false);expect(requests()).toHaveLength(1);expect(current.drafts).toContainEqual(chosen)
+  fail=false;expect(await d.save()).toBe(true);expect(current.drafts).toEqual([sibling])
+ })
+ it('a newer source sequence survives the first save and remains visible',async()=>{
+  const {d,chosen,sibling,simulate}=different('direct','draft'),newer={...chosen,editSeq:4,text:'newer'}
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content')&&body.unchangedOnly)current={...current,drafts:[newer,sibling]}
+   return simulate(url,method,body)
+  })
+  expect(await d.save()).toBe(true);expect(d.drafts).toEqual([newer,sibling]);expect(current.drafts).toEqual([newer,sibling])
+ })
+ it('edited restored text is not an exact copy; the reviewed source stays available',async()=>{
+  const {d,chosen,sibling,simulate}=different('direct','recovery')
+  d.edit('B');call.mockImplementation(simulate)
+  expect(await d.save()).toBe(true);expect(requests()).toHaveLength(1)
+  expect(current.text).toBe('B');expect(d.drafts).toEqual([chosen,sibling])
+ })
+ it('new input arriving during the original commit is never consumed as an equal cleanup',async()=>{
+  const {d,chosen,simulate}=different('direct','draft'),started=deferred<void>(),gate=deferred<void>()
+  call.mockImplementation(async(url,method,body)=>{
+   if(url.endsWith('/content')&&!body.unchangedOnly){started.resolve();await gate.promise}
+   return simulate(url,method,body)
+  })
+  const saving=d.save();await started.promise;d.edit('newer editor text');gate.resolve()
+  expect(await saving).toBe(true);expect(requests()).toHaveLength(1)
+  expect(d.text).toBe('newer editor text');expect(d.dirty).toBe(true);expect(current.drafts).toContainEqual(chosen)
+ })
+})
