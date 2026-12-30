@@ -362,6 +362,13 @@ try{
   assert.ok(layout.buttons.slice(3).every(b=>b.y===layout.buttons[3].y))
   assert.ok(layout.buttons[3].y>=layout.buttons[0].y+layout.buttons[0].h)
   assert.ok(layout.buttons.every(b=>b.w===32&&b.h===28))
+  const icons=await toolbar.locator('.lmd-selection-actions button').evaluateAll(buttons=>buttons.map(b=>{
+   const svg=b.querySelector('svg.lmd-selection-glyph'),r=svg?.getBoundingClientRect()
+   return {size:r&&[r.width,r.height],hidden:svg?.getAttribute('aria-hidden'),stroke:svg?.getAttribute('stroke'),path:svg?.querySelector('path')?.getAttribute('d')}
+  }))
+  assert.ok(icons.every(i=>i.size?.[0]===19&&i.size?.[1]===19&&i.hidden==='true'&&i.stroke==='currentColor'&&i.path))
+  assert.equal(new Set(icons.map(i=>i.path)).size,6)
+
   assert.equal(layout.focus,true);assert.equal(layout.typeLabel,'普通文本')
   await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
   const side=await menu.getAttribute('data-side'),pbox=await toolbar.boundingBox(),mbox=await menu.boundingBox()

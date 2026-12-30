@@ -5,6 +5,7 @@ import {buildBlockModel,blockWitnesses,type BlockModel} from './block-model'
 import {mapListSource} from './list-item-move'
 import {selectionBlockTypes,selectionConversions,type Pick,type Conversion} from './selection-conversion'
 import type {BlockControlsOwner} from './block-controls'
+import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
 type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean}
 type Owner=NonNullable<ReturnType<Host['sample']>>
@@ -135,10 +136,12 @@ const formatLabels={bold:'加粗',italic:'斜体',strike:'删除线',link:'链�
 type NativeFormat=keyof typeof formatLabels
 const formatTags:Record<NativeFormat,string>={bold:'strong,b',italic:'em,i',strike:'s,strike,del',link:'a,[data-type="a"]','inline-code':'code'}
 function liveSelection(s:Selected){
- const now=capture(s.pane)
- if(!now)return false
- return 'range' in s?'range' in now&&now.startNode===s.startNode&&now.endNode===s.endNode&&now.startOffset===s.startOffset&&now.endOffset===s.endOffset&&now.backward===s.backward:
-  !('range' in now)&&now.start===s.start&&now.end===s.end&&now.value===s.value&&now.direction===s.direction
+ if(!('range' in s))return s.pane.selectionStart===s.start&&s.pane.selectionEnd===s.end&&s.pane.selectionDirection===s.direction
+ const sel=document.getSelection()
+ if(!sel||sel.rangeCount!==1||sel.isCollapsed)return false
+ const r=sel.getRangeAt(0)
+ return r.startContainer===s.startNode&&r.endContainer===s.endNode&&r.startOffset===s.startOffset&&r.endOffset===s.endOffset&&
+  (sel.anchorNode===r.endContainer&&sel.anchorOffset===r.endOffset)===s.backward
 }
 function markAt(s:Selected,name:NativeFormat){
  if(!('range' in s))return
@@ -257,16 +260,11 @@ function sourceBounds(s:Extract<Selected,{value:string}>,point?:{x:number;y:numb
  }finally{mirror.remove()}
 }
 const clamp=(x:number,min:number,max:number)=>Math.max(min,Math.min(x,max))
-function glyph(value:string){
- const span=document.createElement('span');span.className='lmd-selection-glyph';span.ariaHidden='true';span.textContent=value;return span
+const typeGlyph:Record<Conversion['id'],SelectionIcon>={
+ paragraph:'paragraph',heading:'h3',h1:'h1',h2:'h2',h4:'h4',h5:'h5',h6:'h6',bullet:'bullet',ordered:'ordered',quote:'quote',inline:'inline-code',fence:'fence',fold:'fold'
 }
-function nativeGlyph(root:HTMLElement,name:NativeFormat){
- const svg=root.querySelector('.vditor-toolbar button[data-type="'+name+'"] svg')
- if(svg){const copy=svg.cloneNode(true) as SVGElement;copy.setAttribute('aria-hidden','true');copy.setAttribute('focusable','false');return copy}
- return glyph({bold:'B',italic:'I',strike:'S',link:'↗','inline-code':'‹›'}[name])
-}
-function typeGlyph(id:Conversion['id']){
- return ({paragraph:'¶',heading:'H₃',h1:'H₁',h2:'H₂',h4:'H₄',h5:'H₅',h6:'H₆',bullet:'•',ordered:'1.',quote:'❝',inline:'‹›',fence:'{ }',fold:'▸'})[id]
+const currentTypeIcons:Record<string,SelectionIcon>={
+ 正文:'paragraph',源码:'inline-code',无序列表:'bullet',有序列表:'ordered',折叠列表:'fold',任务列表:'task',引用:'quote',表格:'table',代码块:'fence',H1:'h1',H2:'h2',H3:'h3',H4:'h4',H5:'h5',H6:'h6'
 }
 export function installSelectionToolbar(root:HTMLElement,host:Host){
  const toolbar=document.createElement('div'),types=document.createElement('div')
@@ -278,9 +276,21 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  let cache:{live:Owner;model:BlockModel|undefined}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
  let enabled=true,selected:Selected|undefined,owner:Owner|undefined,timer=0,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
  let typeButton:HTMLButtonElement|undefined
+ let frame=0
+ // Cache only view geometry for the life of the gesture. A textarea mirror
+ // must not be rebuilt (or the Markdown sampled) for each wheel event.
+ let sourceLayout:{width:number;x:number;y:number;rects:Bounds[]}|undefined
+ let clipAncestors:{el:HTMLElement;x:boolean;y:boolean}[]=[]
+ function startGeometry(pane:HTMLElement){
+  clipAncestors=[]
+  for(let el=pane.parentElement;el&&el!==document.documentElement;el=el.parentElement){
+   const css=getComputedStyle(el),x=css.overflowX!=='visible',y=css.overflowY!=='visible'
+   if(x||y)clipAncestors.push({el,x,y})
+  }
+ }
  const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
  function closeType(){owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false')}
- function close(){clearTimeout(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
+ function close(){cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';clearTimeout(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
  function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
  function fresh(saved:Owner|undefined){
   if(!saved||!host.current())return false
@@ -387,10 +397,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    const command=options.find(c=>c.id===id),isCurrent=current===type
    const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitem');b.dataset.convert=id
    b.disabled=!command
-   b.append(glyph(typeGlyph(id)),document.createTextNode(label))
+   b.append(glyph(typeGlyph[id]),document.createTextNode(label))
    if(isCurrent){
     b.dataset.current='true';b.setAttribute('aria-current','true')
-    const mark=glyph('✓');mark.classList.add('lmd-selection-current');b.append(mark)
+    const mark=glyph('check');mark.classList.add('lmd-selection-current');b.append(mark)
    }
    b.title=command?command.label:isCurrent?'当前类型':'此选区不适用'
    if(command)b.onclick=()=>choose(command)
@@ -400,15 +410,29 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function position(s:Selected){
   const pane=s.pane.getBoundingClientRect(),inset=6,gapX=16,gapY=14
-  const rects=('range' in s?Array.from(s.range.getClientRects()):sourceBounds(s,point))
-   .filter(r=>r.height>0&&r.bottom>Math.max(0,pane.top)&&r.top<Math.min(innerHeight,pane.bottom)&&r.right>=pane.left&&r.left<=pane.right)
+  let l=Math.max(0,pane.left),r=Math.min(innerWidth,pane.right),t=Math.max(0,pane.top),b=Math.min(innerHeight,pane.bottom)
+  for(const clip of clipAncestors){
+   const rect=clip.el.getBoundingClientRect()
+   if(clip.x){const left=rect.left+clip.el.clientLeft;l=Math.max(l,left);r=Math.min(r,left+clip.el.clientWidth)}
+   if(clip.y){const top=rect.top+clip.el.clientTop;t=Math.max(t,top);b=Math.min(b,top+clip.el.clientHeight)}
+  }
+  if(b<=t||r<=l)return false
+  let all:Bounds[]
+  if('range' in s)all=Array.from(s.range.getClientRects())
+  else{
+   const x=pane.left-s.pane.scrollLeft,y=pane.top-s.pane.scrollTop,width=s.pane.clientWidth
+   if(!sourceLayout||width!==sourceLayout.width)sourceLayout={width,x,y,rects:sourceBounds(s,point)}
+   const dx=x-sourceLayout.x,dy=y-sourceLayout.y
+   all=sourceLayout.rects.map(c=>({...c,left:c.left+dx,right:c.right+dx,top:c.top+dy,bottom:c.bottom+dy}))
+  }
+  const rects=all.filter(c=>c.height>0&&c.bottom>t&&c.top<b&&c.right>=l&&c.left<=r)
   if(!rects.length)return false
-  const top=Math.max(pane.top,rects.reduce((y,r)=>Math.min(y,r.top),Infinity)),bottom=Math.min(pane.bottom,rects.reduce((y,r)=>Math.max(y,r.bottom),-Infinity))
-  const minX=Math.max(pane.left,rects.reduce((v,r)=>Math.min(v,r.left),Infinity))
-  const maxX=Math.min(pane.right,rects.reduce((v,r)=>Math.max(v,r.right),-Infinity))
+  const top=Math.max(t,rects.reduce((y,r)=>Math.min(y,r.top),Infinity)),bottom=Math.min(b,rects.reduce((y,r)=>Math.max(y,r.bottom),-Infinity))
+  const minX=Math.max(l,rects.reduce((v,r)=>Math.min(v,r.left),Infinity))
+  const maxX=Math.min(r,rects.reduce((v,r)=>Math.max(v,r.right),-Infinity))
   const lineHeight=rects.reduce((v,r)=>Math.max(v,r.height),1)
   const w=toolbar.offsetWidth,h=toolbar.offsetHeight
-  const maxY=Math.max(inset,innerHeight-inset-h),minY=Math.min(maxY,Math.max(inset,pane.top))
+  const maxY=Math.max(inset,innerHeight-inset-h),minY=Math.min(maxY,Math.max(inset,t))
   const maxLeft=Math.max(inset,innerWidth-inset-w)
   const wide=bottom-top>lineHeight*1.4||(maxX-minX)>Math.max(w*2,pane.width*.55)
   const right=maxX+gapX,left=minX-gapX-w
@@ -430,6 +454,17 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   toolbar.style.left=clamp(x,inset,maxLeft)+'px'
   toolbar.style.top=clamp(y,minY,maxY)+'px';return true
  }
+ // Only a layout pass: never flush input, rebuild proof, apply a command,
+ // change focus or restore the selection in response to scrolling.
+ function layout(){
+  frame=0
+  const s=selected
+  if(!s||!valid(s))return close()
+  const visible=position(s)
+  toolbar.style.visibility=types.style.visibility=visible?'':'hidden'
+  if(visible)menuPosition()
+ }
+ function scheduleLayout(){if(selected&&!frame)frame=requestAnimationFrame(layout)}
  function show(){
   timer=0
   const pane=host.pane(),lastPoint=point
@@ -451,24 +486,24 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   }
   const current=blockName(s,proof?.model,proof?.pick)
   const title=document.createElement('span');title.className='lmd-selection-type-label';title.textContent=current==='正文'?'普通文本':current
-  const icon=glyph(current==='正文'?'T':current==='源码'?'‹›':current==='无序列表'?'•':current==='有序列表'?'1.':current==='折叠列表'?'▸':current==='任务列表'?'☐':current==='引用'?'❝':current==='表格'?'▦':current==='代码块'?'{ }':/^H[1-6]$/.test(current)?current:'≡')
+  const icon=glyph(currentTypeIcons[current]??'mixed')
   icon.classList.add('lmd-selection-type-icon')
   typeButton=btn('转换块类型',icon,toggleTypes,true,toolbar);typeButton.className='lmd-selection-type-button'
-  const arrow=glyph('›');arrow.classList.add('lmd-selection-type-arrow')
+  const arrow=glyph('chevron');arrow.classList.add('lmd-selection-type-arrow')
   typeButton.append(title,arrow)
   typeButton.setAttribute('aria-haspopup','menu');typeButton.setAttribute('aria-expanded','false');typeButton.setAttribute('aria-controls',types.id)
   toolbar.append(actions)
   for(const name of ['bold','italic','strike','link'] as const){
    const available=!!viewOwner&&nativeAvailable(s,name,viewOwner.mode)
-   const b=btn(formatLabels[name],nativeGlyph(root,name),()=>format(name),available);b.dataset.format=name
+   const b=btn(formatLabels[name],glyph(name),()=>format(name),available);b.dataset.format=name
    if(name!=='link')b.setAttribute('aria-pressed',String(!!markAt(s,name)))
   }
   const codeAvailable=!!proof?.base.some(c=>c.id==='inline')||!!viewOwner&&nativeAvailable(s,'inline-code',viewOwner.mode)
-  const code=btn('转为行内代码',nativeGlyph(root,'inline-code'),inline,codeAvailable);code.dataset.convert='inline'
+  const code=btn('转为行内代码',glyph('inline-code'),inline,codeAvailable);code.dataset.convert='inline'
   code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
-  btn('复制选中内容',glyph('⧉'),copy).dataset.clipboard='copy'
+  btn('复制选中内容',glyph('copy'),copy).dataset.clipboard='copy'
   toolbar.hidden=false
-  if(!position(s))close()
+  startGeometry(pane);layout()
  }
  function schedule(p?:{x:number;y:number}){
   if(!enabled||composing)return
@@ -506,7 +541,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  document.addEventListener('keydown',e=>{
   if(e.isComposing||e.keyCode===229||composing)return
   if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){close();return}
-  if(e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyF'&&selected&&valid(selected)){
+  if(e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyF'&&selected&&!toolbar.style.visibility&&valid(selected)){
    e.preventDefault();e.stopPropagation();(toolbar.querySelector('button') as HTMLButtonElement)?.focus({preventScroll:true});return
   }
   if(toolbar.hidden)return
@@ -539,6 +574,6 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  },true)
  for(const el of [toolbar,types])el.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()})
  window.addEventListener('resize',close);window.addEventListener('blur',close);window.addEventListener('pagehide',()=>{cache=undefined;close()})
- document.addEventListener('scroll',e=>{if(!inUi(e.target))close()},true)
+ window.addEventListener('scroll',e=>{if(!inUi(e.target))scheduleLayout()},{capture:true,passive:true})
  return {close,invalidate(){cache=undefined;close()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
 }
