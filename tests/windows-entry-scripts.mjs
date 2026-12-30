@@ -78,8 +78,10 @@ try{
   await expect(bat('status'),0,'status when live')
   // Use the actual local-Agent entry point and the profile's private IPC, not
   // an injected browser session, production notes or credentials in argv.
-  const search=launch(quote('{"q":"synthetic","whole":true}')+' | & '+quote(process.execPath)+' '+quote(path.join(root,'dist','server','main.js'))+' --agent-search; exit $LASTEXITCODE')
-  const answer=JSON.parse((await expect(search,0,'local Agent search CLI')).output.trim().split(/\r?\n/).find(line=>line.startsWith('{'))??'{}')
+  const search=launch(quote('{"q":"synthetic","whole":true,"maxChars":512}')+' | & '+quote(process.execPath)+' '+quote(path.join(root,'dist','server','main.js'))+' --agent-search; exit $LASTEXITCODE')
+  const raw=(await expect(search,0,'local Agent search CLI')).output.trim().split(/\r?\n/).find(line=>line.startsWith('{'))??'{}'
+  assert.ok(raw.length<=512,'entire Agent CLI JSON must fit maxChars')
+  const answer=JSON.parse(raw)
   assert.equal(answer.returned,1)
   assert.equal(answer.documents[0].hits[0].match,'synthetic')
   assert.equal(answer.documents[0].hits[0].line,3)

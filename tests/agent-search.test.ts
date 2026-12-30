@@ -9,6 +9,8 @@ import {agentSearchGrants,agentSearchRoute} from '../src/agent-search'
 import {scanAgentText} from '../src/agent-search-scan'
 import {searchMatcher} from '../src/search-matcher'
 import {createServer} from '../src/server'
+import {AGENT_DEFAULT_CHARS,AGENT_MIN_CHARS,AGENT_MAX_CHARS} from '../src/agent-search-limits'
+import {requestAgentSearch} from '../src/agent-search-client'
 
 it('scopes grants by enabled instance, one use and expiry; allocation is bounded',()=>{
   let t=100
@@ -49,6 +51,11 @@ it('accepts only canonical scope and bounded matching options over an authentica
     const budgets=path.join(docs,'Budget');await mkdir(budgets)
     await writeFile(path.join(budgets,'多命中.md'),('# 标题\n'+('上'.repeat(64)+'文'.repeat(120)+'下'.repeat(64)+'\n').repeat(50))+'末'.repeat(16385))
     await writeFile(path.join(budgets,'过大.md'),'z'.repeat(2*1024*1024+1))
+    const many=path.join(docs,'Many');await mkdir(many)
+    await writeFile(path.join(many,'one.md'),('hit hit hit hit hit\n').repeat(30))
+    await writeFile(path.join(many,'two.md'),('hit hit hit hit hit\n').repeat(30))
+    const compact=path.join(docs,'Compact','long-folder-'.repeat(5));await mkdir(compact,{recursive:true})
+    await writeFile(path.join(compact,'长'.repeat(72)+'.md'),'# '+'标题'.repeat(32)+'\n'+('🐶'.repeat(60)+'"'.repeat(40)+'\\'.repeat(20)+'\n').repeat(3))
     const before=await stat(file,{bigint:true})
     svr=await createServer(cfg);await svr.app.listen({port,host:'127.0.0.1'})
     const server=svr,url=server.origin+agentSearchRoute
@@ -62,18 +69,26 @@ it('accepts only canonical scope and bounded matching options over an authentica
     expect((await post({q:'Needle'},token)).status).toBe(401)
     expect((await post({q:'Needle',directory:'../'})).status).toBe(400)
     expect((await post({q:'Needle',limit:51})).status).toBe(400)
+    for(const invalid of [AGENT_MIN_CHARS-1,AGENT_MAX_CHARS+1,512.5,'1024',null]){
+      expect((await post({q:'Needle',maxChars:invalid})).status).toBe(400)
+    }
+    async function page(payload:Record<string,unknown>){
+      const r=await post(payload),raw=await r.text()
+      expect(r.status,raw).toBe(200);expect(raw.length).toBeLessThanOrEqual(Number(payload.maxChars??AGENT_DEFAULT_CHARS))
+      return JSON.parse(raw) as any
+    }
     expect((await post({q:'(',regex:true})).status).toBe(400)
     expect((await post({q:'(a+)+',regex:true})).status).toBe(400)
     expect((await post({q:'Needle',unknown:'flag'})).status).toBe(400)
     expect((await post({q:'Needle',directory:'Bash'})).status).toBe(400)
-    const req={q:'needle',whole:true,rootId:'notes',directory:'Bash',limit:1}
-    const response=await post(req);expect(response.status).toBe(200);const first=await response.json() as any
-    expect(first).toMatchObject({version:1,returned:1,partial:true,reason:'limit',skipped:0})
-    const note=first.documents[0];expect(note).toMatchObject({rootId:'notes',path:'Bash/text.md',hits:[{line:2,column:25,length:6,match:'Needle',heading:'Bash',section:'body'}]})
+    const req={q:'needle',whole:true,rootId:'notes',directory:'Bash',maxChars:512}
+    const first=await page(req)
+    expect(first).toMatchObject({version:1,returned:2,partial:true,reason:'responseBudget',skipped:0})
+    const note=first.documents[0];expect(note).toMatchObject({rootId:'notes',path:'Bash/text.md'});expect(note.hits[0]).toMatchObject({line:2,column:25,length:6,match:'Needle',heading:'Bash',section:'body'})
     expect(note.hits[0]).not.toHaveProperty('before');expect(JSON.stringify(first)).not.toContain('x x x')
-    const remaining=await (await post({...req,limit:10,cursor:first.nextCursor})).json() as any
-    expect(remaining.returned).toBe(2);expect(remaining.nextCursor).toBeNull()
-    expect(remaining.documents[0].hits.map((h:any)=>[h.line,h.column])).toEqual([[2,32],[4,1]])
+    const remaining=await page({...req,maxChars:4096,cursor:first.nextCursor})
+    expect(remaining.returned).toBe(1);expect(remaining.nextCursor).toBeNull()
+    expect(remaining.documents[0].hits.map((h:any)=>[h.line,h.column])).toEqual([[4,1]])
     expect((await post({...req,q:'different',cursor:first.nextCursor})).status).toBe(400)
     const exact=await (await post({q:'Needle',docId:note.docId,caseSensitive:true,context:3})).json() as any
     expect(exact.returned).toBe(2);expect(exact.documents[0].hits[0]).toMatchObject({before:' x ',after:' Ne'})
@@ -81,16 +96,49 @@ it('accepts only canonical scope and bounded matching options over an authentica
     expect(code.returned).toBe(1);expect(code.documents[0].hits[0].line).toBe(4)
     expect((await(await post({q:'EXCLUDED'})).json() as any).returned).toBe(0)
     expect((await(await post({...req,q:'missing'})).json() as any).partial).toBe(false)
-    const budget={q:'文+',regex:true,rootId:'notes',directory:'Budget',context:64,limit:50}
-    const big=await(await post(budget)).json() as any
+    const budget={q:'文+',regex:true,rootId:'notes',directory:'Budget',context:64,maxChars:4096}
+    const big=await page(budget)
     expect(big.returned).toBeGreaterThan(0);expect(big.returned).toBeLessThan(50)
     expect(big.reason).toBe('responseBudget');expect(big.nextCursor).toBeTruthy()
-    expect(Buffer.byteLength(JSON.stringify(big))).toBeLessThan(17*1024)
+    expect(JSON.stringify(big).length).toBeLessThanOrEqual(4096)
     expect(big.documents[0].hits[0]).toMatchObject({length:120,matchTruncated:true})
     const omitted=await(await post({...budget,q:'missing'})).json() as any
     expect(omitted).toMatchObject({partial:true,skipped:1,longLines:1,nextCursor:null,returned:0})
+    // Real raw serialized body, not just the length of concatenated snippets.
+    const full=await page({q:'hit',directory:'Many',rootId:'notes',maxChars:AGENT_MAX_CHARS})
+    expect(full.returned).toBe(300);expect(full.nextCursor).toBeNull()
+    expect((await page({q:'hit',directory:'Many',rootId:'notes'})).returned).toBeGreaterThan(50)
+    const locations=(payload:any)=>payload.documents.flatMap((g:any)=>g.hits.map((h:any)=>[g.docId,h.line,h.column,h.length]))
+    let cursor:string|undefined,all:unknown[]=[],p=0
+    const cursors=new Set<string>()
+    do{
+      const result=await page({q:'hit',directory:'Many',rootId:'notes',maxChars:p%2?2300:1200,cursor})
+      expect(result.returned).toBeGreaterThan(0)
+      all.push(...locations(result));cursor=result.nextCursor??undefined;p++
+      if(cursor){expect(cursors.has(cursor)).toBe(false);cursors.add(cursor)}
+      expect(p).toBeLessThan(50)
+    }while(cursor)
+    expect(all).toEqual(locations(full))
+    // A small cap must still advance a large/escaped match, even with a long
+    // path and requested context. The second page can raise the same budget.
+    const dense={q:'🐶+',regex:true,directory:'Compact',rootId:'notes',context:64,maxChars:512}
+    const tiny=await page(dense)
+    expect(tiny.returned).toBe(1);expect(tiny.nextCursor).toBeTruthy()
+    const compactHit=tiny.documents[0].hits[0]
+    expect(compactHit).toMatchObject({line:2,column:1,length:120,matchTruncated:true,detailTruncated:true})
+    expect(compactHit.match).toMatch(/^(?:🐶)+$/u)
+    expect(tiny.documents[0].pathTruncated).toBe(true)
+    expect(locations(await page({...dense,maxChars:8192,cursor:tiny.nextCursor})).map((v:any)=>v[1])).toEqual([3,4])
+    const none=await page({q:'absent',directory:'Many',rootId:'notes',maxChars:512})
+    expect(none).toMatchObject({partial:false,returned:0,nextCursor:null})
+    // Exercise the exact HTTP transport used by the native CLI. A compact
+    // Unicode result may legally exceed the former fixed 32 KiB byte cap.
+    const bridge=await requestAgentSearch({port,bearer:server.issueSearchGrant()!},JSON.stringify({...budget,maxChars:AGENT_MAX_CHARS}))
+    expect(bridge.ok).toBe(true)
+    expect(Buffer.byteLength(bridge.text)).toBeGreaterThan(32768);expect(bridge.text.length).toBeLessThanOrEqual(AGENT_MAX_CHARS)
+    expect(JSON.parse(bridge.text).returned).toBe(50)
     expect(await readFile(file,'utf8')).toBe(body);expect((await stat(file,{bigint:true})).mtimeNs).toBe(before.mtimeNs)
     await writeFile(file,'# changed\nNeedle\n')
     expect((await post({...req,cursor:first.nextCursor})).status).toBe(409)
   }finally{try{await svr?.close()}finally{await rm(r,{recursive:true,force:true})}}
-},30000)
+},60000)

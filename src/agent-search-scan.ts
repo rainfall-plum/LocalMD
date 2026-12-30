@@ -2,7 +2,7 @@ import {Worker,parentPort,workerData} from 'node:worker_threads'
 
 export type Section='any'|'heading'|'code'|'body'
 export type ScanOptions={offset:number;limit:number;context:number;section:Section}
-export type AgentHit={line:number;column:number;length:number;match:string;section:Exclude<Section,'any'>;heading?:string;before?:string;after?:string;matchTruncated?:true}
+export type AgentHit={line:number;column:number;length:number;match:string;section:Exclude<Section,'any'>;heading?:string;before?:string;after?:string;matchTruncated?:true;detailTruncated?:true}
 type Row={hit:AgentHit;offset:number}
 type ScanResult={rows:Row[];longLines:number}
 const maxLine=16384
