@@ -528,23 +528,21 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
    Keep the insertion line above it and all pointer targets transparent. */
 .lmd-block-drag-ghost{
   position:fixed;z-index:34;pointer-events:none;user-select:none;box-sizing:border-box;
-  width:max-content;min-width:min(110px,calc(100vw - 8px));max-width:min(460px,68vw);
-  max-height:min(260px,48vh);overflow:hidden;padding:11px 14px!important;
-  opacity:.62;border:1px solid color-mix(in srgb,var(--border-divider) 50%,transparent);border-radius:var(--control-radius);
+  overflow:hidden;opacity:.62;border-radius:var(--control-radius);
   color:var(--text-primary);background:var(--bg-primary);box-shadow:0 2px 8px rgb(0 0 0/.10);
-  font:400 var(--reading-size)/var(--reading-leading) var(--sans);overflow-wrap:anywhere;
+  font:400 var(--reading-size)/var(--reading-leading) var(--sans);
 }
-.lmd-block-drag-ghost> :first-child{margin-top:0}
-.lmd-block-drag-ghost> :last-child{margin-bottom:0}
-.lmd-block-drag-ghost :is(ul,ol){padding-inline-start:1.5em;margin-block:.25em}
-.lmd-block-drag-ghost li{margin-block:.1em}
-.lmd-block-drag-ghost .lmd-ghost-task,.lmd-block-drag-ghost .lmd-ghost-fold{list-style-type:none}
-.lmd-block-drag-ghost .lmd-ghost-checkbox{position:relative;display:inline-block;box-sizing:border-box;width:13px;height:13px;vertical-align:-1px;margin-inline:-1.2em .3em;border:1px solid var(--text-muted);border-radius:2px}
-.lmd-block-drag-ghost .lmd-ghost-checkbox[data-checked]{border-color:#2383e2;background:#2383e2}
-.lmd-block-drag-ghost .lmd-ghost-checkbox[data-checked]::after{content:'';position:absolute;left:3px;top:0;width:4px;height:8px;border:solid white;border-width:0 2px 2px 0;transform:rotate(45deg)}
-.lmd-block-drag-ghost .lmd-ghost-fold::before{content:'▸ ';margin-inline-start:-.85em}
-.lmd-block-drag-ghost pre{white-space:pre-wrap;overflow:hidden;color:var(--text-primary);background:var(--bg-code)}
-.lmd-block-drag-ghost img{max-width:100%;height:auto}
+/* Fixed-size snapshot; outer width/height only crop, never determine wraps. */
+.lmd-block-drag-scene{position:absolute;left:5px;top:5px;overflow:visible}
+.lmd-block-drag-scene li::marker{color:var(--lmd-ghost-marker-color);font-size:var(--lmd-ghost-marker-size);font-weight:var(--lmd-ghost-marker-weight)}
+.lmd-block-drag-scene .lmd-ghost-checkbox{position:relative;border:1px solid var(--text-muted)!important;border-radius:2px!important}
+.lmd-block-drag-scene .lmd-ghost-checkbox[data-checked]{border-color:#2383e2!important;background:#2383e2!important}
+.lmd-block-drag-scene .lmd-ghost-checkbox[data-checked]::after{content:'';position:absolute;left:3px;top:0;width:4px;height:8px;border:solid white;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.lmd-block-drag-scene .lmd-ghost-unavailable-image{background:var(--bg-code)!important}
+.lmd-block-drag-scene .lmd-ghost-fold{position:relative;list-style-type:none}
+.lmd-block-drag-scene .lmd-ghost-fold::before{content:'▸';position:absolute;left:-1em;top:0}
+.lmd-block-drag-source{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 var(--mono)}
+.lmd-block-drag-ghost[data-lmd-clipped]::after{content:'…';position:absolute;bottom:3px;right:5px;background:var(--bg-primary);color:var(--text-muted);padding-inline:2px}
 .lmd-block-drop{background:#2383e2}
 html[data-theme=dark] .lmd-block-drop{background:#69a9ef}
 @media (forced-colors:active){.lmd-block-drop{background:Highlight}}
