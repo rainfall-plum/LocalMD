@@ -2,7 +2,7 @@
 import {createRequire} from 'node:module'
 import {describe,it,expect} from 'vitest'
 import {buildBlockModel} from '../editor/block-model'
-import {selectionConversions} from '../editor/selection-conversion'
+import {selectionConversions,proveSelectionFoldProjection} from '../editor/selection-conversion'
 const req=createRequire(import.meta.url);req('vditor/dist/js/lute/lute.min.js')
 const lute=(globalThis as unknown as {Lute:{New:()=>{RenderJSON:(s:string)=>string}}}).Lute.New()
 const render=(s:string)=>lute.RenderJSON(s)
@@ -21,13 +21,33 @@ describe('contextual source conversion',()=>{
  it('mouse-selected labels of four separate list roots keep all four lists',()=>{
   const s='- Alpha\n\n* Beta\n\n+ Gamma\n\n- Delta'
   expect(convert(s,'Alpha','Delta','fold')).toBe('- `lmd:toggle` 折叠标题\n\n  - Alpha\n\n  * Beta\n\n  + Gamma\n\n  - Delta')
-  expect(convert(s,'pha','Delta','fold')).toBeUndefined()
+  expect(convert(s,'pha','Delta','fold')).toBe('- `lmd:toggle` 折叠标题\n\n  - Alpha\n\n  * Beta\n\n  + Gamma\n\n  - Delta')
  })
  it('wraps a complete ordered list without converting its authored numbering',()=>{
   const s='5. Alpha\n6. Beta';expect(convert(s,'Alpha','Beta','fold')).toBe('- `lmd:toggle` 折叠标题\n\n  5. Alpha\n  6. Beta')
  })
- it('refuses partial ordered list rather than silently splitting its numbering',()=>{
-  const s='4. Preserve\n5. Alpha\n6. Beta';expect(convert(s,'Alpha','Beta','fold')).toBeUndefined()
+ it('preserves authored ordinals in partial ordered list splits',()=>{
+  const s='4. Preserve\n5. Alpha\n6. Beta';expect(convert(s,'Alpha','Beta','fold')).toBe('4. Preserve\n\n- `lmd:toggle` 折叠标题\n\n  5. Alpha\n  6. Beta')
+ })
+ it('splits repeated authored 1. markers without confusing display ordinals and source',()=>{
+  const md='1. Before\n1. Alpha\n1. Beta\n1. Tail'
+  expect(convert(md,'Alpha','Beta','fold')).toBe('1. Before\n\n- `lmd:toggle` 折叠标题\n\n  1. Alpha\n  1. Beta\n\n1. Tail')
+ })
+ it('splits nested ordered siblings without losing before and after items',()=>{
+  const s='- Parent\n  1. Keep\n  2. Alpha\n  3. Beta\n  4. Tail';
+  expect(convert(s,'pha','Bet','fold')).toBe('- Parent\n  1. Keep\n\n  - `lmd:toggle` 折叠标题\n\n    2. Alpha\n    3. Beta\n\n  4. Tail')
+ })
+ it('copies verified list-wide numbering preference to new split groups',()=>{
+  const s='- Parent\n  1. Keep <!-- localmd:ol:a -->\n  2. Alpha\n  3. Beta\n  4. Tail';
+  expect(convert(s,'Alpha','Beta','fold')).toBe('- Parent\n  1. Keep <!-- localmd:ol:a -->\n\n  - `lmd:toggle` 折叠标题\n\n    2. Alpha <!-- localmd:ol:a -->\n    3. Beta\n\n  4. Tail <!-- localmd:ol:a -->')
+ })
+ it('wraps partial mixed root lists, keeping the unrelated boundary items',()=>{
+  const s='- Before\n- Alpha\n- Beta\n\n1. Gamma\n2. Delta\n3. Tail'
+  expect(convert(s,'pha','Del','fold')).toBe('- Before\n\n+ `lmd:toggle` 折叠标题\n\n  - Alpha\n  - Beta\n\n  1. Gamma\n  2. Delta\n\n3. Tail')
+ })
+ it('wraps adjacent nested OL/UL groups under the same parent',()=>{
+  const s='- Parent\n  - Keep\n  - Alpha\n\n  1. Beta\n  2. Gamma\n  3. Tail'
+  expect(convert(s,'Alpha','Gamma','fold')).toBe('- Parent\n  - Keep\n\n  + `lmd:toggle` 折叠标题\n\n    - Alpha\n\n    1. Beta\n    2. Gamma\n\n  3. Tail')
  })
  it('supports nested unordered groups, preserving ancestors and actual depth',()=>{
   const s='- Parent\n  - A\n  - B\n    - C\n  - D\n- Tail'
@@ -68,6 +88,15 @@ describe('contextual source conversion',()=>{
  })
  it('whole paragraphs → txt retains blank lines and spelling',()=>{
   const s='Sentinel\n\nA **bold**\n\nB\n\nTail';expect(convert(s,'A **','B','fence')).toBe('Sentinel\n\n```txt\nA **bold**\n\nB\n```\n\nTail')
+ })
+ it('only admits the AST-equivalent blank separator INSIDE the changed root',()=>{
+  const md='Top\n\n- Parent\n  1. Keep\n  2. A\n  3. B\n  4. Tail\n\nBottom'
+  const plan=actions(md,md.indexOf('2. A'),md.indexOf('3. B')+4).find(x=>x.id==='fold')!.plan
+  const canonical=plan.expectedText.replace('- Parent\n','- Parent\n\n')
+  expect(proveSelectionFoldProjection(plan,canonical,render)).toBe(true)
+  expect(proveSelectionFoldProjection(plan,canonical.replace('Top\n\n','Top\n\n\n'),render)).toBe(false)
+  expect(proveSelectionFoldProjection(plan,canonical.replace('    2. A','    2. Changed'),render)).toBe(false)
+  expect(proveSelectionFoldProjection(plan,canonical.replace('折叠标题\n\n    2.','折叠标题\n    2.'),render)).toBe(false)
  })
  it('does not split a surrogate pair or infer a stale selection',()=>{
   const s='😀 end';for(const [a,b] of [[1,3],[-1,2],[5,4],[0,127]])expect(actions(s,a,b)).toEqual([])

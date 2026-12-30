@@ -83,7 +83,7 @@ function findCounterpart(root:AstJsonObject,target:AstJsonObject,other:AstJsonOb
 function listFold(m:BlockModel,idx:number,start:number,end:number,render:RenderAstJson){
  const b=m.blocks[idx],old=blockWitnesses(m)!,node=old[idx],raw=m.source.slice(b.start,b.end)
  const map=mapListSource(node,raw),group=map&&deepestGroup(map,start-b.start,end-b.start)
- if(!group)return
+ if(!group)return map&&nestedMixedFold(m,idx,map,start-b.start,end-b.start,render)
  const first=group.items.findIndex(x=>x.start<=start-b.start&&start-b.start<x.end)
  const last=group.items.findIndex(x=>x.start<end-b.start&&end-b.start<=x.end)
  if(first<0||last<first)return
@@ -93,7 +93,8 @@ function listFold(m:BlockModel,idx:number,start:number,end:number,render:RenderA
  // "end of item" point already accounts for the item's final descendant.
  if(high.children.some(c=>c.items.at(-1)!.end>end-b.start))return
  const all=first===0&&last===group.items.length-1,bullet=/^[-*+]$/.test(low.marker)?low.marker:'-'
- if(!all&&!/^[-*+]$/.test(low.marker))return
+ if(!all&&(/^\d/.test(low.marker)||Number((group.node.ListData as {Typ?:number})?.Typ)===3))
+  return splitGroupFold(m,idx,group,first,last,render)
  const at=b.start+low.start,stop=b.start+high.end,chunk=m.source.slice(at,stop)
  const p=newEdit(m,at,stop,' '.repeat(low.indent)+bullet+' '+foldLabel+nl(raw)+(/^\d/.test(low.marker)&&Number.parseInt(low.marker)!==1?nl(raw):'')+indent(chunk))
  const after=nodesOf(p,render)
@@ -111,18 +112,179 @@ function listFold(m:BlockModel,idx:number,start:number,end:number,render:RenderA
  if(!equal(replaceNode(node,group.node,changed),after[idx]))return
  return p
 }
+// A split list keeps the authored ordinals, labels, checkbox state and all
+// descendants. Its new first-item metadata and loose/tight layout may differ,
+// because it is now a separate Markdown list with a different first item.
+type Part={text:string;check:(actual:AstJsonObject)=>boolean}
+function own(n:AstJsonObject){
+ const data:Record<string,unknown>={...n};delete data.Children
+ if(data.ListData&&['NodeList','NodeListItem'].includes(String(n.Type))){
+  const list={...data.ListData as Record<string,unknown>}
+  delete list.Tight
+  data.ListData=list
+ }
+ return data
+}
+function directItem(n:AstJsonObject,a:AstJsonObject){return equal(own(n),own(a))&&equal(kids(n),kids(a))}
+function listPart(group:ListGroup,first:number,last:number,raw:string):Part|undefined{
+ const items=group.items.slice(first,last+1),firstItem=items[0],lastItem=items.at(-1)
+ if(!firstItem||!lastItem)return
+ let text=raw.slice(firstItem.start,lastItem.end),members=items.map(x=>x.node)
+ // The first nested OL may carry LocalMD's list-wide numbering style. A
+ // new group starts at the same authored ordinal with that same style.
+ // Copy the exact verified style marker to its new first item, not the text.
+ const style=raw.slice(group.items[0].start,raw.indexOf('\n',group.items[0].start)<0?group.items[0].end:raw.indexOf('\n',group.items[0].start)).match(/ <!-- localmd:ol:[1ai] -->$/)?.[0]
+ if(style&&first>0){
+  const lineEnd=text.indexOf('\n'),at=lineEnd===-1?text.length:lineEnd
+  const label=kids(firstItem.node)[0],seq=label&&kids(label)
+  if(label?.Type!=='NodeParagraph'||!seq?.length||/\s$/.test(text.slice(0,at))||seq.some(n=>n.Type==='NodeInlineHTML'))return
+  const last=seq.at(-1),copy=seq.slice()
+  if(last?.Type==='NodeText'&&typeof last.Data==='string')copy[copy.length-1]=nodeText(last.Data+' ')
+  else copy.push(nodeText(' '))
+  copy.push({Type:'NodeInlineHTML',Data:style.slice(1)})
+  members=[{...firstItem.node,Children:[{...label,Children:copy},...kids(firstItem.node).slice(1)]},...members.slice(1)]
+  text=text.slice(0,at)+style+text.slice(at)
+ }
+ // Num is Lute's computed display ordinal, not the authored marker.
+ // A split starts counting at its first surviving item's authored Start.
+ // Data/Start/Marker and each descendant remain exact, including repeated 1.
+ if(/^\d/.test(firstItem.marker)){
+  const base=Number.parseInt(firstItem.marker,10)
+  members=members.map((n,i)=>({...n,ListData:{...n.ListData as AstJsonObject,Num:base+i}}))
+ }
+ const data=own(members[0]).ListData
+ return {text,check:actual=>actual.Type==='NodeList'&&equal(own(actual).ListData,data)&&
+  kids(actual).length===members.length&&kids(actual).every((n,i)=>directItem(members[i],n))}
+}
+const exactPart=(text:string,node:AstJsonObject):Part=>({text,check:n=>equal(node,n)})
+function wrapParts(parts:Part[],bullet:string,level:number,raw:string):Part{
+ // Separating sibling list roots with a blank line also permits an ordered
+ // child starting at an authored ordinal above 1 to remain a real list.
+ const join=nl(raw),tight=parts.length===1&&/^ *[-+*] /.test(parts[0].text)
+ return {text:' '.repeat(level)+bullet+' '+foldLabel+join+(tight?'':join)+indent(parts.map(p=>p.text).join(join+join)),
+  check:node=>{
+   const body=wrapperBody(node),li=kids(node)[0]
+   return li?.Data===bullet&&body?.length===parts.length&&body.every((n,i)=>parts[i].check(n))
+  }}
+}
+function checkSplice(before:readonly AstJsonObject[],after:readonly AstJsonObject[],first:number,last:number,parts:Part[]){
+ return after.length===before.length-(last-first+1)+parts.length&&before.slice(0,first).every((n,i)=>equal(n,after[i]))&&
+  parts.every((p,i)=>p.check(after[first+i]))&&before.slice(last+1).every((n,i)=>equal(n,after[first+parts.length+i]))
+}
+function pathTo(nodes:readonly AstJsonObject[],target:AstJsonObject):number[]|undefined{
+ for(let i=0;i<nodes.length;i++){
+  if(nodes[i]===target)return [i]
+  const p=pathTo(kids(nodes[i]),target);if(p)return [i,...p]
+ }
+}
+// Compare exactly the sibling splice inside a revision-owned container.
+// Only its ancestor lists can change their local Tight presentation flag.
+function nestedSplice(before:readonly AstJsonObject[],after:readonly AstJsonObject[],path:number[],parts:Part[],last=path.at(-1)!):boolean{
+ const [i,...rest]=path
+ if(!rest.length)return checkSplice(before,after,i,last,parts)
+ return before.length===after.length&&before.every((n,k)=>k===i?
+  equal(own(n),own(after[k]))&&nestedSplice(kids(n),kids(after[k]),rest,parts,last):equal(n,after[k]))
+}
+function splitGroupFold(m:BlockModel,idx:number,g:ListGroup,first:number,last:number,render:RenderAstJson){
+ const b=m.blocks[idx],root=blockWitnesses(m)!,node=root[idx],raw=m.source.slice(b.start,b.end)
+ const selected=listPart(g,first,last,raw),before=first?listPart(g,0,first-1,raw):undefined,after=last+1<g.items.length?listPart(g,last+1,g.items.length-1,raw):undefined
+ if(!selected||first&&!before||last+1<g.items.length&&!after)return
+ const path=pathTo(root,g.node);if(!path)return
+ const parts=[...(before?[before]:[]),wrapParts([selected],'-',g.items[first].indent,raw),...(after?[after]:[])]
+ const lo=g.items[0].start,hi=g.items.at(-1)!.end
+ // The affected root is the normalization budget for this edit (a split
+ // child list can make its containing parent loose). Unrelated roots retain
+ // their exact bytes and AST.
+ const replacement=raw.slice(0,lo)+parts.map(p=>p.text).join(nl(raw)+nl(raw))+raw.slice(hi)
+ const plan=newEdit(m,b.start,b.end,replacement),actual=nodesOf(plan,render)
+ if(actual&&nestedSplice(root,actual,path,parts))return plan
+}
+function startOwner(groups:ListGroup[],at:number):{groups:ListGroup[];g:number;i:number}|undefined{
+ for(let g=0;g<groups.length;g++){
+  const i=groups[g].items.findIndex(x=>x.start<=at&&at<x.end)
+  if(i<0)continue
+  return startOwner(groups[g].items[i].children,at)??{groups,g,i}
+ }
+}
+// Nested ordered and unordered groups can be siblings of the SAME list
+// item. This splice never ascends out of an unselected parent branch.
+function nestedMixedFold(m:BlockModel,idx:number,tree:ListGroup,start:number,end:number,render:RenderAstJson){
+ const owner=startOwner([tree],start)
+ if(!owner)return
+ const {groups,g,i}=owner,h=groups.findIndex(q=>q.items[0].start<end&&end<=q.items.at(-1)!.end)
+ if(h<=g)return
+ const last=groups[h].items.findIndex(x=>x.start<end&&end<=x.end)
+ if(last<0||groups[h].items[last].children.some(c=>c.items.at(-1)!.end>end))return
+ const b=m.blocks[idx],nodes=blockWitnesses(m)!,raw=m.source.slice(b.start,b.end)
+ const path=pathTo(nodes,groups[g].node),tail=pathTo(nodes,groups[h].node)
+ if(!path||!tail||!equal(path.slice(0,-1),tail.slice(0,-1))||tail.at(-1)!-path.at(-1)!!==h-g)return
+ const before=i?listPart(groups[g],0,i-1,raw):undefined
+ const after=last+1<groups[h].items.length?listPart(groups[h],last+1,groups[h].items.length-1,raw):undefined
+ if(i&&!before||last+1<groups[h].items.length&&!after)return
+ const parts:Part[]=[]
+ for(let k=g;k<=h;k++){
+  const part=listPart(groups[k],k===g?i:0,k===h?last:groups[k].items.length-1,raw)
+  if(!part)return
+  parts.push(part)
+ }
+ const adjacent=[before?.text??groups[g-1]?.items[0].marker??'',after?.text??groups[h+1]?.items[0].marker??'']
+ const bullet=['-','+','*'].find(mark=>!adjacent.some(s=>s.trimStart()===mark||s.trimStart().startsWith(mark+' ')))!
+ const wrapped=wrapParts(parts,bullet,groups[g].items[0].indent,raw)
+ const result=[...(before?[before]:[]),wrapped,...(after?[after]:[])]
+ const lo=groups[g].items[0].start,hi=groups[h].items.at(-1)!.end
+ const plan=newEdit(m,b.start,b.end,raw.slice(0,lo)+result.map(p=>p.text).join(nl(raw)+nl(raw))+raw.slice(hi)),actual=nodesOf(plan,render)
+ if(actual&&nestedSplice(nodes,actual,path,result,tail.at(-1)))return plan
+}
+function rootListPart(m:BlockModel,idx:number,point:number,end:boolean){
+ const b=m.blocks[idx],n=blockWitnesses(m)![idx],raw=m.source.slice(b.start,b.end),g=mapListSource(n,raw)
+ if(!g)return
+ const i=g.items.findIndex(x=>end?x.start<point-b.start&&point-b.start<=x.end:x.start<=point-b.start&&point-b.start<x.end)
+ const row=g.items[i];if(!row)return
+ // A selection beginning inside another item's child is not permission to
+ // move that unselected ancestor. An endpoint may not capture a later
+ // unselected branch.
+ if(end?row.children.some(c=>c.items.at(-1)!.end>point-b.start):row.children.some(c=>c.items[0].start<=point-b.start))return
+ const selected=listPart(g,end?0:i,end?i:g.items.length-1,raw)
+ const rest=end?(i+1<g.items.length?listPart(g,i+1,g.items.length-1,raw):undefined):(i>0?listPart(g,0,i-1,raw):undefined)
+ if(!selected||((end?i+1<g.items.length:i>0)&&!rest))return
+ return {selected,rest,indent:row.indent,marker:row.marker}
+}
+function multiRootFold(m:BlockModel,first:number,last:number,start:number,end:number,render:RenderAstJson){
+ const nodes=blockWitnesses(m)!,a=m.blocks[first],b=m.blocks[last],raw=m.source
+ const parts:Part[]=[]
+ let before:Part|undefined,after:Part|undefined
+ for(let i=first;i<=last;i++){
+  const block=m.blocks[i],source=raw.slice(block.start,block.end),node=nodes[i]
+  if(node.Type==='NodeList'&&(i===first||i===last)){
+   const p=rootListPart(m,i,i===first?start:end,i===last);if(!p||p.indent!==0)return
+   parts.push(p.selected)
+   if(i===first)before=p.rest;else after=p.rest
+  }else{
+   if(i===first&&start!==block.start||i===last&&end!==block.end)return
+   parts.push(exactPart(source,node))
+  }
+ }
+ // A different bullet from both adjoining lists avoids accidental merging.
+ const adjacent=[before?.text??(first>0?raw.slice(m.blocks[first-1].start,m.blocks[first-1].end):''),
+   after?.text??(last+1<m.blocks.length?raw.slice(m.blocks[last+1].start,m.blocks[last+1].end):'')]
+ const bullet=['-','+','*'].find(mark=>!adjacent.some(s=>s.startsWith(mark+' ')))!
+ const wrapped=wrapParts(parts,bullet,0,raw),result=[...(before?[before]:[]),wrapped,...(after?[after]:[])]
+ const plan=newEdit(m,a.start,b.end,result.map(p=>p.text).join(nl(raw)+nl(raw))),actual=nodesOf(plan,render)
+ if(actual&&checkSplice(nodes,actual,first,last,result))return plan
+}
 export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson):Conversion[]{
- const nodes=blockWitnesses(m),{source,blocks}=m,{start}=pick
- let end=pick.end
+ const nodes=blockWitnesses(m),{source,blocks}=m
+ let {start,end}=pick
  if(!nodes||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end>source.length||end<=start||!boundary(source,start)||!boundary(source,end))return []
  // Keyboard selection of whole source lines often includes the next LF.
  while(end>start&&/[\r\n]/.test(source[end-1]))end--
+ while(start<end&&/[\r\n]/.test(source[start]))start++
  const first=blocks.findIndex(b=>start>=b.start&&start<b.end),last=blocks.findIndex(b=>end>b.start&&end<=b.end)
  if(first<0||last<first)return []
  // The movable flag is a whole-root AST proof, not permission to rewrite
  // fold markers: listFold must also prove the exact wrapped child subtrees.
  const protectedRun=blocks.slice(first,last+1).some(b=>b.protected)
- const foldInsideVerifiedList=first===last&&blocks[first].type==='NodeList'&&blocks[first].movable
+ const foldInsideVerifiedList=blocks.slice(first,last+1).every(b=>!b.protected||b.type==='NodeList'&&b.movable)
  if(protectedRun&&!foldInsideVerifiedList)return []
  const out:Conversion[]=[],a=blocks[first],b=blocks[last],run=nodes.slice(first,last+1),all=run.every(n=>n.Type==='NodeParagraph')
  const whole=start===a.start&&end===b.end,selected=source.slice(start,end)
@@ -155,15 +317,25 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
  let fold:Edit|undefined
  if(first===last&&nodes[first].Type==='NodeList')fold=listFold(m,first,start,end,render)
  else if(run.every(n=>n.Type==='NodeParagraph'||n.Type==='NodeList')){
-  // A mouse selection starts at the first visible letter, not the painted
-  // bullet. When multiple independent lists are selected (e.g. different
-  // authored bullet types), include only the first proven marker prefix.
-  const prefix=run[0].Type==='NodeList'?/^( *)(?:[-+*]|\d{1,9}[.)]) {1,4}/.exec(source.slice(a.start,a.end))?.[0]:undefined
-  if(end!==b.end||start!==a.start&&!(prefix&&start<=a.start+prefix.length))return out
-  const p=newEdit(m,a.start,end,'- '+foldLabel+nl(source)+(run.length>1||run[0].Type==='NodeParagraph'?nl(source):'')+indent(source.slice(a.start,end)))
-  const got=nodesOf(p,render)
-  if(got&&sameOutside(nodes,got,first,last)&&equal(wrapperBody(got[first]),run))fold=p
+  fold=multiRootFold(m,first,last,start,end,render)
  }
- if(fold)out.push({id:'fold',label:'收进一个折叠列表',plan:fold})
+ if(fold)out.push({id:'fold',label:run.some(n=>n.Type==='NodeList')?'收进折叠列表（整项）':'收进一个折叠列表',plan:fold})
  return out
+}
+
+// Only a deliberately requested fold may introduce a loose-list separator
+// to represent the new subtree. Every nonblank line must survive verbatim,
+// the complete Lute structure must be equal, and the projection may change
+// no bytes outside this transaction's already proven replacement window.
+export function proveSelectionFoldProjection(plan:Edit,view:string,render:RenderAstJson){
+ const expected=plan.expectedText
+ if(expected===view)return true
+ if(!plan.replacement.includes(foldLabel))return false
+ const prefix=expected.slice(0,plan.start),suffix=expected.slice(plan.start+plan.replacement.length)
+ if(!view.startsWith(prefix)||!view.endsWith(suffix)||view.length<prefix.length+suffix.length)return false
+ const rendered=view.slice(prefix.length,view.length-suffix.length),rows=(s:string)=>s.split('\n').filter(line=>line.trim()!=='')
+ const boundaryGaps=(s:string)=>[s.match(/^(?:[ \t]*\r?\n)*/)?.[0],s.match(/(?:\r?\n[ \t]*)*$/)?.[0]]
+ if(!equal(boundaryGaps(plan.replacement),boundaryGaps(rendered))||!equal(rows(plan.replacement),rows(rendered)))return false
+ const sourceAst=readBlockNodes(expected,plan.baseRevision,render),viewAst=readBlockNodes(view,plan.baseRevision,render)
+ return !!sourceAst&&!!viewAst&&equal(sourceAst,viewAst)
 }

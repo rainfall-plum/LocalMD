@@ -146,7 +146,7 @@ export function planListItemMove(model:BlockModel,root:number,path:readonly numb
  * A compact ordered list may intentionally use the same authored number on
  * every item. Lute's rich serializer writes consecutive ordinals instead.
  * Prove that ONLY those numeric prefixes (and necessary indent stemming
- * from a width change) differ. The exact source stays in the move alias.
+ * from a width change) or an already-checked task's x/X spelling differ. The exact source stays in the move alias.
  */
 export function proveListMarkerProjection(raw:string,view:string,old:AstJsonObject,next:AstJsonObject):boolean{
   if(old.Type!=='NodeList'||next.Type!=='NodeList')return false
@@ -158,7 +158,7 @@ export function proveListMarkerProjection(raw:string,view:string,old:AstJsonObje
     // No lazy/multiline prose, fence or other unknown source row in this
     // normalization exception. Ordinary exact-byte list moves are separate.
     if(!m)return
-    return {marker:/^\d/.test(m[2])?m[2].at(-1):m[2],padding:m[3],body:line.slice(m[0].length)}
+    return {marker:/^\d/.test(m[2])?m[2].at(-1):m[2],padding:m[3],body:line.slice(m[0].length).replace(/^\[x\](?=\s|$)/,'[X]')}
   })
   const lhs=lines(raw),rhs=lines(view)
   if(lhs.some(r=>!r)||rhs.some(r=>!r)||!sameBlockAst(lhs,rhs))return false
@@ -172,6 +172,12 @@ export function proveListMarkerProjection(raw:string,view:string,old:AstJsonObje
   }
   if(!groups(a,b))return false
   function normalize(n:AstJsonObject,ownOrdered=false){
+    // Lute's checked task renderer uses uppercase X. Do not accept a
+    // checkbox state change or normalize the same spelling in literal prose.
+    if(n.Type==='NodeTaskListItemMarker'&&n.TaskListItemChecked===true&&
+      (n.Data==='[x]'&&n.TaskListItemMarker===120||n.Data==='[X]'&&n.TaskListItemMarker===88)){
+      const marker=n as {Data:string;TaskListItemMarker:number};marker.Data='[X]';marker.TaskListItemMarker=88
+    }
     const d=data(n),ordered=n.Type==='NodeList'&&d?.Typ===1
     if(ordered||n.Type==='NodeListItem'&&ownOrdered){
       if(n.Type==='NodeListItem')delete (n as {Data?:unknown}).Data

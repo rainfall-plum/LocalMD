@@ -1,5 +1,6 @@
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
 import {installSelectionContextMenu} from './selection-context-menu'
+import {proveSelectionFoldProjection} from './selection-conversion'
 import {proveBlockMoveProjection,proveParagraphGapProjection} from './block-gap-proof'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
 import {normalizeTaskHome} from './list-keyboard'
@@ -912,21 +913,27 @@ const blockHost:BlockControlsOwner={
       const aligned=got.text.replace(/\n+$/,'')+(md.match(/\n+$/)?.[0]??'')
       const folds=foldSpacing(md,aligned)
       const restored=restoreFoldSpacing(aligned,folds)
-      if(restored!==md||restored!==aligned&&v.lute.Md2HTML(restored)!==v.lute.Md2HTML(aligned))return
-      return {tables,folds}
+      if(restored!==aligned&&v.lute.Md2HTML(restored)!==v.lute.Md2HTML(aligned))return
+      if(restored!==md&&(scope!=='selected-fold'||md!==next||!proveSelectionFoldProjection(plan,restored,owner.render)))return
+      return {tables,folds,view:restored}
     }
     if(mode!=='sv'){
-      if(formattedMove&&((plan.operation!=='move'&&scope!=='selected-content')||seen!==prior||tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
+      if(formattedMove&&((plan.operation!=='move'&&scope!=='selected-content'&&scope!=='selected-fold')||seen!==prior||tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
       const projected=blockProjection(()=>{
         const html=mode==='ir'?v.lute.Md2VditorIRDOM(next):v.lute.Md2VditorDOM(next)
         const md=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
         if(formattedMove){
           const template=document.createElement('template');template.innerHTML=html
-          return moveLayout(next,md,Array.from(template.content.querySelectorAll('table')))?next:undefined
+          return moveLayout(next,md,Array.from(template.content.querySelectorAll('table')))?.view
         }
         return md.replace(/\n+$/,'')+(prior.match(/\n+$/)?.[0]??'')
       })
-      if(seen!==prior||projected!==next){
+      if(scope==='selected-fold'&&seen===prior&&projected!==undefined&&projected!==next&&proveSelectionFoldProjection(plan,projected,owner.render)){
+        // A split nested list may acquire a canonical blank separator. The
+        // plan already covers that root; no surrounding Markdown is changed,
+        // and a reopen can render the resulting persisted bytes directly.
+        write=projected;viewExpected=projected
+      }else if(seen!==prior||projected!==next){
         // Narrow exception for an explicitly opted-in document. A recorded
         // opening alias must already account for any noncanonical live input;
         // never adopt an arbitrary DOM reading as the current source.
@@ -945,11 +952,11 @@ const blockHost:BlockControlsOwner={
           }
         }
         if(!normalized){
-          // Formatting outside the move is not permission to delete it.
+          // Formatting outside the move or selection-fold is not permission to delete it.
           // Preserve all raw bytes via the existing native-history alias
           // mechanism, provided BOTH projected endpoints have the same
           // complete AST and only benign whitespace differs.
-          if(plan.operation!=='move'||formattedMove||
+          if((plan.operation!=='move'&&scope!=='selected-fold')||formattedMove||
              !proveBlockMoveProjection(prior,seen,owner.revision,owner.render)||
              !proveBlockMoveProjection(next,projected,owner.revision,owner.render))return false
           try{moveAlias=headingSourceAliases(seen,prior,projected,next)}catch{return false}

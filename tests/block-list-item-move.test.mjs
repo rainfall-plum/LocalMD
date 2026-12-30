@@ -54,3 +54,12 @@ it('proves numeric marker normalization without mutating authored source or cont
  expect(proveBlockMoveProjection('1. A\n1. B\n1. C','1. A\n2. Changed\n3. C',1,render)).toBe(false)
  expect(proveBlockMoveProjection('1. A\n   1. child\n1. B','1. A\n1. child\n2. B',1,render)).toBe(false)
 })
+
+it('normalizes only the case of an actual checked task marker when proving a block move',()=>{
+ const old='Top\n\n- [ ] Parent\n  - [x] Child\n    - Grandchild\n  - [ ] Tail\n- [ ] Next'
+ expect(proveBlockMoveProjection(old,old.replace('[x]','[X]'),1,render)).toBe(true)
+ expect(proveBlockMoveProjection(old,old.replace('[x]','[ ]'),1,render)).toBe(false)
+ expect(proveBlockMoveProjection(old,old.replace('[x] Child','[X] Changed'),1,render)).toBe(false)
+ expect(proveBlockMoveProjection('- prose [x] literal','- prose [X] literal',1,render)).toBe(false)
+ expect(proveBlockMoveProjection('- [x] text [x]','- [X] text [X]',1,render)).toBe(false)
+})
