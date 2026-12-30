@@ -3,7 +3,7 @@
 // Browser context menus and native ClipboardEvent handling are untouched.
 import {buildBlockModel,blockWitnesses,type BlockModel} from './block-model'
 import {mapListSource} from './list-item-move'
-import {selectionBlockTypes,selectionConversions,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,selectionClearFormat,type Pick,type Conversion} from './selection-conversion'
 import type {BlockControlsOwner} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
@@ -261,7 +261,7 @@ function sourceBounds(s:Extract<Selected,{value:string}>,point?:{x:number;y:numb
 }
 const clamp=(x:number,min:number,max:number)=>Math.max(min,Math.min(x,max))
 const typeGlyph:Record<Conversion['id'],SelectionIcon>={
- paragraph:'paragraph',heading:'h3',h1:'h1',h2:'h2',h4:'h4',h5:'h5',h6:'h6',bullet:'bullet',ordered:'ordered',quote:'quote',inline:'inline-code',fence:'fence',fold:'fold'
+ clear:'clear',paragraph:'paragraph',heading:'h3',h1:'h1',h2:'h2',h4:'h4',h5:'h5',h6:'h6',bullet:'bullet',ordered:'ordered',quote:'quote',inline:'inline-code',fence:'fence',fold:'fold'
 }
 const currentTypeIcons:Record<string,SelectionIcon>={
  正文:'paragraph',源码:'inline-code',无序列表:'bullet',有序列表:'ordered',折叠列表:'fold',任务列表:'task',引用:'quote',表格:'table',代码块:'fence',H1:'h1',H2:'h2',H3:'h3',H4:'h4',H5:'h5',H6:'h6'
@@ -501,6 +501,43 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const codeAvailable=!!proof?.base.some(c=>c.id==='inline')||!!viewOwner&&nativeAvailable(s,'inline-code',viewOwner.mode)
   const code=btn('转为行内代码',glyph('inline-code'),inline,codeAvailable);code.dataset.convert='inline'
   code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
+  // Direct shortcuts reuse the existing revision-checked source transactions.
+  // An unproved selection is disabled individually, never flattened.
+  const saved=cache
+  let clear:Conversion|undefined
+  try{
+   if(saved?.model&&viewOwner&&saved.live.source===viewOwner.source&&saved.live.revision===viewOwner.revision){
+    const m=saved.model
+    if('range' in s){
+     const a=topBlock(s,s.startNode),b=topBlock(s,s.endNode)
+     if(a&&a===b&&a.matches('p')){
+      const index=host.index(a,m)
+      if(index!==undefined){
+       const prefix=document.createRange(),whole=document.createRange()
+       prefix.selectNodeContents(a);prefix.setEnd(s.startNode,s.startOffset);whole.selectNodeContents(a)
+       const start=selectedText(prefix).length
+       clear=selectionClearFormat(m,index,{start,end:start+selectedText(s.range).length},saved.live.render,selectedText(whole))
+      }
+     }
+    }else{
+     const index=m.blocks.findIndex(b=>s.start>=b.start&&s.end<=b.end)
+     if(index>=0)clear=selectionClearFormat(m,index,{start:s.start,end:s.end},saved.live.render)
+    }
+   }
+  }catch{/* leave selection unchanged */}
+  const clearButton=btn('清除格式',glyph('clear'),()=>{
+   if(!saved||!clear||cache!==saved||!valid(selected))return close()
+   owner=saved.live;choose(clear)
+  },!!clear);clearButton.dataset.quickConvert='clear'
+  for(const [id,label] of [['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
+   const saved=proof,command=saved?.base.find(c=>c.id===id)
+   const b=btn(label,glyph(typeGlyph[id]),()=>{
+    if(!saved||!command||proof!==saved||!valid(selected))return close()
+    owner=saved.live;choose(command)
+   },!!command)
+   b.dataset.quickConvert=id
+   if(currentTypeIcons[current]===typeGlyph[id])b.setAttribute('aria-current','true')
+  }
   btn('复制选中内容',glyph('copy'),copy).dataset.clipboard='copy'
   toolbar.hidden=false
   startGeometry(pane);layout()

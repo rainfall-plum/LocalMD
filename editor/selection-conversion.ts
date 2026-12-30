@@ -8,7 +8,7 @@ import type {AstJsonObject,RenderAstJson} from './ast-view'
 type Edit=Extract<BlockPlan,{kind:'edit'}>
 type ListGroup=NonNullable<ReturnType<typeof mapListSource>>
 export type Pick={start:number;end:number;exactText?:boolean}
-export type Conversion={id:'heading'|'inline'|'fence'|'fold'|Exclude<BlockTarget,'h3'>;label:string;plan:Edit}
+export type Conversion={id:'heading'|'inline'|'fence'|'fold'|'clear'|Exclude<BlockTarget,'h3'>;label:string;plan:Edit}
 
 const kids=(v:AstJsonObject)=>Array.isArray(v.Children)?v.Children as AstJsonObject[]:[]
 const nodeText=(s:string)=>({Type:'NodeText',Data:s})
@@ -293,6 +293,10 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
    const h=planBlockTransaction(m,{first,last},{type:'convert',to:'h3'},render)
    if(h.ok&&h.kind==='edit')out.push({id:'heading',label:'段落转为三级标题',plan:h})
   }
+  for(const [to,label] of [['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
+   const p=planBlockTransaction(m,{first,last},{type:'convert',to},render)
+   if(p.ok&&p.kind==='edit')out.push({id:to,label,plan:p})
+  }
  }
  if(first===last&&!protectedRun&&pick.exactText!==false&&(all||nodes[first].Type==='NodeList')){
   const p=inlinePlan(m,first,start,end,render)
@@ -360,4 +364,83 @@ export function proveSelectionFoldProjection(plan:Edit,view:string,render:Render
  if(!equal(boundaryGaps(plan.replacement),boundaryGaps(rendered))||!equal(rows(plan.replacement),rows(rendered)))return false
  const sourceAst=readBlockNodes(expected,plan.baseRevision,render),viewAst=readBlockNodes(view,plan.baseRevision,render)
  return !!sourceAst&&!!viewAst&&equal(sourceAst,viewAst)
+}
+
+// A clear-format command is an exact, revision-owned paragraph edit.
+// Reconstruct only simple inline nodes from the pinned AST, and require the
+// reconstructed source to match the actual Markdown before touching it.
+// Unknown markup, media, containers and ambiguous delimiters fail closed.
+type ClearNode={raw:string;text:string;open:string;close:string;children:ClearNode[];mark:string}
+function clearNode(n:AstJsonObject):ClearNode|undefined{
+ const c=kids(n),data=(v:AstJsonObject)=>typeof v.Data==='string'?v.Data:undefined
+ if(n.Type==='NodeText'&&typeof n.Data==='string'&&!/[\r\n]/.test(n.Data))return {raw:n.Data,text:n.Data,open:'',close:'',children:[],mark:''}
+ let open:string|undefined,close:string|undefined,inner:ClearNode[]=[]
+ if(['NodeStrong','NodeEmphasis','NodeStrikethrough'].includes(String(n.Type))){
+  if(c.length<3)return
+  open=data(c[0]);close=data(c.at(-1)!)
+  if(!open||!close||open!==close||!/^([*_]{1,2}|~{1,2})$/.test(open))return
+  for(const child of c.slice(1,-1)){const v=clearNode(child);if(!v)return;inner.push(v)}
+ }else if(n.Type==='NodeCodeSpan'&&c.length===3&&c[1].Type==='NodeCodeSpanContent'){
+  open=data(c[0]);close=data(c[2]);const text=data(c[1])
+  if(!open||open!==close||!text||/[\r\n]/.test(text))return
+  inner=[{raw:text,text,open:'',close:'',children:[],mark:''}]
+ }else if(n.Type==='NodeLink'&&c.length===6&&c[0].Type==='NodeOpenBracket'&&c[1].Type==='NodeLinkText'&&c[4].Type==='NodeLinkDest'){
+  const text=data(c[1]);if(!text||c.some(x=>data(x)===undefined)||/[\r\n]/.test(text))return
+  open=data(c[0]);close=c.slice(2).map(x=>data(x)).join('')
+  inner=[{raw:text,text,open:'',close:'',children:[],mark:''}]
+ }else return
+ if(open===undefined||close===undefined)return
+ return {raw:open+inner.map(x=>x.raw).join('')+close,text:inner.map(x=>x.text).join(''),open,close,children:inner,mark:String(n.Type)+':'+open+':'+close}
+}
+function clearNodes(n:AstJsonObject):ClearNode[]|undefined{
+ if(n.Type!=='NodeParagraph')return
+ const out:ClearNode[]=[]
+ for(const c of kids(n)){const item=clearNode(c);if(!item)return;out.push(item)}
+ return out
+}
+function clearSignature(list:ClearNode[],path:string[]=[],out:{char:string;marks:string[]}[]=[]){
+ for(const n of list){if(n.mark)clearSignature(n.children,[...path,n.mark],out)
+ else for(let j=0;j<n.text.length;j++)out.push({char:n.text[j],marks:path})}
+ return out
+}
+function clearSlice(list:ClearNode[],a:number,b:number,plain:boolean):string{
+ let at=0,out=''
+ for(const n of list){
+  const x=Math.max(0,a-at),y=Math.min(n.text.length,b-at);at+=n.text.length
+  if(x>=y)continue
+  if(!plain&&x===0&&y===n.text.length){out+=n.raw;continue}
+  if(!n.mark)out+=n.text.slice(x,y)
+  else if(plain)out+=n.text.slice(x,y)
+  else out+=n.open+clearSlice(n.children,x,y,false)+n.close
+ }
+ return out
+}
+// Map source offsets to visible UTF-16 positions without searching for labels.
+function clearOffsets(list:ClearNode[],a:number,b:number){
+ let raw=0,visible=0,start:number|undefined,end:number|undefined
+ const walk=(xs:ClearNode[])=>{for(const x of xs){
+  if(x.mark){raw+=x.open.length;walk(x.children);raw+=x.close.length}
+  else{for(let i=0;i<x.text.length;i++){if(raw>=a&&raw<b){start??=visible;end=visible+1}raw++;visible++}}
+ }}
+ walk(list);return start===undefined||end===undefined?undefined:{start,end}
+}
+export function selectionClearFormat(m:BlockModel,index:number,pick:Pick,render:RenderAstJson,observed?:string):Conversion|undefined{
+ const blocks=blockWitnesses(m),block=m.blocks[index],node=blocks?.[index]
+ if(!blocks||!block||!node||block.protected)return
+ const list=clearNodes(node);if(!list)return
+ const raw=m.source.slice(block.start,block.end),text=list.map(x=>x.text).join('')
+ if(list.map(x=>x.raw).join('')!==raw||text.length>4096)return
+ const range=observed===undefined?clearOffsets(list,pick.start-block.start,pick.end-block.start):observed===text?pick:undefined
+ if(!range)return
+ const {start,end}=range
+ if(start<0||end>text.length||start>=end||!boundary(text,start)||!boundary(text,end))return
+ const sig=clearSignature(list)
+ if(!sig.slice(start,end).some(x=>x.marks.length))return
+ const replacement=clearSlice(list,0,start,false)+clearSlice(list,start,end,true)+clearSlice(list,end,text.length,false)
+ const plan=newEdit(m,block.start,block.end,replacement),after=nodesOf(plan,render)
+ if(!after||!sameOutside(blocks,after,index,index))return
+ const next=clearNodes(after[index]);if(!next)return
+ const expected=sig.map((v,i)=>i>=start&&i<end?{char:v.char,marks:[]}:v)
+ if(!equal(clearSignature(next),expected))return
+ return {id:'clear',label:'清除格式',plan}
 }

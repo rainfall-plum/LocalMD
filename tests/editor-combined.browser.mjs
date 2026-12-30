@@ -88,12 +88,14 @@ try{
       const svg=button.querySelector('svg'), bold=document.querySelector('.vditor-toolbar button[data-type=bold]')
       const b=button.getBoundingClientRect(),g=svg.getBoundingClientRect(),peer=bold.getBoundingClientRect()
       return {size:[g.width,g.height],touch:[b.width,b.height],peer:[peer.width,peer.height],
-        peerIcon:bold.querySelector('svg').getBoundingClientRect().width,hidden:svg.getAttribute('aria-hidden'),
+        peerIcon:bold.querySelector('svg').getBoundingClientRect().width,
+        nativeIcon:document.querySelector('.vditor-toolbar button[data-type=undo] svg').getBoundingClientRect().width,hidden:svg.getAttribute('aria-hidden'),
         centered:Math.abs(g.x+g.width/2-b.x-b.width/2)<1&&Math.abs(g.y+g.height/2-b.y-b.height/2)<1,ink:svg.getBBox().width}
     })
-    assert.deepEqual(glyph.size,[20,20],'fold insertion icon has a larger glyph box')
-    assert.deepEqual(glyph.touch,glyph.peer,'enlarging the glyph preserves the original control size')
-    assert.equal(glyph.peerIcon,14,'enlarging the fold glyph does not enlarge other toolbar icons')
+    assert.deepEqual(glyph.size,[20,20],'fold insertion uses the 20px toolbar glyph')
+    assert.deepEqual(glyph.touch,glyph.peer,'the two actions have matching hit areas')
+    assert.equal(glyph.peerIcon,20,'shared fold and bold artwork uses the same 20px box')
+    assert.equal(glyph.nativeIcon,14,'unmapped native sprite size remains unchanged')
     assert.ok(glyph.centered&&glyph.ink>=15&&glyph.hidden==='true',JSON.stringify(glyph))
     if(out)await f.locator('.vditor-toolbar').screenshot({path:path.join(out,'fold-toolbar-'+width+'-'+theme+'.png'),animations:'disabled'})
     await foldTool.click()

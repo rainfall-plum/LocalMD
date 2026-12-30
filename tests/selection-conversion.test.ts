@@ -2,7 +2,7 @@
 import {createRequire} from 'node:module'
 import {describe,it,expect} from 'vitest'
 import {buildBlockModel} from '../editor/block-model'
-import {selectionConversions,selectionBlockTypes,proveSelectionFoldProjection} from '../editor/selection-conversion'
+import {selectionConversions,selectionBlockTypes,proveSelectionFoldProjection,selectionClearFormat} from '../editor/selection-conversion'
 const req=createRequire(import.meta.url);req('vditor/dist/js/lute/lute.min.js')
 const lute=(globalThis as unknown as {Lute:{New:()=>{RenderJSON:(s:string)=>string}}}).Lute.New()
 const render=(s:string)=>lute.RenderJSON(s)
@@ -109,5 +109,25 @@ describe('contextual source conversion',()=>{
  })
  it('does not split a surrogate pair or infer a stale selection',()=>{
   const s='😀 end';for(const [a,b] of [[1,3],[-1,2],[5,4],[0,127]])expect(actions(s,a,b)).toEqual([])
+ })
+})
+
+describe('clear formatting shortcuts',()=>{
+ const plan=(source:string,start:number,end:number,visible?:string)=>{
+  const r=buildBlockModel(source,3,render);if(!r.ok)return
+  return selectionClearFormat(r.model,0,{start,end},render,visible)?.plan.expectedText
+ }
+ it('removes bold, italic, strike, code and a simple link without discarding their visible text',()=>{
+  const md='**Bold** _italic_ ~~strike~~ `code` [link](https://example.com)'
+  expect(plan(md,0,md.length)).toBe('Bold italic strike code link')
+ })
+ it('clears only the selected word within an emphasized span and preserves other blocks',()=>{
+  const md='**Alpha** **Beta** **Gamma**\n\nTail'
+  expect(plan(md,6,10,'Alpha Beta Gamma')).toBe('**Alpha** Beta **Gamma**\n\nTail')
+ })
+ it('does not remove unselected or protected content',()=>{
+  expect(plan('plain text',0,5)).toBeUndefined()
+  expect(plan('![pic](file.png)',0,16)).toBeUndefined()
+  expect(plan('**Alpha**',0,5,'Different')).toBeUndefined()
  })
 })

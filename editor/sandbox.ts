@@ -1,5 +1,6 @@
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
 import {installSelectionToolbar} from './selection-context-menu'
+import {selectionIcon,type SelectionIcon} from './selection-icons'
 import {proveSelectionFoldProjection} from './selection-conversion'
 import {proveBlockMoveProjection,proveParagraphGapProjection} from './block-gap-proof'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
@@ -1215,6 +1216,13 @@ function upload(files:File[],prepare?:()=>Promise<PictureFragment|undefined>) {
 }
 
 
+// Supply only artwork; Vditor merges options by command name, preserving its
+// built-in key bindings, prefixes, suffixes and native event handlers.
+const editorToolbarGlyphs:Readonly<Partial<Record<string,SelectionIcon>>>={
+  bold:'bold',italic:'italic',strike:'strike',link:'link','inline-code':'inline-code',
+  list:'bullet','ordered-list':'ordered',check:'task','lmd-fold':'fold',quote:'quote',
+  code:'fence',table:'table',
+}
 function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=false) {
   const nextAuthority=historyAuthorityFrom(state.history),domainChanged=nextAuthority?.domain!==historyAuthority?.domain
   if(historyReplay&&domainChanged&&state.value!==undefined){
@@ -1329,7 +1337,10 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
       const v=editor!.vditor.lute
       return preserveFold(mode==='ir'?v.VditorIRDOM2Md(markup):v.VditorDOM2Md(markup))
     },flush)}},'quote',
-      '|','inline-code','code','link','upload','table','line'],
+      '|','inline-code','code','link','upload','table','line'].map(item=>{
+      const name=typeof item==='string'?item:item.name,glyph=editorToolbarGlyphs[name]
+      return glyph?{...(typeof item==='string'?{name}:item),icon:selectionIcon(glyph).outerHTML}:item
+    }),
     toolbarConfig: {pin:true}, resize:{enable:false}, upload:{handler: files => upload(Array.from(files)), accept:'image/png,image/jpeg,image/gif,image/webp'},
     preview:{maxWidth:850, mode:'both', delay:130, actions:[], hljs:{enable:true},
       // Restoring the textarea can fire scroll before the first preview has any

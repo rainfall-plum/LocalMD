@@ -78,6 +78,25 @@ try{
   await match(after);await page.keyboard.press('Control+z');await match(before);await page.keyboard.press('Control+y');await match(after)
  }
  let count=0
+ // All ten actions fit exactly two rows; the four direct conversion shortcuts
+ // use the same revision-checked editing transaction (and one undo step).
+ for(const mode of ['wysiwyg','ir','sv']){
+  const pane=getPane(mode)
+  for(const [id,md,expected] of [['clear','**Hello**','Hello'],['fold','Hello','- `lmd:toggle` 折叠标题\n\n  Hello'],['ordered','Hello','1. Hello'],['bullet','Hello','- Hello']]){
+   await mount(mode,md);await pane.waitFor()
+   if(mode==='sv'){await pane.focus();await page.keyboard.press('Control+a')}
+   else if(id==='clear'&&mode==='ir'){await pane.locator('p').first().click();await page.keyboard.press('Home');await page.keyboard.press('Shift+End')}
+   else await openSelection(pane.locator('p').first(),pane.locator('p').first())
+   await toolbar.waitFor({state:'visible'})
+   const layout=await toolbar.locator('.lmd-selection-actions button').evaluateAll(bs=>bs.map(b=>{const r=b.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}))
+   assert.equal(layout.length,10)
+   assert.ok(layout.slice(0,5).every(x=>x[1]===layout[0][1])&&layout.slice(5).every(x=>x[1]===layout[5][1])&&layout[5][1]>layout[0][1])
+   assert.equal(new Set(layout.slice(0,5).map(x=>x[0])).size,5)
+   await toolbar.locator('[data-quick-convert="'+id+'"]').click()
+   await checkUndo(md,expected)
+   console.log('PASS',++count,mode,'direct shortcut',id,'2x5, exact edit and undo/redo')
+  }
+ }
  for(const mode of ['wysiwyg','ir']){
   const pane=getPane(mode)
   const cases=[
@@ -357,17 +376,17 @@ try{
   })
   assert.ok(layout.width>=180&&layout.width<=220)
   assert.ok(layout.row.width>=layout.width-16)
-  assert.equal(layout.buttons.length,6)
-  assert.ok(layout.buttons.slice(0,3).every(b=>b.y===layout.buttons[0].y))
-  assert.ok(layout.buttons.slice(3).every(b=>b.y===layout.buttons[3].y))
-  assert.ok(layout.buttons[3].y>=layout.buttons[0].y+layout.buttons[0].h)
-  assert.ok(layout.buttons.every(b=>b.w===32&&b.h===28))
+  assert.equal(layout.buttons.length,10)
+  assert.ok(layout.buttons.slice(0,5).every(b=>b.y===layout.buttons[0].y))
+  assert.ok(layout.buttons.slice(5).every(b=>b.y===layout.buttons[5].y))
+  assert.ok(layout.buttons[5].y>=layout.buttons[0].y+layout.buttons[0].h)
+  assert.ok(layout.buttons.every(b=>b.w===34&&b.h===32))
   const icons=await toolbar.locator('.lmd-selection-actions button').evaluateAll(buttons=>buttons.map(b=>{
    const svg=b.querySelector('svg.lmd-selection-glyph'),r=svg?.getBoundingClientRect()
-   return {size:r&&[r.width,r.height],hidden:svg?.getAttribute('aria-hidden'),stroke:svg?.getAttribute('stroke'),path:svg?.querySelector('path')?.getAttribute('d')}
+   return {size:r&&[r.width,r.height],hidden:svg?.getAttribute('aria-hidden'),stroke:svg?.getAttribute('stroke'),path:svg ? Array.from(svg.querySelectorAll('path'),p=>p.getAttribute('d')).join('|') : undefined}
   }))
-  assert.ok(icons.every(i=>i.size?.[0]===19&&i.size?.[1]===19&&i.hidden==='true'&&i.stroke==='currentColor'&&i.path))
-  assert.equal(new Set(icons.map(i=>i.path)).size,6)
+  assert.ok(icons.every(i=>i.size?.[0]===20&&i.size?.[1]===20&&i.hidden==='true'&&i.stroke==='currentColor'&&i.path))
+  assert.equal(new Set(icons.map(i=>i.path)).size,10)
 
   assert.equal(layout.focus,true);assert.equal(layout.typeLabel,'普通文本')
   await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
@@ -430,8 +449,8 @@ try{
  await toolbar.waitFor({state:'visible'})
  const bold=toolbar.locator('[data-format="bold"]')
  assert.equal(await bold.getAttribute('aria-pressed'),'true')
- assert.equal(await bold.evaluate(el=>getComputedStyle(el).color),'rgb(121, 186, 248)')
- assert.equal(await toolbar.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(32, 32, 30)')
+ assert.equal(await bold.evaluate(el=>getComputedStyle(el).color),'rgb(125, 186, 255)')
+ assert.equal(await toolbar.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(41, 41, 39)')
  await page.keyboard.press('Escape');assert.equal(await toolbar.isVisible(),false)
  assert.equal(await value(),'Alpha **Beta** Gamma')
  console.log('PASS',++count,'dark palette, real bold state, blue active icon, unchanged source')
