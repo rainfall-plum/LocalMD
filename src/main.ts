@@ -6,6 +6,7 @@ import {mkdirSync,existsSync,readFileSync,writeFileSync,renameSync,rmSync} from 
 import {setTimeout as pause} from 'node:timers/promises'
 import path from 'node:path'
 import {createServer} from './server.js'
+import {runAgentSearch} from './agent-search-client.js'
 import {openWindowsBrowserGrants} from './browser-grants.js'
 import {browserTarget,launchAuthorizedBrowser,type LaunchTarget} from './windows-browser-launch.js'
 import {showBrowserAuthorization} from './windows-browser-authorization.js'
@@ -89,6 +90,11 @@ async function controlExisting(target:LaunchTarget){
   }
 }
 async function main(){
+  if(process.argv.includes('--agent-search')){
+    try{await runAgentSearch(pipe,key())}
+    catch(e){const code=(e as {code?:string}).code;console.log(JSON.stringify({code:code??'UNAVAILABLE',message:['AGENT_DISABLED','BAD_REQUEST','TOO_LARGE','UNAVAILABLE'].includes(code??'')?(e as Error).message:'无法完成本机检索。'}));process.exitCode=1}
+    return
+  }
   const target=action==='open'?browserTarget(process.argv.slice(2)):'default'
   if(await controlExisting(target))return
   if(action!=='open'){
@@ -112,7 +118,7 @@ async function main(){
     void readControlFrame(socket).then(async line=>{
       const [credential,command,...extra]=line.split(' ')
       const legacy=command==='open'||command==='stop'
-      if(credential!==token||extra.length||!['open','stop','open2','open-edge2','open-chrome2','authorize2','stop2','status2'].includes(command??'')){
+      if(credential!==token||extra.length||!['open','stop','open2','open-edge2','open-chrome2','authorize2','agent-search2','stop2','status2'].includes(command??'')){
         log?.record('control.rejected',{reason:'invalid'})
         socket.end(legacy?'error':'denied\n');return
       }
@@ -120,6 +126,11 @@ async function main(){
       if(phase==='stopping'&&command!=='stop2'&&command!=='stop'){socket.end(legacy?'error':'stopping\n');return}
       // Request per-browser authorization only from the existing private owner
       // channel. The launcher presents the ticket locally, never over HTTP.
+      if(command==='agent-search2'){
+        if(!cfg.agentSearch?.enabled){socket.end('search-disabled\n');return}
+        const grant=server!.issueSearchGrant()
+        socket.end(grant?'search '+cfg.server.port+' '+grant+'\n':'denied\n');return
+      }
       if(command==='authorize2'){
         socket.end('ticket '+server!.ticket()+'\n');return
       }

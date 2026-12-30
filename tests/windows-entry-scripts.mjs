@@ -70,12 +70,20 @@ function cleanAt(ownRoot){
 try{
   await mkdir(notes)
   await writeFile(note,body)
-  const config=stringify({roots:[{id:'fixture',path:notes,access:'edit'}],server:{port},storage:{stateDir:path.join(dir,'state'),imageDir:path.join(dir,'images')},lan:{sharesFile:path.join(dir,'shares.yaml')},plantuml:{enabled:false}})
+  const config=stringify({agentSearch:{enabled:true},roots:[{id:'fixture',path:notes,access:'edit'}],server:{port},storage:{stateDir:path.join(dir,'state'),imageDir:path.join(dir,'images')},lan:{sharesFile:path.join(dir,'shares.yaml')},plantuml:{enabled:false}})
   await writeFile(cfg,config)
   await expect(bat('status'),3,'status before start')
   const first=bat('start',['-NoBrowser'])
   await ready(first)
   await expect(bat('status'),0,'status when live')
+  // Use the actual local-Agent entry point and the profile's private IPC, not
+  // an injected browser session, production notes or credentials in argv.
+  const search=launch(quote('{"q":"synthetic","whole":true}')+' | & '+quote(process.execPath)+' '+quote(path.join(root,'dist','server','main.js'))+' --agent-search; exit $LASTEXITCODE')
+  const answer=JSON.parse((await expect(search,0,'local Agent search CLI')).output.trim().split(/\r?\n/).find(line=>line.startsWith('{'))??'{}')
+  assert.equal(answer.returned,1)
+  assert.equal(answer.documents[0].hits[0].match,'synthetic')
+  assert.equal(answer.documents[0].hits[0].line,3)
+  assert.ok(!('bearer' in answer)&&!('token' in answer))
   await expect(bat('start',['-NoBrowser']),0,'repeated start')
   assert.equal(first.done,false,'repeated start must keep original service')
   // Running setup against an active fixture must fail before invoking npm ci.

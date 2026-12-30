@@ -47,7 +47,33 @@ export function fitSuggestion(hint:HTMLElement,editor:HTMLElement,y:number,lineH
 
 // One Vditor surface per sandbox. Its delayed toolbar refresh can fire after
 // a host dialog already took focus (especially following a touch edit).
-let focusLeftEditor=false
+let focusLeftEditor=false, automatic=true
+const propertyPanel='.vditor-wysiwyg > .vditor-panel--none[data-top]'
+const propertyTarget=new WeakMap<HTMLElement,HTMLElement>()
+let requested:WeakRef<HTMLElement>|undefined
+function focusProperty(panel:HTMLElement,target:HTMLElement){
+  // Use the existing native property controls, never recreate the input
+  // or change the editing selection on a simple click.
+  const control=panel.querySelector<HTMLElement>('button.lmd-code-rule')??panel.querySelector<HTMLInputElement>('input.vditor-input')
+  if(!control)return
+  panel.style.display='block';anchorPanel(panel,target);control.focus({preventScroll:true})
+  if(control instanceof HTMLInputElement)control.select()
+}
+function presentProperty(panel:HTMLElement,target:HTMLElement){
+  if(automatic){anchorPanel(panel,target);return}
+  propertyTarget.set(panel,target)
+  if(requested?.deref()===target&&target.contains(getSelection()?.focusNode??null)){
+    requested=undefined;focusProperty(panel,target);return
+  }
+  // Native toolbar commands open the link form and focus its field in the
+  // same event. Ordinary clicks leave focus in the editing surface. Decide
+  // before paint, without hiding fields before explicit commands focus them.
+  queueMicrotask(()=>{
+    if(automatic||!panel.isConnected||propertyTarget.get(panel)!==target)return
+    if(!focusLeftEditor&&panel.contains(document.activeElement))anchorPanel(panel,target)
+    else panel.style.display='none'
+  })
+}
 export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, notify?:()=>void) {
   if(focusLeftEditor){panel.style.display='none';return}
   const type=target.dataset.type||''
@@ -125,7 +151,7 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, noti
   actions.forEach(nameButton)
   if(kind==='table' && notify)bindTableMoves(panel,target,notify)
   panel.toggleAttribute('data-lmd-action-strip',actions.length>0 && !panel.querySelector('input,select,textarea'))
-  anchorPanel(panel,target)
+  presentProperty(panel,target)
 }
 
 /** Adapt keyboard access without reimplementing Vditor's heading commands. */
@@ -335,6 +361,13 @@ function installHeadingKeyboard(root:HTMLElement, runHeading:(action:HeadingActi
 
 export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:KeyboardEvent)=>boolean,runHeading:(action:HeadingAction)=>void) {
   const headingKeyboard=installHeadingKeyboard(root,runHeading)
+  function setAutomatic(enabled:boolean){
+    if(automatic===enabled)return
+    automatic=enabled;requested=undefined
+    const panel=root.querySelector<HTMLElement>(propertyPanel)
+    if(!enabled&&panel)panel.style.display='none'
+  }
+  root.addEventListener('pointerdown',()=>{requested=undefined},true)
   // Chromium can collapse clicks on a narrow superscript just outside it.
   // Keep an ordinary, collapsed click on the actual footnote inside the mark.
   root.addEventListener('click',e=>{
@@ -351,7 +384,7 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
   // Dismiss only Vditor-owned transient chrome, not Markdown, undo or selection.
   window.addEventListener('focus',()=>{focusLeftEditor=false})
   window.addEventListener('blur',()=>{
-    focusLeftEditor=true
+    focusLeftEditor=true;requested=undefined
     for(const popup of root.querySelectorAll<HTMLElement>(':scope > .vditor-content > .vditor-wysiwyg > .vditor-panel--none, :scope > .vditor-content > .vditor-hint, :scope > .vditor-toolbar .vditor-hint')){
       if(popup.style.display==='block')popup.style.display='none'
     }
@@ -397,6 +430,18 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
     if(!(e.target instanceof Element)||!e.target.closest('.vditor-wysiwyg .vditor-reset'))return
     const selection=getSelection()?.anchorNode
     const anchor=selection instanceof Element?selection:selection?.parentElement
+    if(!automatic){
+      const target=anchor?.closest<HTMLElement>('h1,h2,h3,h4,h5,h6,a,[data-type=code-block],[data-type=footnotes-ref],[data-type=link-ref]')
+      const pane=target?.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
+      if(!target||!pane?.isContentEditable||root.classList.contains('locked'))return
+      // Do not let Vditor use fields for the previous block during its
+      // debounced toolbar refresh. Only open controls for this exact target.
+      e.preventDefault();e.stopImmediatePropagation()
+      const panel=root.querySelector<HTMLElement>(propertyPanel)
+      if(panel&&propertyTarget.get(panel)===target){requested=undefined;focusProperty(panel,target)}
+      else requested=new WeakRef(target)
+      return
+    }
     if(!anchor?.closest('[data-type="code-block"]'))return
     const trigger=root.querySelector<HTMLButtonElement>('[data-lmd-title="代码块设置"] button.lmd-code-rule')
     if(!trigger||!trigger.getClientRects().length)return
@@ -417,5 +462,5 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
     headingKeyboard.reset()
     menu.style.display='none'
   },true)
-  return {decorate,updateHeadingOptions:headingKeyboard.update}
+  return {decorate,setAutomatic,updateHeadingOptions:headingKeyboard.update}
 }

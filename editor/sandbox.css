@@ -498,3 +498,9 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
   .lmd-block-option[aria-selected=true]{outline:1px solid Highlight;outline-offset:-1px}
   ::highlight(lmd-selected-blocks){background-color:Highlight;color:HighlightText}
 }
+
+/* Contextual transformations stay outside the editable and copyable DOM. */
+.lmd-selection-menu:not([hidden]){position:fixed;z-index:10000;display:grid;gap:2px;max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);overflow:auto;padding:5px;border:1px solid var(--border-subtle);border-radius:7px;background:var(--bg-primary);color:var(--text-primary);box-shadow:var(--shadow-popup);font:13px/1.45 system-ui,sans-serif}
+.lmd-selection-menu button{display:flex;align-items:center;gap:10px;padding:6px 10px;border:0;border-radius:4px;background:none;color:inherit;text-align:left;font:inherit;cursor:pointer}
+.lmd-selection-menu button:hover,.lmd-selection-menu button:focus-visible{background:var(--bg-hover);outline:none}
+.lmd-selection-menu button span{width:1.35em;text-align:center;color:var(--text-muted);font:600 12px/1 ui-monospace,monospace}

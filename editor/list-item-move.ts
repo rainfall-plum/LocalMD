@@ -8,7 +8,7 @@ const children=(n:AstJsonObject)=>Array.isArray(n.Children)?n.Children as AstJso
 const styleRx=/ <!-- localmd:ol:[1ai] -->$/
 const header=/^( *)([-+*]|\d{1,9}[.)])( {1,4})(?=\S|$)/
 const markerStyle=/<!-- localmd:ol:[1ai] -->/g
-function map(root:AstJsonObject,raw:string):Group|undefined{
+export function mapListSource(root:AstJsonObject,raw:string):Group|undefined{
   // Fence/HTML/reference content may contain list-looking lines. Until those
   // source spans have independent witnesses, keep their owner intact.
   if(/\r(?!\n)|\t|\0|(?:`{3,}|~{3,})|<(?!\!-- localmd:ol:[1ai] -->)/.test(raw))return
@@ -87,7 +87,7 @@ export function planListItemMove(model:BlockModel,root:number,path:readonly numb
   if(!witness||!b||node?.Type!=='NodeList'||!b.movable||!Number.isSafeInteger(from)||!Number.isSafeInteger(before))return
   // Reordering headings inside lists could retarget their outline aliases.
   if(/"Type":"NodeHeading"/.test(JSON.stringify(node)))return
-  const raw=model.source.slice(b.start,b.end),tree=map(node,raw),g=tree&&select(tree,path)
+  const raw=model.source.slice(b.start,b.end),tree=mapListSource(node,raw),g=tree&&select(tree,path)
   if(!g||from<0||from>=g.items.length||before<0||before>g.items.length||before===from||before===from+1)return
   const order=g.items.map((_,i)=>i);order.splice(from,1);order.splice(before>from?before-1:before,0,from)
   const first=g.items[0],last=g.items.at(-1)!,ordered=/^\d/.test(first.marker)
@@ -150,7 +150,7 @@ export function planListItemMove(model:BlockModel,root:number,path:readonly numb
  */
 export function proveListMarkerProjection(raw:string,view:string,old:AstJsonObject,next:AstJsonObject):boolean{
   if(old.Type!=='NodeList'||next.Type!=='NodeList')return false
-  const a=map(old,raw),b=map(next,view)
+  const a=mapListSource(old,raw),b=mapListSource(next,view)
   if(!a||!b)return false
   const lines=(s:string)=>s.split('\n').map(line=>{
     if(!line.trim())return {blank:line}

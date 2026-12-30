@@ -178,6 +178,14 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
       <Choice id={id} value={ws.nestedOrderedMarkers} options={nestedOrderedOptions} describedBy={id+'-help'}
         set={(v,label)=>change(key,ws.setNestedOrderedMarkers(v),'子级有序列表编号：'+label)}/>
     </div>
+    if(item.id==='autoContextPanel')return <div className="settings-row" key={key} data-setting={key}>
+      <div className="settings-conversion-label"><label className="settings-row-label" htmlFor={id}>{item.label}</label>
+        <span className="settings-conversion-help" id={id+'-help'}>在所见即所得中，点击正文块时显示上移、下移及属性设置。不影响块拖动。</span></div>
+      <button type="button" id={id} className="settings-switch" role="switch" aria-checked={ws.autoContextPanel}
+        aria-describedby={id+'-help'} onClick={()=>change(key,ws.setAutoContextPanel(!ws.autoContextPanel),'块属性窗设置')}>
+        <span className="settings-switch-track" aria-hidden="true"/>
+      </button>
+    </div>
     if(item.id==='blockEditing')return <div className="settings-row" key={key} data-setting={key}>
       <div className="settings-conversion-label"><label className="settings-row-label" htmlFor={id}>{item.label}</label>
         <span className="settings-conversion-help" id={id+'-help'}>选取整块内容后，可移动、复制或转换。此开关不会修改文档。</span></div>

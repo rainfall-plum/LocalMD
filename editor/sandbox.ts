@@ -1,4 +1,5 @@
-import {installBlockControls} from './block-controls'
+import {installBlockControls,type BlockControlsOwner} from './block-controls'
+import {installSelectionContextMenu} from './selection-context-menu'
 import {proveBlockMoveProjection,proveParagraphGapProjection} from './block-gap-proof'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
 import {normalizeTaskHome} from './list-keyboard'
@@ -826,7 +827,7 @@ function blockProjection<T>(read:()=>T):T|undefined{
   catch{return}
   finally{emptyTaskProofFailed=task;emptyTaskSerializationUnsafe=serial}
 }
-const blockControls=installBlockControls(root,{
+const blockHost:BlockControlsOwner={
   current:blockEditable,visible:()=>historyEditable()&&!navigationHold&&!!historyAuthority,pane:()=>editor?.vditor[mode]?.element,
   notice:message=>editor?.tip(message,3300),
   sample(){
@@ -880,7 +881,7 @@ const blockControls=installBlockControls(root,{
       }))return i
     }
   },
-  apply(owner,plan){
+  apply(owner,plan,scope){
     if(!editor||!blockEditable()||source!==plan.baseText||sourceRevision!==plan.baseRevision||
       epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||owner.pane!==editor.vditor[mode]?.element)return false
     const current=editor,v=current.vditor,pane=owner.pane,prior=source,next=plan.expectedText
@@ -915,7 +916,7 @@ const blockControls=installBlockControls(root,{
       return {tables,folds}
     }
     if(mode!=='sv'){
-      if(formattedMove&&(plan.operation!=='move'||seen!==prior||tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
+      if(formattedMove&&((plan.operation!=='move'&&scope!=='selected-content')||seen!==prior||tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
       const projected=blockProjection(()=>{
         const html=mode==='ir'?v.lute.Md2VditorIRDOM(next):v.lute.Md2VditorDOM(next)
         const md=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
@@ -1000,7 +1001,9 @@ const blockControls=installBlockControls(root,{
       return false
     }
   }
-})
+}
+const blockControls=installBlockControls(root,blockHost)
+const selectionContext=installSelectionContextMenu(root,blockHost)
 // Forward only a real native clipboard gesture and the current authority.
 // The owner cancels its older conversion without modifying native copy,
 // selection, editor input, or history.
@@ -1011,6 +1014,7 @@ window.addEventListener('copy',e=>blockControls.copyTo(e),true)
 function permissions() {
   if (!editor) return
   blockControls.sync()
+  selectionContext.close()
   if (readOnly || blocked || historyReplay || reading) clearPasteNotice()
   if (readOnly || blocked || historyReplay) {
     editor.disabled()
@@ -1439,6 +1443,8 @@ window.addEventListener('message', e => {
         if(headingBaseline?.rev!==data.rev||headingBaseline?.text!==data.text)headingBaselineCache.baseline=undefined
         headingBaseline={rev:data.rev,text:data.text}
       }
+    }else if(data.type==='autoContextPanel'){
+      nativePopovers.setAutomatic(data.enabled!==false)
     }else if(data.type==='blockOptions'){
       blockControls.setEnabled(data.enabled===true)
     }else if(data.type==='headingOptions'){

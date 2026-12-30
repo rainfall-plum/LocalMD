@@ -11,7 +11,7 @@ export type BlockControlsOwner={
   current:()=>boolean; visible:()=>boolean; sample:()=>Owner|undefined
   pane:()=>HTMLElement|undefined
   index:(node:Element,model:BlockModel)=>number|undefined
-  apply:(owner:Owner,plan:Plan)=>boolean
+  apply:(owner:Owner,plan:Plan,scope?:'selected-content')=>boolean
   notice:(text:string)=>void
 }
 function button(label:string,caption=label){

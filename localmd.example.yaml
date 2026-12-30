@@ -19,6 +19,8 @@ scan:
   settleMs: 500
   reconcileSeconds: 30
   openCheckSeconds: 3
+agentSearch:
+  enabled: false  # 仅同一 Windows 账户的本地 Agent 可查询已保存文档；启用后需重启。
 server:
   port: 17680  # 固定绑定 127.0.0.1，不能配置对外监听
 # 访客与编辑服务独立。名单缺失或 enabled: false 时，不监听局域网。

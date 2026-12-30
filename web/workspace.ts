@@ -257,6 +257,13 @@ class Workspace {
     this.update()
     return persisted
   }
+  autoContextPanel = readPref('autoContextPanel',true,asBool)
+  setAutoContextPanel(value:boolean){
+    this.autoContextPanel=value
+    const persisted=tryWritePref('autoContextPanel',value)
+    this.update()
+    return persisted
+  }
   blockEditing = readPref('blockEditing',false,asBool)
   setBlockEditing(value:boolean){
     this.blockEditing=value

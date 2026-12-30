@@ -19,7 +19,8 @@ import { LanPolicy, allows } from './lan-policy.js'
 import { checkPath, checkRoot, durableCreate, fail, fileError, identity, inside, norm, stableRead, validName } from './storage/files.js'
 import type { Hit } from './contracts.js'
 import { createRecycleFiles, recyclePublicationUncertain, transferRecycleFile } from './storage/recycle.js'
-import safeRegex from 'safe-regex2'
+import {searchMatcher} from './search-matcher.js'
+import {registerAgentSearch} from './agent-search.js'
 
 type BackupState = 'present' | 'missing' | 'unavailable' | 'busy'
 const recycleToken = z.string().uuid()
@@ -170,6 +171,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   const generatedIndexes=registerGeneratedIndexes(app,cfg,files,locks)
   let cache:SearchCache|undefined
   app.addHook('onClose',async()=>cache?.close())
+  registerAgentSearch(app,files,()=>cache??=new SearchCache())
   const templates=path.resolve('templates/zh-CN')
   const bin=createRecycleFiles(cfg.storage.stateDir)
   app.get('/api/library/settings',async()=>({value:files.preferences()}))
@@ -290,16 +292,7 @@ export function registerLibrary(app:FastifyInstance,cfg:Config,files:Storage,loc
   })
   app.post('/api/library/search',async(req,reply)=>{
     const {q,prefix,caseSensitive,whole,regex}=query.parse(req.body)
-    const pattern=regex?q:q.replace(/[.*+?^$()|[\]\\]/g,'\\$&')
-    let match:RegExp
-    const flags=caseSensitive?'u':'iu'
-    try {
-      match=new RegExp(pattern,flags)
-      if(whole)match=new RegExp('(?<![\\p{L}\\p{N}_])(?:'+pattern+')(?![\\p{L}\\p{N}_])',flags)
-    }
-    catch {fail(400,'REGEX','无效的正则表达式。')}
-    // Syntax and complexity are separate checks; never run a rejected pattern.
-    if(regex && !safeRegex(q))fail(400,'REGEX','表达式过于复杂。')
+    const match=searchMatcher(q,regex,caseSensitive,whole)
     const hits:Hit[]=[]
     const index=cache??=new SearchCache()
     const engine=regex?regexWorker(match):undefined

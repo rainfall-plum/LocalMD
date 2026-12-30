@@ -25,8 +25,8 @@ export function readControlFrame(socket:Socket, acceptEOF=false):Promise<string>
   })
 }
 
-type Command='open'|'open-edge'|'open-chrome'|'authorize'|'stop'|'status'
-type Reply={kind:'ok';pid?:number}|{kind:'ticket';url:string}|{kind:'starting'|'stopping'|'denied'|'legacy-error'|'absent'|'browser-unavailable'}
+type Command='open'|'open-edge'|'open-chrome'|'authorize'|'stop'|'status'|'agent-search'
+type Reply={kind:'search';port:number;bearer:string}|{kind:'search-disabled'}|{kind:'ok';pid?:number}|{kind:'ticket';url:string}|{kind:'starting'|'stopping'|'denied'|'legacy-error'|'absent'|'browser-unavailable'}
 
 /** Accept only the existing one-time launch format, never an external or executable URL. */
 export function isLocalAuthorizationLink(value:string):boolean{
@@ -40,6 +40,11 @@ export async function controlRequest(pipe:string,token:string,command:Command,le
   const timer=setTimeout(()=>socket.destroy(Error('本机控制通道未及时响应')),3000)
   try{
     const answer=await readControlFrame(socket,true)
+    if(command==='agent-search'){
+      if(answer==='search-disabled')return {kind:'search-disabled'}
+      const grant=/^search ([1-9]\d{0,4}) ([-_A-Za-z0-9]{43})$/.exec(answer)
+      if(grant&&grant[0]===answer&&Number(grant[1])<=65535)return {kind:'search',port:Number(grant[1]),bearer:grant[2]}
+    }
     if(command==='authorize'&&answer.startsWith('ticket ')&&isLocalAuthorizationLink(answer.slice(7)))return {kind:'ticket',url:answer.slice(7)}
     if(answer==='ok')return {kind:'ok'}
     const match=/^ok ([1-9]\d{0,9})$/.exec(answer)

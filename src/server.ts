@@ -1,3 +1,4 @@
+import {agentSearchRoute,agentSearchGrants} from './agent-search.js'
 import { registerLibrary } from './library.js'
 import Fastify from 'fastify'
 import cookie from '@fastify/cookie'
@@ -26,6 +27,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
   const script=readFileSync(path.join(web,'editor.sha256'),'utf8').trim()
   if(!/^sha256-[A-Za-z0-9+/=]+$/.test(script))throw Error('编辑器哈希不完整，请重新构建')
   const framePolicy=common+"script-src '"+script+"'; style-src 'unsafe-inline'; img-src blob: data:; font-src data:; connect-src 'none'; frame-ancestors 'self'"
+  const agentGrants=agentSearchGrants(cfg.agentSearch?.enabled===true)
   const sessions=new Map<string,string>(), tickets=new Map<string,number>()
   const streams=new Map<ServerResponse,string>(),events:string[]=[]
   const instanceId=secret()
@@ -61,6 +63,15 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
       .header('Cache-Control','no-store')
     if(req.headers.host!==addr || (req.headers.origin && req.headers.origin!==origin))fail(403,'ORIGIN','仅允许本机同源访问')
     const route=req.routeOptions.url??''
+    if(route===agentSearchRoute && req.method==='POST'){
+      // This exception is for a single SEARCH-ONLY capability on the private
+      // loopback listener. It is never a browser session / CSRF substitute.
+      const peer=req.raw.socket.remoteAddress
+      if((peer!=='127.0.0.1'&&peer!=='::ffff:127.0.0.1')||req.headers.origin!==undefined||req.headers['sec-fetch-site']!==undefined)
+        fail(403,'AGENT_LOCAL','仅限本机非浏览器客户端。')
+      agentGrants.consume(req.headers.authorization)
+      return
+    }
     if(!route.startsWith('/api/'))return
     const writing=!['GET','HEAD'].includes(req.method)
     if(writing && req.headers.origin!==origin)fail(403,'ORIGIN','缺少有效来源')
@@ -214,7 +225,7 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
   registerLibrary(app,cfg,files,locks,cookieName,logDir,log)
   await files.start()
   return {
-    app,origin,
+    app,origin,issueSearchGrant:()=>agentGrants.issue(),
     startLan:()=>lan.start(),
     ticket(){
       for(const [k,v] of tickets)if(v<Date.now())tickets.delete(k)

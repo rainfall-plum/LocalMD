@@ -10,6 +10,7 @@ const schema = z.strictObject({
   schemaVersion:z.literal(1),
   roots:z.array(z.strictObject({id:str.regex(/^[\p{L}\d_-]{1,64}$/u),path:str,access:z.enum(['edit','read'])})).min(1),
   scan:z.strictObject({recursive:z.boolean(), extensions:z.array(z.enum(['.md','.markdown'])).min(1),excludeDirs:z.array(str), excludeFiles:z.array(documentExclusion).max(128).optional(), settleMs:num(),reconcileSeconds:num(86400),openCheckSeconds:num(86400)}),
+  agentSearch:z.strictObject({enabled:z.boolean()}).optional(),
   server:z.strictObject({port:num(65535)}),
   lan:z.strictObject({host:str.default('auto'),port:num(65535).default(17681),sharesFile:str.default('localmd-shares.yaml'),
     tls:z.strictObject({certFile:str,keyFile:str}).optional()}).optional(),

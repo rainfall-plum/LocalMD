@@ -14,7 +14,7 @@ export class SearchCache {
     this.db.exec("CREATE VIRTUAL TABLE content USING fts5(body, tokenize='trigram')")
   }
   close(){this.db.close()}
-  async text(files:Storage,id:string,query:string) {
+  async text(files:Storage,id:string,query:string,maxBytes?:number) {
     const old=this.stamps.get(id)
     if(old && Date.now()-old.at<60000 && await files.verifySearchSource(id,old.stamp) && this.stamps.get(id)===old){
       // Use a literal trigram candidate only for scripts with predictable folding.
@@ -22,7 +22,7 @@ export class SearchCache {
         !this.db.prepare('SELECT 1 FROM content WHERE rowid=? AND content MATCH ?').get(old.row,'"'+query+'"'))return ''
       return String(this.db.prepare('SELECT body FROM content WHERE rowid=?').get(old.row)?.body??'')
     }
-    const fresh=await files.searchRecord(id)
+    const fresh=await files.searchRecord(id,maxBytes)
     if(!fresh)return
     const size=fresh.text.length*2
     if(size<=512*1024){

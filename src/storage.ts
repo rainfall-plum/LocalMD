@@ -197,10 +197,11 @@ export class Storage {
     const verified=await this.livePublishedStamp(this.index.get(id))===stamp;
     return verified&&!this.managedIndex(id);
   }
-  async searchRecord(id:string) {
+  async searchRecord(id:string,byteLimit=this.maxBytes) {
     const item=this.index.get(id);
-    if(item.meta.size>this.maxBytes)return;
-    const disk=await this.current(item);
+    const maxBytes=Math.min(this.maxBytes,byteLimit);
+    if(item.meta.size>maxBytes)return;
+    const disk=await this.current(item,false,maxBytes);
     if(this.managedIndex(id,disk.stat))return;
     if(!disk.large) {
       const info=decode(disk.bytes,false);
@@ -237,8 +238,8 @@ export class Storage {
       await this.index.recheckWitness(item,stat);
     this.index.assertObservedFile(item,stat);
   }
-  private async current(item: Item, committedReplacement = false) {
-    const disk=await stableRead(item.root.path, item.filename, this.maxBytes, item.rootIdentity, this.index.checkResolvedDocument);
+  private async current(item: Item, committedReplacement = false, maxBytes=this.maxBytes) {
+    const disk=await stableRead(item.root.path, item.filename, maxBytes, item.rootIdentity, this.index.checkResolvedDocument);
     this.index.requireIdentity(item);
     if(!committedReplacement)await this.checkObserved(item,disk.stat);
     return disk;

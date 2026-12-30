@@ -1,0 +1,96 @@
+import {expect,it} from 'vitest'
+import {readFile,mkdtemp,mkdir,writeFile,stat,rm} from 'node:fs/promises'
+import {once} from 'node:events'
+import {createServer as listen} from 'node:net'
+import path from 'node:path'
+import {tmpdir} from 'node:os'
+import {parse} from 'yaml'
+import {agentSearchGrants,agentSearchRoute} from '../src/agent-search'
+import {scanAgentText} from '../src/agent-search-scan'
+import {searchMatcher} from '../src/search-matcher'
+import {createServer} from '../src/server'
+
+it('scopes grants by enabled instance, one use and expiry; allocation is bounded',()=>{
+  let t=100
+  const off=agentSearchGrants(false),a=agentSearchGrants(true,()=>t),b=agentSearchGrants(true)
+  expect(off.issue()).toBeUndefined()
+  expect(()=>off.consume(undefined)).toThrow()
+  const token=a.issue()!
+  expect(()=>b.consume('Bearer '+token)).toThrow()
+  a.consume('Bearer '+token);expect(()=>a.consume('Bearer '+token)).toThrow()
+  const later=a.issue()!;t+=30000;expect(()=>a.consume('Bearer '+later)).toThrow()
+  for(let i=0;i<64;i++)expect(a.issue()).toBeTruthy()
+  expect(a.issue()).toBeUndefined();t+=30001;expect(a.issue()).toBeTruthy()
+})
+it('classifies source, bounds context/matches, ignores zero-width matches and preserves Unicode',()=>{
+  const src='# alpha\n😀foobar foo foo\n~~~txt\n# NOT HEADING\nFoO\n~~~\n## beta\n'+'x'.repeat(100)+'\n'
+  const scan=(m:RegExp,section:'any'|'code'='any',ctx=0)=>scanAgentText(src,m,{limit:10,offset:0,section,context:ctx}).rows.map(v=>v.hit)
+  expect(scan(searchMatcher('foo',false,false,true)).map(h=>[h.line,h.column,h.heading,h.section])).toEqual([[2,10,'alpha','body'],[2,14,'alpha','body'],[5,1,'alpha','code']])
+  expect(scan(searchMatcher('foo',false,true,true))).toHaveLength(2)
+  expect(scan(searchMatcher('fo+',true,false,true),'code',3)).toEqual([{line:5,column:1,length:3,match:'FoO',before:'',after:'',section:'code',heading:'alpha'}])
+  expect(scan(/x{100}/u)[0]).toMatchObject({match:'x'.repeat(96),length:100,matchTruncated:true})
+  expect(scan(/(?=.)/u)).toEqual([])
+  expect(scan(/foobar/u,'any',1)[0].before).toBe('')
+  expect(scanAgentText('a'.repeat(16385)+'\nshort',/short/u,{limit:10,offset:0,section:'any',context:0}).longLines).toBe(1)
+})
+it('accepts only canonical scope and bounded matching options over an authenticated real loopback request',async()=>{
+  const r=await mkdtemp(path.join(tmpdir(),'localmd-agent-search-')),docs=path.join(r,'notes')
+  const free=listen().listen(0,'127.0.0.1');await once(free,'listening');const port=(free.address() as {port:number}).port;await new Promise<void>(resolve=>free.close(()=>resolve()))
+  const cfg=parse(await readFile('localmd.example.yaml','utf8'));cfg.server.port=port;cfg.agentSearch={enabled:true}
+  cfg.roots=[{id:'notes',access:'edit',path:docs}];cfg.storage.stateDir=path.join(r,'state');cfg.storage.imageDir=path.join(r,'images');cfg.lan.sharesFile=path.join(r,'shares.yaml')
+  cfg.scan.excludeFiles=['excluded.md']
+  const file=path.join(docs,'Bash','text.md')
+  const body='# Bash\n'+('x '.repeat(12))+'Needle Needle\n~~~bash\nneedle\n~~~\n'
+  let svr:Awaited<ReturnType<typeof createServer>>|undefined
+  try{
+    await mkdir(path.dirname(file),{recursive:true});await writeFile(file,body)
+    await writeFile(path.join(docs,'excluded.md'),'Needle EXCLUDED')
+    await writeFile(path.join(docs,'elsewhere.md'),'Needle other '+('big '.repeat(500)))
+    const budgets=path.join(docs,'Budget');await mkdir(budgets)
+    await writeFile(path.join(budgets,'多命中.md'),('# 标题\n'+('上'.repeat(64)+'文'.repeat(120)+'下'.repeat(64)+'\n').repeat(50))+'末'.repeat(16385))
+    await writeFile(path.join(budgets,'过大.md'),'z'.repeat(2*1024*1024+1))
+    const before=await stat(file,{bigint:true})
+    svr=await createServer(cfg);await svr.app.listen({port,host:'127.0.0.1'})
+    const server=svr,url=server.origin+agentSearchRoute
+    const post=(payload:object,token:string|undefined=server.issueSearchGrant(),extra:Record<string,string>={})=>
+      fetch(url,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{}),...extra},body:JSON.stringify(payload)})
+    expect((await post({q:'Needle'},'')).status).toBe(401)
+    const token=server.issueSearchGrant()!
+    expect((await post({q:'Needle'},token,{origin:server.origin})).status).toBe(403)
+    expect((await fetch(server.origin+'/api/catalog',{headers:{authorization:'Bearer '+token}})).status).toBe(401)
+    expect((await post({q:'Needle'},token)).status).toBe(200)
+    expect((await post({q:'Needle'},token)).status).toBe(401)
+    expect((await post({q:'Needle',directory:'../'})).status).toBe(400)
+    expect((await post({q:'Needle',limit:51})).status).toBe(400)
+    expect((await post({q:'(',regex:true})).status).toBe(400)
+    expect((await post({q:'(a+)+',regex:true})).status).toBe(400)
+    expect((await post({q:'Needle',unknown:'flag'})).status).toBe(400)
+    expect((await post({q:'Needle',directory:'Bash'})).status).toBe(400)
+    const req={q:'needle',whole:true,rootId:'notes',directory:'Bash',limit:1}
+    const response=await post(req);expect(response.status).toBe(200);const first=await response.json() as any
+    expect(first).toMatchObject({version:1,returned:1,partial:true,reason:'limit',skipped:0})
+    const note=first.documents[0];expect(note).toMatchObject({rootId:'notes',path:'Bash/text.md',hits:[{line:2,column:25,length:6,match:'Needle',heading:'Bash',section:'body'}]})
+    expect(note.hits[0]).not.toHaveProperty('before');expect(JSON.stringify(first)).not.toContain('x x x')
+    const remaining=await (await post({...req,limit:10,cursor:first.nextCursor})).json() as any
+    expect(remaining.returned).toBe(2);expect(remaining.nextCursor).toBeNull()
+    expect(remaining.documents[0].hits.map((h:any)=>[h.line,h.column])).toEqual([[2,32],[4,1]])
+    expect((await post({...req,q:'different',cursor:first.nextCursor})).status).toBe(400)
+    const exact=await (await post({q:'Needle',docId:note.docId,caseSensitive:true,context:3})).json() as any
+    expect(exact.returned).toBe(2);expect(exact.documents[0].hits[0]).toMatchObject({before:' x ',after:' Ne'})
+    const code=await (await post({q:'N[e]{2}dle',regex:true,section:'code'})).json() as any
+    expect(code.returned).toBe(1);expect(code.documents[0].hits[0].line).toBe(4)
+    expect((await(await post({q:'EXCLUDED'})).json() as any).returned).toBe(0)
+    expect((await(await post({...req,q:'missing'})).json() as any).partial).toBe(false)
+    const budget={q:'文+',regex:true,rootId:'notes',directory:'Budget',context:64,limit:50}
+    const big=await(await post(budget)).json() as any
+    expect(big.returned).toBeGreaterThan(0);expect(big.returned).toBeLessThan(50)
+    expect(big.reason).toBe('responseBudget');expect(big.nextCursor).toBeTruthy()
+    expect(Buffer.byteLength(JSON.stringify(big))).toBeLessThan(17*1024)
+    expect(big.documents[0].hits[0]).toMatchObject({length:120,matchTruncated:true})
+    const omitted=await(await post({...budget,q:'missing'})).json() as any
+    expect(omitted).toMatchObject({partial:true,skipped:1,longLines:1,nextCursor:null,returned:0})
+    expect(await readFile(file,'utf8')).toBe(body);expect((await stat(file,{bigint:true})).mtimeNs).toBe(before.mtimeNs)
+    await writeFile(file,'# changed\nNeedle\n')
+    expect((await post({...req,cursor:first.nextCursor})).status).toBe(409)
+  }finally{try{await svr?.close()}finally{await rm(r,{recursive:true,force:true})}}
+},30000)
