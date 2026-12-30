@@ -235,11 +235,13 @@ function blockName(s:Selected,model?:BlockModel,pick?:Pick){
 type Bounds={left:number;right:number;top:number;bottom:number;width:number;height:number}
 function sourceBounds(s:Extract<Selected,{value:string}>,point?:{x:number;y:number}):Bounds[]{
  const p=s.pane,box=p.getBoundingClientRect()
- // Textarea has no Range geometry. The mirror is only used for keyboard
- // selections; a real completed pointer gesture gives a better anchor.
- if(point&&point.x>=box.left&&point.x<=box.right&&point.y>=box.top&&point.y<=box.bottom)
-  return [{left:point.x,right:point.x,top:point.y-12,bottom:point.y+12,width:0,height:24}]
- if(s.value.length>64*1024)return [box]
+ // Textarea has no Range geometry. Use the bounded mirror for stable
+ // forward/reverse selection geometry; retain a cheap large-file fallback.
+ if(s.value.length>64*1024){
+  if(point&&point.x>=box.left&&point.x<=box.right&&point.y>=box.top&&point.y<=box.bottom)
+   return [{left:point.x,right:point.x,top:point.y-12,bottom:point.y+12,width:0,height:24}]
+  return [box]
+ }
  const mirror=document.createElement('div'),style=getComputedStyle(p)
  mirror.style.cssText='position:fixed;visibility:hidden;pointer-events:none;left:-100000px;top:0;box-sizing:border-box;border:0;margin:0;height:auto;'
  for(const key of ['font-family','font-size','font-weight','font-style','font-variant','line-height','letter-spacing','word-spacing','tab-size','padding-top','padding-right','padding-bottom','padding-left','word-break','overflow-wrap','direction','text-indent'])mirror.style.setProperty(key,style.getPropertyValue(key))
@@ -347,14 +349,14 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // A type submenu belongs beside its trigger, not on top of the selected
   // text. Measure actual boxes so browser zoom/narrow split panes do not
   // leave the submenu outside the editor viewport.
-  types.style.maxHeight=Math.max(32,innerHeight-2*inset)+'px'
+  types.style.maxHeight=Math.min(556,Math.max(32,innerHeight-2*inset))+'px'
   const w=types.offsetWidth,h=types.offsetHeight
   const right=box.right+gap,left=box.left-gap-w
   if(right+w<=innerWidth-inset||left>=inset){
    const side=right+w<=innerWidth-inset?'right':'left'
    types.dataset.side=side
    types.style.left=(side==='right'?right:left)+'px'
-   types.style.top=clamp(row.top-4,inset,innerHeight-inset-h)+'px'
+   types.style.top=clamp((row.top+row.bottom-h)/2,inset,innerHeight-inset-h)+'px'
    return
   }
   // A narrow viewport may not fit both columns. Keep them together without
@@ -362,7 +364,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const below=innerHeight-inset-box.bottom-gap,above=box.top-inset-gap
   const useBelow=below>=h||below>=above
   types.dataset.side=useBelow?'below':'above'
-  types.style.maxHeight=Math.max(32,useBelow?below:above)+'px'
+  types.style.maxHeight=Math.min(556,Math.max(32,useBelow?below:above))+'px'
   types.style.left=clamp(box.left,inset,innerWidth-inset-types.offsetWidth)+'px'
   types.style.top=clamp(useBelow?box.bottom+gap:box.top-gap-types.offsetHeight,inset,innerHeight-inset-types.offsetHeight)+'px'
  }
@@ -397,32 +399,36 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   types.hidden=false;typeButton?.setAttribute('aria-expanded','true');menuPosition()
  }
  function position(s:Selected){
-  const pane=s.pane.getBoundingClientRect(),inset=6,gap=7
+  const pane=s.pane.getBoundingClientRect(),inset=6,gapX=16,gapY=14
   const rects=('range' in s?Array.from(s.range.getClientRects()):sourceBounds(s,point))
    .filter(r=>r.height>0&&r.bottom>Math.max(0,pane.top)&&r.top<Math.min(innerHeight,pane.bottom)&&r.right>=pane.left&&r.left<=pane.right)
   if(!rects.length)return false
   const top=Math.max(pane.top,rects.reduce((y,r)=>Math.min(y,r.top),Infinity)),bottom=Math.min(pane.bottom,rects.reduce((y,r)=>Math.max(y,r.bottom),-Infinity))
-  const first=rects[0],w=toolbar.offsetWidth,h=toolbar.offsetHeight
-  const x=clamp((first.left+first.right-w)/2,inset,innerWidth-w-inset)
-  const above=top-gap-h,below=bottom+gap
-  // This panel is two rows tall. Prefer below the range, then above it
-  // (never under the fixed editor toolbar when there's a better fit).
-  // If the selection fills the vertical space but not the width, use a
-  // free side rather than overlaying selected text.
-  let left=x,y:number,side:string
-  if(below+h<=innerHeight-inset){y=below;side='below'}
-  else if(above>=Math.max(inset,pane.top)){y=above;side='above'}
-  else{
-   const minX=Math.max(pane.left,rects.reduce((v,r)=>Math.min(v,r.left),Infinity))
-   const maxX=Math.min(pane.right,rects.reduce((v,r)=>Math.max(v,r.right),-Infinity))
-   if(maxX+gap+w<=innerWidth-inset){left=maxX+gap;y=top;side='right'}
-   else if(minX-gap-w>=inset){left=minX-gap-w;y=top;side='left'}
-   else if(top>=innerHeight-bottom){y=above;side='above'}
-   else{y=below;side='below'}
-  }
+  const minX=Math.max(pane.left,rects.reduce((v,r)=>Math.min(v,r.left),Infinity))
+  const maxX=Math.min(pane.right,rects.reduce((v,r)=>Math.max(v,r.right),-Infinity))
+  const lineHeight=rects.reduce((v,r)=>Math.max(v,r.height),1)
+  const w=toolbar.offsetWidth,h=toolbar.offsetHeight
+  const maxY=Math.max(inset,innerHeight-inset-h),minY=Math.min(maxY,Math.max(inset,pane.top))
+  const maxLeft=Math.max(inset,innerWidth-inset-w)
+  const wide=bottom-top>lineHeight*1.4||(maxX-minX)>Math.max(w*2,pane.width*.55)
+  const right=maxX+gapX,left=minX-gapX-w
+  const above=top-gapY-h,below=bottom+gapY
+  const endpointX=clamp(right,inset,maxLeft)
+  let x=endpointX,y:number,side:string
+  // Wide/multiline selections get a dedicated side lane, away from all
+  // selected lines, not merely the last line. Short selections use the
+  // geometric right edge regardless of the direction of the mouse drag.
+  if(wide&&right<=maxLeft){x=Math.max(right,innerWidth-w-gapX);y=top-12;side='right'}
+  else if(wide&&left>=inset){x=left;y=top-12;side='left'}
+  else if(below+h<=innerHeight-inset){y=below;side='below'}
+  else if(above>=minY){y=above;side='above'}
+  else if(right<=maxLeft){x=right;y=top-12;side='right'}
+  else if(left>=inset){x=left;y=top-12;side='left'}
+  else if(top-minY>=innerHeight-bottom){y=above;side='above'}
+  else{y=below;side='below'}
   toolbar.dataset.side=side
-  toolbar.style.left=clamp(left,inset,innerWidth-w-inset)+'px'
-  toolbar.style.top=clamp(y,inset,innerHeight-h-inset)+'px';return true
+  toolbar.style.left=clamp(x,inset,maxLeft)+'px'
+  toolbar.style.top=clamp(y,minY,maxY)+'px';return true
  }
  function show(){
   timer=0

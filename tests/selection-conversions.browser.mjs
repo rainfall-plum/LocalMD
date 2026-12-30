@@ -356,12 +356,12 @@ try{
    return {width:r.width,row:{width:row.width,bottom:row.bottom},buttons,focus:document.activeElement===document.querySelector('.vditor-reset:focus'),typeLabel:el.querySelector('.lmd-selection-type-label').textContent}
   })
   assert.ok(layout.width>=180&&layout.width<=220)
-  assert.ok(layout.row.width>=layout.width-14)
+  assert.ok(layout.row.width>=layout.width-16)
   assert.equal(layout.buttons.length,6)
   assert.ok(layout.buttons.slice(0,3).every(b=>b.y===layout.buttons[0].y))
   assert.ok(layout.buttons.slice(3).every(b=>b.y===layout.buttons[3].y))
   assert.ok(layout.buttons[3].y>=layout.buttons[0].y+layout.buttons[0].h)
-  assert.ok(layout.buttons.every(b=>b.w===38&&b.h===38))
+  assert.ok(layout.buttons.every(b=>b.w===32&&b.h===28))
   assert.equal(layout.focus,true);assert.equal(layout.typeLabel,'普通文本')
   await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
   const side=await menu.getAttribute('data-side'),pbox=await toolbar.boundingBox(),mbox=await menu.boundingBox()
@@ -380,7 +380,31 @@ try{
   assert.ok(await toolbar.evaluate(inViewport));assert.ok(await menu.evaluate(inViewport))
   await page.keyboard.press('Escape');await page.setViewportSize({width:1230,height:780})
   assert.equal(await value(),md)
-  console.log('PASS',++count,mode,'vertical type row + two square-icon rows, right-adjacent menu, narrow vertical fallback')
+  console.log('PASS',++count,mode,'vertical type row + two compact icon rows, right-adjacent menu, narrow vertical fallback')
+ }
+ // Compare geometric anchors for real forward/reverse short selection and
+ // a full multiline selection, without editing the document.
+ for(const mode of ['wysiwyg','ir']){
+  const md='Alpha Beta Gamma\n\nSecond paragraph for a wide selection'
+  await mount(mode,md)
+  const pane=getPane(mode),first=pane.locator('p').first(),last=pane.locator('p').nth(1)
+  const measure=()=>toolbar.evaluate(el=>{
+   const r=getSelection().getRangeAt(0).getBoundingClientRect(),b=el.getBoundingClientRect()
+   return {side:el.dataset.side,x:b.left,y:b.top,dx:b.left-r.right,dy:b.top-r.bottom,topDelta:b.top-r.top}
+  })
+  await openSelection(first,first,0,5);await toolbar.waitFor({state:'visible'})
+  const forward=await measure()
+  assert.equal(forward.side,'below');assert.ok(Math.abs(forward.dx-16)<=1&&Math.abs(forward.dy-14)<=1)
+  await page.keyboard.press('Escape');await page.mouse.click(...Object.values(await textPoint(last,false,0)))
+  await openSelection(first,first,0,5,'glyph',true);await toolbar.waitFor({state:'visible'})
+  const backward=await measure()
+  assert.ok(Math.abs(backward.x-forward.x)<=1&&Math.abs(backward.y-forward.y)<=1)
+  await page.keyboard.press('Escape');await page.mouse.click(...Object.values(await textPoint(last,false,0)))
+  await openSelection(first,last,0,20);await toolbar.waitFor({state:'visible'})
+  const multi=await measure()
+  assert.equal(multi.side,'right');assert.ok(multi.dx>=15&&multi.topDelta<=1)
+  assert.equal(await value(),md)
+  console.log('PASS',++count,mode,'short right-bottom, reversed selection and multi-line side anchor')
  }
  // A selection close to the right edge must open the type menu to the left.
  await page.setViewportSize({width:640,height:600})
