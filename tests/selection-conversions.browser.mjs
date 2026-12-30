@@ -34,7 +34,7 @@ try{
     },{mode,md,allow})
     await page.waitForFunction(()=>window.fixture.events.includes('ready'))
   }
- const menu=frame.getByRole('menu',{name:'转换选中内容'})
+ const toolbar=frame.getByRole('toolbar',{name:'选区编辑工具栏'}),menu=frame.getByRole('menu',{name:'转换选中内容'})
  const getPane=mode=>frame.locator(mode==='sv'?'.vditor-sv textarea:visible,textarea.vditor-sv:visible':'.vditor-'+mode+' > .vditor-reset:visible')
  async function textPoint(loc,end,offset){
   const r=await loc.evaluate((e,{end,offset})=>{
@@ -59,15 +59,20 @@ try{
   const p=backward?b:a,q=backward?a:b
   await page.mouse.move(p.x,p.y);await page.mouse.down();await page.mouse.move(q.x,q.y,{steps:12});await page.mouse.up()
   const f=page.frames()[1]
-  if(requireSelection)assert.ok((await f.evaluate(()=>getSelection().toString())).trim(),'fixture must have a real selected range before right click')
-  const box=await first.boundingBox()
-  const x=where==='marker'?a.x-12:where==='blank'?box.x+box.width-8:where==='middle'?box.x+30:a.x+2
-  await page.mouse.click(x,where==='middle'?(a.y+b.y)/2:a.y,{button:'right'})
+  if(requireSelection)assert.ok((await f.evaluate(()=>getSelection().toString())).trim(),'fixture must have a real selected range before the toolbar opens')
+
  }
  async function choose(first,last,cmd,start,end,where='glyph',backward=false){
   await openSelection(first,last,start,end,where,backward)
-  await menu.waitFor({state:'visible'})
-  await menu.locator('[data-convert="'+cmd+'"]').click()
+  await execute(cmd)
+ }
+ async function execute(cmd){
+  await toolbar.waitFor({state:'visible'})
+  if(cmd==='inline')await toolbar.locator('[data-convert="inline"]').click()
+  else{
+   await toolbar.getByRole('button',{name:'转换块类型'}).click()
+   await menu.waitFor({state:'visible'});await menu.locator('[data-convert="'+cmd+'"]').click()
+  }
  }
  async function checkUndo(before,after){
   await match(after);await page.keyboard.press('Control+z');await match(before);await page.keyboard.press('Control+y');await match(after)
@@ -116,25 +121,25 @@ try{
   console.log('PASS',++count,mode,'wrap list with unrelated noncanonical GFM table, byte-exact undo/redo')
   md='- Parent\n  - Child\n- Outside'
   await mount(mode,md);await openSelection(pane.locator('li').nth(1),pane.locator('li').last())
-  await menu.waitFor({state:'visible'});assert.equal(await menu.locator('[data-convert="fold"]').count(),0);assert.equal(await value(),md)
+  await toolbar.waitFor({state:'visible'});await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'});assert.ok(await menu.locator('[data-convert="fold"]').isDisabled());assert.equal(await value(),md)
   await page.keyboard.press('Escape')
   console.log('PASS',++count,mode,'unselected parent not absorbed in cross-branch fold')
   md='Alpha Beta'
   await mount(mode,md);row=pane.locator('p').first()
-  await openSelection(row,row);await menu.waitFor({state:'visible'})
+  await openSelection(row,row);await toolbar.waitFor({state:'visible'})
   await send({type:'state',mode,readOnly:true,history:{domain:'qa-block-'+mode,seq:2,editable:false,requestFloor:0}})
-  await menu.waitFor({state:'hidden'});await openSelection(row,row,undefined,undefined,'glyph',false,false);assert.equal(await menu.isVisible(),false);assert.equal(await value(),md)
+  await toolbar.waitFor({state:'hidden'});await openSelection(row,row,undefined,undefined,'glyph',false,false);await page.waitForTimeout(180);assert.equal(await toolbar.isVisible(),false);assert.equal(await value(),md)
   console.log('PASS',++count,mode,'lost authority closes open menu; read-only text cannot be transformed')
  }
  for(const mode of ['wysiwyg','ir']){
   const pane=getPane(mode)
   const cases=[
-   ['partial OL backward and marker','1. Keep\n2. Alpha\n3. Beta\n4. Tail','1. Keep\n\n- `lmd:toggle` 折叠标题\n\n  2. Alpha\n  3. Beta\n\n4. Tail',1,2,1,3,'marker',true],
-   ['nested formatted Chinese UL, blank row right click','- 核心\n  - `变量` 定义\n  - **表达式** 解释\n  - `函数` 调用\n- 未选','- 核心\n  - `lmd:toggle` 折叠标题\n    - `变量` 定义\n    - **表达式** 解释\n    - `函数` 调用\n- 未选',1,3,undefined,undefined,'blank',true],
-   ['nested styled OL, backward marker','- 核心\n  1. `变量` 定义 <!-- localmd:ol:a -->\n  2. **表达式** 解释\n  3. `函数` 调用\n- 未选','- 核心\n  - `lmd:toggle` 折叠标题\n    1. `变量` 定义 <!-- localmd:ol:a -->\n    2. **表达式** 解释\n    3. `函数` 调用\n- 未选',1,3,undefined,undefined,'marker',true],
+   ['partial OL backward','1. Keep\n2. Alpha\n3. Beta\n4. Tail','1. Keep\n\n- `lmd:toggle` 折叠标题\n\n  2. Alpha\n  3. Beta\n\n4. Tail',1,2,1,3,'marker',true],
+   ['nested formatted Chinese UL','- 核心\n  - `变量` 定义\n  - **表达式** 解释\n  - `函数` 调用\n- 未选','- 核心\n  - `lmd:toggle` 折叠标题\n    - `变量` 定义\n    - **表达式** 解释\n    - `函数` 调用\n- 未选',1,3,undefined,undefined,'blank',true],
+   ['nested styled OL, backward','- 核心\n  1. `变量` 定义 <!-- localmd:ol:a -->\n  2. **表达式** 解释\n  3. `函数` 调用\n- 未选','- 核心\n  - `lmd:toggle` 折叠标题\n    1. `变量` 定义 <!-- localmd:ol:a -->\n    2. **表达式** 解释\n    3. `函数` 调用\n- 未选',1,3,undefined,undefined,'marker',true],
    ['forward selection across formatted list labels','- Parent\n  - Alpha `code`\n  - **Beta** note\n  - Gamma **tail**\n- Outside','- Parent\n  - `lmd:toggle` 折叠标题\n    - Alpha `code`\n    - **Beta** note\n    - Gamma **tail**\n- Outside',1,3,1,undefined,'glyph',false],
    ['nested partial OL, preserve style and loose parent','Top\n\n- Parent\n  1. Keep <!-- localmd:ol:a -->\n  2. Alpha\n  3. Beta\n  4. Tail\n- Outside\n\nBottom','Top\n\n- Parent\n\n  1. Keep <!-- localmd:ol:a -->\n\n  - `lmd:toggle` 折叠标题\n\n    2. Alpha <!-- localmd:ol:a -->\n    3. Beta\n\n  4. Tail <!-- localmd:ol:a -->\n- Outside\n\nBottom',2,3,undefined,undefined,'marker',false],
-   ['mixed partial top lists, blank row right click','- Before\n- Alpha\n- Beta\n\n1. Gamma\n2. Delta\n3. Tail','- Before\n\n+ `lmd:toggle` 折叠标题\n\n  - Alpha\n  - Beta\n\n  1. Gamma\n  2. Delta\n\n3. Tail',1,4,2,2,'blank',false],
+   ['mixed partial top lists','- Before\n- Alpha\n- Beta\n\n1. Gamma\n2. Delta\n3. Tail','- Before\n\n+ `lmd:toggle` 折叠标题\n\n  - Alpha\n  - Beta\n\n  1. Gamma\n  2. Delta\n\n3. Tail',1,4,2,2,'blank',false],
    ['mixed adjacent nested groups','- Parent\n\n  - Keep\n  - Alpha\n\n  1. Beta\n  2. Gamma\n  3. Tail','- Parent\n\n  - Keep\n\n  + `lmd:toggle` 折叠标题\n\n    - Alpha\n\n    1. Beta\n    2. Gamma\n\n  3. Tail',2,4,undefined,undefined,'glyph',false]
   ]
   for(const [name,md,after,i,j,a,b,where,backward] of cases){
@@ -150,7 +155,7 @@ try{
   // Drag from the END of an unselected row to the START of another
   // unselected row. Only the two interior list rows should be wrapped.
   await openSelection(pane.locator('li').nth(0),pane.locator('li').nth(3),4,0,'middle')
-  await menu.waitFor({state:'visible'});await menu.locator('[data-convert="fold"]').click()
+  await execute('fold')
   await checkUndo(md,'- Keep\n- `lmd:toggle` 折叠标题\n  - Alpha\n  - Beta\n- Tail')
   console.log('PASS',++count,mode,'selection touching boundary rows does not consume their labels')
  }
@@ -158,36 +163,40 @@ try{
   const pane=getPane(mode),md='| A | B |\n| --- | --- |\n| Alpha | Beta |'
   await mount(mode,md);const cell=pane.locator('td').first()
   await openSelection(cell,cell)
-  await menu.waitFor({state:'visible'});assert.equal(await menu.locator('[data-convert]').count(),0)
-  await menu.locator('[data-clipboard="copy"]').click()
+  await toolbar.waitFor({state:'visible'});await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'});assert.equal(await menu.locator('button:not(:disabled)').count(),0)
+  await toolbar.getByRole('button',{name:'转换块类型'}).click()
+  await toolbar.locator('[data-clipboard="copy"]').click()
   await page.evaluate(()=>{let el=document.querySelector('textarea#qa-clipboard');if(!el){el=document.createElement('textarea');el.id='qa-clipboard';document.body.append(el)}el.value='';el.focus()})
   await page.keyboard.press('Control+v')
   assert.match(await page.locator('#qa-clipboard').inputValue(),/Alpha/)
   await page.locator('#qa-clipboard').evaluate(el=>el.remove())
-  console.log('PASS',++count,mode,'unsupported structural selection still offers real clipboard copy')
+  console.log('PASS',++count,mode,'single table-cell text offers native formatting/copy but no unsafe block transformation')
   await mount(mode,'Alpha Beta Gamma')
   const p=pane.locator('p').first()
-  await openSelection(p,p,6,10);await menu.locator('[data-clipboard="cut"]').click()
-  assert.equal(await value(),'Alpha Beta Gamma') // the helper must not delete before native cut
+  await openSelection(p,p,6,10);await toolbar.waitFor({state:'visible'})
+  assert.equal(await value(),'Alpha Beta Gamma')
   await page.keyboard.press('Control+x');await match('Alpha  Gamma')
   await page.keyboard.press('Control+z');await match('Alpha Beta Gamma')
   // Paste continues via the browser/native editor, not a fabricated event.
-  await openSelection(p,p,0,5);await menu.locator('[data-clipboard="paste"]').click()
+  await openSelection(p,p,0,5);await toolbar.waitFor({state:'visible'})
   await page.keyboard.press('Control+v');await match('Beta Beta Gamma')
-  console.log('PASS',++count,mode,'real native cut/undo and paste shortcuts from retained range')
+  console.log('PASS',++count,mode,'native cut/undo and paste shortcuts while selection toolbar is open')
  }
  for(const mode of ['wysiwyg','ir']){
   const pane=getPane(mode),md='Alpha Beta\n\nOther row'
   await mount(mode,md)
   const a=await textPoint(pane.locator('p').first(),false,0),b=await textPoint(pane.locator('p').first(),true,5)
   await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:10});await page.mouse.up()
-  await page.keyboard.down('Shift');await page.mouse.click(a.x+2,a.y,{button:'right'});await page.keyboard.up('Shift')
-  assert.equal(await menu.isVisible(),false);await page.keyboard.press('Escape')
+  await toolbar.waitFor({state:'visible'})
+  const inner=page.frames()[1]
+  await inner.evaluate(()=>{window.qaContextPrevented=[];document.addEventListener('contextmenu',e=>window.qaContextPrevented.push(e.defaultPrevented))})
+  await page.mouse.click(a.x+2,a.y,{button:'right'})
+  await toolbar.waitFor({state:'hidden'});assert.deepEqual(await inner.evaluate(()=>window.qaContextPrevented),[false]);await page.keyboard.press('Escape')
   await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:10});await page.mouse.up()
   const other=await textPoint(pane.locator('p').last(),false)
   await page.mouse.click(other.x+5,other.y,{button:'right'})
-  assert.equal(await menu.isVisible(),false);assert.equal(await value(),md)
-  console.log('PASS',++count,mode,'Shift-right native override and unrelated row stay native')
+  assert.equal(await toolbar.isVisible(),false);assert.equal(await value(),md)
+  console.log('PASS',++count,mode,'ordinary right-click and unrelated row both stay native')
  }
  for(const mode of ['wysiwyg','ir']){
   // Explicitly authorized rich normalization displayed successive numbers,
@@ -202,8 +211,134 @@ try{
   console.log('PASS',++count,mode,'opted-in repeated authored ordinal projection with exact source history')
  }
  for(const [md,after,cmd] of [['Hello','### Hello','heading'],['Hello','`Hello`','inline'],['A\n\nB','```txt\nA\n\nB\n```','fence'],['- A\n- B\n  - Child\n- C\n- D','- `lmd:toggle` 折叠标题\n  - A\n  - B\n    - Child\n  - C\n  - D','fold']]){
-  await mount('sv',md);const area=getPane('sv');await area.focus();await page.keyboard.press('Control+a');await page.keyboard.press('Shift+F10');await menu.waitFor({state:'visible'});await menu.locator('[data-convert="'+cmd+'"]').click()
-  await checkUndo(md,after);console.log('PASS',++count,'SV',cmd,'keyboard context menu and undo/redo')
+  await mount('sv',md);const area=getPane('sv');await area.focus();await page.keyboard.press('Control+a');await execute(cmd)
+  await checkUndo(md,after);console.log('PASS',++count,'SV',cmd,'keyboard selection toolbar and undo/redo')
+ }
+ // Actual basic formatting is available independently of type conversion.
+ for(const mode of ['wysiwyg','ir','sv']){
+  const pane=getPane(mode)
+  const select=async(md,start,end)=>{
+   await mount(mode,md)
+   if(mode==='sv'){
+    await pane.focus();await page.keyboard.press('Control+Home')
+    for(let i=0;i<start;i++)await page.keyboard.press('ArrowRight')
+    await page.keyboard.down('Shift');for(let i=start;i<end;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
+   }else await openSelection(pane.locator('p').first(),pane.locator('p').first(),start,end)
+   await toolbar.waitFor({state:'visible'})
+   assert.equal(await pane.evaluate(el=>document.activeElement===el),true,'automatic toolbar must not steal focus')
+  }
+  for(const [cmd,marker] of [['bold','**'],['italic','*'],['strike','~~']]){
+   await select('Alpha Beta Gamma',6,10)
+   await toolbar.locator('[data-format="'+cmd+'"]').click()
+   await checkUndo('Alpha Beta Gamma','Alpha '+marker+'Beta'+marker+' Gamma')
+   console.log('PASS',++count,mode,'native',cmd,'within a selected word')
+  }
+  const mixed='Alpha **strong** Beta'
+  await mount(mode,mixed)
+  if(mode==='sv'){
+   await pane.focus();await page.keyboard.press('Control+End');await page.keyboard.press('Shift+Home')
+   // Select only the trailing ordinary word, using the real caret.
+   await page.keyboard.press('Control+End');await page.keyboard.down('Shift');for(let i=0;i<4;i++)await page.keyboard.press('ArrowLeft');await page.keyboard.up('Shift')
+  }else{
+   // Existing formatted inline siblings make the strict whole-root inline
+   // plan inapplicable. Use the existing native code command for plain Beta.
+   const loc=pane.locator('p').first()
+   const point=await loc.evaluate(el=>{const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode()){if(n.data.endsWith('Beta')){const r=document.createRange();r.setStart(n,n.length-4);r.setEnd(n,n.length);const b=r.getBoundingClientRect();return {x:b.left+.2,y:b.top+b.height/2,right:b.right-.2}}}throw Error('No Beta leaf')})
+   const ib=await page.locator('iframe').boundingBox()
+   await page.mouse.move(ib.x+point.x,ib.y+point.y);await page.mouse.down();await page.mouse.move(ib.x+point.right,ib.y+point.y,{steps:8});await page.mouse.up()
+  }
+  await toolbar.waitFor({state:'visible'});await toolbar.locator('[data-convert="inline"]').click()
+  await checkUndo(mixed,'Alpha **strong** '+String.fromCharCode(96)+'Beta'+String.fromCharCode(96))
+  console.log('PASS',++count,mode,'native inline code preserves adjacent bold text')
+  const md='Alpha Beta\n\nGamma Delta'
+  for(const [cmd,marker] of [['bold','**'],['italic','*']]){
+   if(mode==='sv'){
+    await mount(mode,md);await pane.focus();await page.keyboard.press('Control+Home')
+    for(let i=0;i<6;i++)await page.keyboard.press('ArrowRight')
+    await page.keyboard.down('Shift');for(let i=0;i<11;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
+   }else{await mount(mode,md);await openSelection(pane.locator('p').first(),pane.locator('p').last(),6,5)}
+   await toolbar.waitFor({state:'visible'});await toolbar.locator('[data-format="'+cmd+'"]').click()
+   await checkUndo(md,'Alpha '+marker+'Beta'+marker+'\n\n'+marker+'Gamma'+marker+' Delta')
+   console.log('PASS',++count,mode,'native',cmd,'partial cross-paragraph selection')
+  }
+  await select('Alpha Beta Gamma',6,10)
+  await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
+  for(const id of ['h1','h2','heading','h4','h5','h6'])assert.ok(await menu.locator('[data-convert="'+id+'"]').isEnabled())
+  assert.ok(await menu.locator('[data-convert="paragraph"]').isDisabled());assert.equal(await menu.locator('[data-convert="paragraph"]').getAttribute('aria-current'),'true')
+  const current=await menu.locator('[data-convert="paragraph"]').boundingBox()
+  await page.mouse.click(current.x+current.width/2,current.y+current.height/2)
+  assert.equal(await value(),'Alpha Beta Gamma');assert.equal(await menu.isVisible(),true)
+  await menu.locator('[data-convert="h2"]').click();await checkUndo('Alpha Beta Gamma','## Alpha Beta Gamma')
+  console.log('PASS',++count,mode,'all six proven headings and actual H2 conversion')
+  // Native link tool uses the same existing source/IR editor and WYS field.
+  await select('Alpha Beta Gamma',6,10);await toolbar.locator('[data-format="link"]').click()
+  if(mode==='wysiwyg'){
+   const url=frame.getByRole('textbox',{name:'链接地址'});await url.waitFor()
+   await url.fill('https://example.invalid/qa');await page.keyboard.press('Enter')
+  }else if(mode==='ir'){
+   // Native IR link starts with https:// and puts the caret after the prefix.
+   await page.keyboard.insertText('example.invalid/qa')
+  }else{
+   // Source toolbar retains the selected label between Markdown delimiters.
+   for(let i=0;i<11;i++)await page.keyboard.press('ArrowRight');await page.keyboard.insertText('example.invalid/qa')
+  }
+  await match('Alpha [Beta](https://example.invalid/qa) Gamma')
+  console.log('PASS',++count,mode,'native Link entry from floating toolbar')
+ }
+ for(const mode of ['wysiwyg','ir']){
+  const pane=getPane(mode),md='Alpha Beta\n\nGamma Delta'
+  await mount(mode,md);await openSelection(pane.locator('p').first(),pane.locator('p').last(),6,5)
+  await toolbar.waitFor({state:'visible'})
+  assert.ok(await toolbar.locator('[data-convert="inline"]').isDisabled())
+  assert.ok(await toolbar.locator('[data-format="link"]').isDisabled())
+  const disabled=await toolbar.locator('[data-convert="inline"]').boundingBox()
+  await page.mouse.click(disabled.x+disabled.width/2,disabled.y+disabled.height/2)
+  await page.waitForTimeout(100);assert.equal(await toolbar.isVisible(),true)
+  // One inline code span must not merge two independent paragraph nodes.
+  assert.equal(await value(),md)
+  console.log('PASS',++count,mode,'unsafe cross-block inline-code and link are disabled, basic toolbar still available')
+ }
+ // Pointer selection opens only upon completion, settings take effect
+ // immediately, keyboard commands preserve selection, and viewport fits.
+ for(const mode of ['wysiwyg','ir','sv']){
+  const pane=getPane(mode),md='Alpha Beta Gamma'
+  await mount(mode,md)
+  if(mode==='sv'){
+   await pane.focus();await page.keyboard.press('Control+Home')
+  }else{
+   const a=await textPoint(pane.locator('p').first(),false,0)
+   await page.mouse.click(a.x,a.y)
+  }
+  await page.waitForTimeout(140);assert.equal(await toolbar.isVisible(),false)
+  if(mode!=='sv'){
+   const a=await textPoint(pane.locator('p').first(),false,0),b=await textPoint(pane.locator('p').first(),true,5)
+   await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:8})
+   await page.waitForTimeout(150);assert.equal(await toolbar.isVisible(),false)
+   await page.mouse.up()
+  }else{
+   await page.keyboard.down('Shift');for(let i=0;i<5;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
+  }
+  await toolbar.waitFor({state:'visible'})
+  assert.equal(await pane.evaluate(el=>document.activeElement===el),true)
+  await page.keyboard.press('Alt+Shift+F')
+  assert.equal(await toolbar.evaluate(el=>el.contains(document.activeElement)),true)
+  await page.keyboard.press('Escape');await toolbar.waitFor({state:'hidden'})
+  assert.equal(await pane.evaluate(el=>document.activeElement===el),true)
+  await send({type:'selectionToolbar',enabled:false})
+  if(mode==='sv'){await pane.focus();await page.keyboard.press('Control+a')}
+  else await openSelection(pane.locator('p').first(),pane.locator('p').first())
+  await page.waitForTimeout(170);assert.equal(await toolbar.isVisible(),false)
+  await send({type:'selectionToolbar',enabled:true})
+  await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'})
+  await page.setViewportSize({width:320,height:520});await toolbar.waitFor({state:'hidden'})
+  await page.keyboard.press('Control+Home');await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'})
+  const fits=el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5}
+  assert.equal(await toolbar.evaluate(fits),true)
+  await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
+  assert.equal(await menu.evaluate(fits),true)
+  await page.keyboard.press('Escape');await page.setViewportSize({width:1230,height:780})
+  assert.equal(await value(),md)
+  console.log('PASS',++count,mode,'completed mouse/keyboard selection, no focus steal, settings off/on, Escape, narrow geometry, unchanged source')
  }
  assert.deepEqual(errors,[])
 }finally{await browser.close()}

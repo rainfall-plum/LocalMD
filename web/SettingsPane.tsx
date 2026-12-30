@@ -186,6 +186,14 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
         <span className="settings-switch-track" aria-hidden="true"/>
       </button>
     </div>
+    if(item.id==='selectionToolbar')return <div className="settings-row" key={key} data-setting={key}>
+      <div className="settings-conversion-label"><label className="settings-row-label" htmlFor={id}>{item.label}</label>
+        <span className="settings-conversion-help" id={id+'-help'}>选中文字时显示常用格式与转换操作。仅影响浮动工具栏。</span></div>
+      <button type="button" id={id} className="settings-switch" role="switch" aria-checked={ws.selectionToolbar}
+        aria-describedby={id+'-help'} onClick={()=>change(key,ws.setSelectionToolbar(!ws.selectionToolbar),'选区浮动工具栏设置')}>
+        <span className="settings-switch-track" aria-hidden="true"/>
+      </button>
+    </div>
     if(item.id==='blockEditing')return <div className="settings-row" key={key} data-setting={key}>
       <div className="settings-conversion-label"><label className="settings-row-label" htmlFor={id}>{item.label}</label>
         <span className="settings-conversion-help" id={id+'-help'}>选取整块内容后，可移动、复制或转换。此开关不会修改文档。</span></div>

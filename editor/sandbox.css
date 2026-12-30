@@ -499,12 +499,31 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
   ::highlight(lmd-selected-blocks){background-color:Highlight;color:HighlightText}
 }
 
-/* Contextual transformations stay outside the editable and copyable DOM. */
-.lmd-selection-menu:not([hidden]){position:fixed;z-index:10000;display:grid;gap:2px;max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);overflow:auto;padding:5px;border:1px solid var(--border-subtle);border-radius:7px;background:var(--bg-primary);color:var(--text-primary);box-shadow:var(--shadow-popup);font:13px/1.45 system-ui,sans-serif}
-.lmd-selection-menu button{display:flex;align-items:center;gap:10px;padding:6px 10px;border:0;border-radius:4px;background:none;color:inherit;text-align:left;font:inherit;cursor:pointer}
-.lmd-selection-menu button:hover,.lmd-selection-menu button:focus-visible{background:var(--bg-hover);outline:none}
-.lmd-selection-menu button span{width:1.35em;text-align:center;color:var(--text-muted);font:600 12px/1 ui-monospace,monospace}
-
+/* A compact, non-modal selection toolbar: no DOM reflow, native range
+   remains owned by the editor, and no invisible overlay intercepts clicks. */
+.lmd-selection-toolbar,.lmd-selection-types{
+ position:fixed;z-index:10000;box-sizing:border-box;background:var(--bg-primary);color:var(--text-primary);
+ border:1px solid var(--border-subtle);border-radius:var(--popup-radius);box-shadow:var(--shadow-popup);font:13px/1.4 var(--sans)
+}
+.lmd-selection-toolbar[hidden],.lmd-selection-types[hidden]{display:none!important}
+.lmd-selection-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:2px;padding:4px;max-width:calc(100vw - 12px)}
+.lmd-selection-toolbar button,.lmd-selection-types button{border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.lmd-selection-toolbar button{height:30px;min-width:30px;padding:5px 6px;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.lmd-selection-toolbar button svg{width:16px;height:16px;fill:currentColor;flex-shrink:0}
+.lmd-selection-toolbar .lmd-selection-type-button{gap:6px;padding-inline:8px;white-space:nowrap;max-width:116px;border-inline-end:1px solid var(--border-subtle);border-start-end-radius:0;border-end-end-radius:0}
+.lmd-selection-type-label{max-width:85px;overflow:hidden;text-overflow:ellipsis}
+.lmd-selection-toolbar button:not(:disabled):hover,.lmd-selection-types button:not(:disabled):hover,.lmd-selection-toolbar button[aria-expanded=true]{background:var(--bg-hover)}
+.lmd-selection-toolbar button[aria-pressed=true]{background:var(--selected);color:var(--accent)}
+.lmd-selection-toolbar button:focus-visible,.lmd-selection-types button:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
+.lmd-selection-glyph{font:600 14px/1 ui-monospace,monospace;text-align:center;min-width:16px}
+.lmd-selection-types{display:grid;gap:2px;padding:4px;min-width:min(180px,calc(100vw - 12px));max-width:calc(100vw - 12px);overflow:auto}
+.lmd-selection-types button{display:flex;align-items:center;gap:10px;min-height:30px;padding:5px 9px;text-align:start}
+.lmd-selection-types .lmd-selection-glyph{width:23px;color:var(--text-muted);flex-shrink:0}
+.lmd-selection-empty{padding:8px 9px;color:var(--text-muted);font-size:12px}
+@media(forced-colors:active){.lmd-selection-toolbar button[aria-pressed=true]{outline:1px solid Highlight}}
+.lmd-selection-toolbar button:disabled,.lmd-selection-types button:disabled{opacity:.38;cursor:not-allowed}
+.lmd-selection-types button[data-current=true]{opacity:.85;color:var(--text-secondary)}
+.lmd-selection-current{margin-inline-start:auto;color:var(--text-primary);font-size:13px}
 /* The preview is an inert bounded replica, never part of the edited DOM.
    Keep the insertion line above it and all pointer targets transparent. */
 .lmd-block-drag-ghost{
@@ -529,6 +548,3 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 .lmd-block-drop{background:#2383e2}
 html[data-theme=dark] .lmd-block-drop{background:#69a9ef}
 @media (forced-colors:active){.lmd-block-drop{background:Highlight}}
-.lmd-selection-menu hr{width:100%;height:1px;border:0;margin:3px 0;background:var(--border-subtle)}
-.lmd-selection-menu small{padding:4px 10px;color:var(--text-muted);line-height:1.4;font-size:11px}
-.lmd-selection-menu kbd{margin-inline-start:auto;padding-inline-start:12px;color:var(--text-muted);font:11px/1.4 system-ui,sans-serif;white-space:nowrap}

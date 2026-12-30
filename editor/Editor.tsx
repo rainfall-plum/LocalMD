@@ -36,6 +36,7 @@ export interface EditorProps extends EditorAppearance {
   readOnly: boolean
   allowMarkdownConversion: boolean
   headingBaseline?: {rev:string;text:string}
+  selectionToolbar?:boolean
   autoContextPanel?:boolean
   blockEditing?:boolean
   showHeadingActions?:boolean
@@ -179,6 +180,7 @@ function IsolatedEditor(props: EditorProps) {
     props.history?.domain,props.history?.seq,props.history?.editable,props.history?.requestFloor,props.history?.outlineDuringRoutineCheck])
 
   useEffect(()=>{port.current?.postMessage({type:'headingBaseline',...props.headingBaseline})},[props.headingBaseline?.rev,props.headingBaseline?.text])
+  useEffect(()=>{port.current?.postMessage({type:'selectionToolbar',enabled:props.selectionToolbar!==false})},[props.selectionToolbar])
   useEffect(()=>{port.current?.postMessage({type:'autoContextPanel',enabled:props.autoContextPanel!==false})},[props.autoContextPanel])
   useEffect(()=>{port.current?.postMessage({type:'blockOptions',enabled:props.blockEditing===true})},[props.blockEditing])
   useEffect(()=>{port.current?.postMessage({type:'headingOptions',show:props.showHeadingActions!==false,busy:!!props.headingActionsBusy})},[props.showHeadingActions,props.headingActionsBusy])
@@ -306,6 +308,7 @@ function IsolatedEditor(props: EditorProps) {
         writingOptions()
         client.postMessage(appearance(current))
         client.postMessage({type:'headingBaseline',...current.headingBaseline})
+        client.postMessage({type:'selectionToolbar',enabled:current.selectionToolbar!==false})
         client.postMessage({type:'autoContextPanel',enabled:current.autoContextPanel!==false})
         client.postMessage({type:'blockOptions',enabled:current.blockEditing===true})
         client.postMessage({type:'headingOptions',show:current.showHeadingActions!==false,busy:!!current.headingActionsBusy})

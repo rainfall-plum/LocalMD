@@ -1,11 +1,12 @@
-// Every active text selection can use clipboard commands. Specialized
-// transformations are offered only when their source and AST can be proved.
-// Menu markup is never placed inside the editable DOM.
+// Floating selection UI is a separate, ephemeral view. The settled gesture
+// uses one cached source model; extended type choices are proved on demand.
+// Browser context menus and native ClipboardEvent handling are untouched.
 import {buildBlockModel,blockWitnesses,type BlockModel} from './block-model'
 import {mapListSource} from './list-item-move'
-import {selectionConversions,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,type Pick,type Conversion} from './selection-conversion'
 import type {BlockControlsOwner} from './block-controls'
-type Host=BlockControlsOwner
+import {planWysInlineCode} from './inline-code-selection'
+type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
 // DOM Range offsets count every childNode, not just elements. Chromium can
@@ -130,130 +131,360 @@ function restore(s:Selected){
  }else s.pane.setSelectionRange(s.start,s.end,s.direction)
  return true
 }
-// Selections include visual rows, not only painted glyphs: list bullets,
-// indentation and the blank remainder of a selected line are common menu
-// targets. Do not intercept a different row or a neighbouring table cell.
-function near(s:Selected,e:MouseEvent){
- if(e.button!==2||!e.clientX&&!e.clientY)return true
- if(!('range' in s))return true // native textarea retains its own selection
- const target=e.target instanceof Element?e.target:undefined
- const cell=target?.closest('td,th')
- if(cell&&!s.range.intersectsNode(cell))return false
- const row=target?.closest('li,p,h1,h2,h3,h4,h5,h6,blockquote,pre,td,th')
- if(row&&s.pane.contains(row)&&!s.range.intersectsNode(row))return false
- const a=s.pane.getBoundingClientRect()
- if(e.clientX<a.left||e.clientX>a.right||e.clientY<a.top||e.clientY>a.bottom)return false
- const rects=Array.from(s.range.getClientRects()).filter(r=>r.height>0&&e.clientY>=r.top-3&&e.clientY<=r.bottom+3)
- if(!rects.length)return false
- if(rects.some(r=>e.clientX>=r.left-3&&e.clientX<=r.right+3))return true
- // A different word on the same line is not a marker/blank-area click.
- const point=document.caretRangeFromPoint?.(e.clientX,e.clientY)
- if(point?.startContainer.nodeType===Node.TEXT_NODE){
-  const node=point.startContainer,start=point.startOffset,len=node.textContent?.length??0
-  const probe=document.createRange()
-  for(const i of [start-1,start]){
-   if(i<0||i>=len)continue
-   probe.setStart(node,i);probe.setEnd(node,i+1)
-   if(Array.from(probe.getClientRects()).some(r=>e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom))return s.range.comparePoint(node,i)===0
-  }
- }
- return true
+const formatLabels={bold:'加粗',italic:'斜体',strike:'删除线',link:'链接','inline-code':'行内代码'} as const
+type NativeFormat=keyof typeof formatLabels
+const formatTags:Record<NativeFormat,string>={bold:'strong,b',italic:'em,i',strike:'s,strike,del',link:'a,[data-type="a"]','inline-code':'code'}
+function liveSelection(s:Selected){
+ const now=capture(s.pane)
+ if(!now)return false
+ return 'range' in s?'range' in now&&now.startNode===s.startNode&&now.endNode===s.endNode&&now.startOffset===s.startOffset&&now.endOffset===s.endOffset&&now.backward===s.backward:
+  !('range' in now)&&now.start===s.start&&now.end===s.end&&now.value===s.value&&now.direction===s.direction
 }
-export function installSelectionContextMenu(root:HTMLElement,host:Host){
- const menu=document.createElement('div')
- menu.className='lmd-selection-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label','转换选中内容')
- document.body.append(menu)
- let owner:Owner|undefined,selected:Selected|undefined,pending:Selected|undefined
- function close(){owner=undefined;selected=undefined;pending=undefined;menu.hidden=true;menu.replaceChildren()}
+function markAt(s:Selected,name:NativeFormat){
+ if(!('range' in s))return
+ const mark=parent(s.startNode)?.closest(formatTags[name])
+ return mark&&s.pane.contains(mark)&&mark.contains(s.endNode)?mark:undefined
+}
+function localBlock(s:Selected,n:Node){
+ const e=parent(n)?.closest('p,h1,h2,h3,h4,h5,h6,li,td,th')
+ return e&&s.pane.contains(e)?e:undefined
+}
+function topBlock(s:Selected,n:Node){
+ let e=parent(n)
+ while(e&&e.parentElement!==s.pane)e=e.parentElement
+ return e
+}
+// Basic marks retain the native editor's supported range semantics. Do not
+// send a range which is structurally unsafe to the link/code commands (or an
+// IR insertion that flattens selected inline nodes). The toolbar is useful
+// even when one particular command cannot operate on the current selection.
+function nativeSafe(s:Selected,name:NativeFormat,mode:Owner['mode']){
+ if(!('range' in s)){
+  const text=s.value.slice(s.start,s.end)
+  if(name==='link'&&/[\r\n]/.test(text)||name==='inline-code'&&/\n[ \t]*\n/.test(text))return false
+  if(name==='inline-code'&&text.includes('\x60'))return false
+  // The source cross-paragraph adapter owns blank-line runs. Don't turn
+  // separate list/code/heading lines into a single inline delimiter span.
+  if(/(?:^|\n) {0,3}(?:[-+*] |\d{1,9}[.)] |#{1,6} |>|[\x60~]{3,})/.test(text)&&/\n/.test(text))return false
+  return true
+ }
+ const r=s.range,el=parent(s.startNode),end=parent(s.endNode)
+ if(!el||!end)return false
+ const frag=r.cloneContents(),text=r.toString()
+ const protectedSelector='pre,[data-type="code-block"],img,input,textarea,[contenteditable=false],[data-lmd-fold-token]'
+ const protectedAt=(n:Element)=>{const owner=n.closest(protectedSelector);return owner&&owner!==s.pane&&s.pane.contains(owner)}
+ if(protectedAt(el)||protectedAt(end)||frag.querySelector(protectedSelector))return false
+ const mark=markAt(s,name),a=localBlock(s,s.startNode),b=localBlock(s,s.endNode),inline=name==='inline-code',link=name==='link'
+ if(el.closest('code')||end.closest('code')){
+  if(!inline||!mark||text.replace(/[\u200b]/g,'')!==mark.textContent?.replace(/[\u200b]/g,''))return false
+ }
+ if(inline||link){
+  if(!a||a!==b)return false
+  if(link&&s.startNode!==s.endNode&&!mark&&(el!==end||frag.querySelector('*')))return false
+  if(mode==='ir'&&(s.startNode!==s.endNode&&!mark&&frag.querySelector('.vditor-ir__node,strong,b,em,i,s,strike,del,a,code,.vditor-ir__marker')||/[<>&]/.test(text)))return false
+  if(mark&&text.replace(/[\u200b]/g,'')!==mark.textContent?.replace(/[\u200b]/g,''))return false
+  if(inline&&mode==='wysiwyg'&&!mark){
+   const decision=planWysInlineCode(s.pane,r,document.getSelection())
+   if(decision.kind==='protect')return false
+   if(decision.kind==='whole')return true
+   if(!(r.startContainer instanceof Text))return false
+   // Native Range.surroundContents cannot partially contain an Element.
+   const common=r.commonAncestorContainer
+   for(const endpoint of [r.startContainer,r.endContainer])
+    for(let n:Node|null=endpoint;n&&n!==common;n=n.parentNode)if(n instanceof Element)return false
+  }
+  return true
+ }
+ if(mode==='wysiwyg')return true
+ // IR's native same-block insertion consumes selected DOM text. Leave
+ // mixed inline nodes alone; the existing cross-paragraph plan safely
+ // handles separate plain paragraphs, including partial end points.
+ if(mark&&text.replace(/[\u200b]/g,'')!==mark.textContent?.replace(/[\u200b]/g,''))return false
+ if(/[<>&]/.test(text))return false
+ return topBlock(s,s.startNode)!==topBlock(s,s.endNode)||s.startNode===s.endNode||
+  !frag.querySelector('.vditor-ir__node,strong,b,em,i,s,strike,del,a,code,.vditor-ir__marker,br')
+}
+function blockName(s:Selected,model?:BlockModel,pick?:Pick){
+ if(!('range' in s)){
+  if(!model||!pick)return '源码'
+  const a=model.blocks.findIndex(b=>pick.start>=b.start&&pick.start<b.end),b=model.blocks.findIndex(z=>pick.end>z.start&&pick.end<=z.end)
+  const nodes=blockWitnesses(model)
+  if(a<0||b<0||!nodes)return '源码'
+  if(a!==b&&model.blocks.slice(a,b+1).some(z=>z.type!==model.blocks[a].type))return '多种块'
+  const n=nodes[a]
+  return n.Type==='NodeHeading'?'H'+n.HeadingLevel:n.Type==='NodeList'?(n.ListData as {Typ?:number})?.Typ===1?'有序列表':(n.ListData as {Typ?:number})?.Typ===3?'任务列表':'无序列表':n.Type==='NodeBlockquote'?'引用':n.Type==='NodeTable'?'表格':n.Type==='NodeCodeBlock'?'代码块':'正文'
+ }
+ const label=(node:Node)=>{
+  const el=parent(node)?.closest('li,blockquote,h1,h2,h3,h4,h5,h6,pre,[data-type="code-block"],td,th,p')
+  if(!el||el===s.pane||!s.pane.contains(el))return '正文'
+  const li=el.closest('li')
+  if(li&&s.pane.contains(li)){
+   if(li.hasAttribute('data-lmd-fold'))return '折叠列表'
+   if(li.querySelector(':scope > input[type=checkbox],:scope > p > input[type=checkbox]'))return '任务列表'
+   return li.parentElement?.matches('ol')?'有序列表':'无序列表'
+  }
+  if(el.matches('h1,h2,h3,h4,h5,h6'))return el.tagName.toUpperCase()
+  if(el.matches('pre,[data-type="code-block"]'))return '代码块'
+  if(el.matches('td,th'))return '表格'
+  if(el.closest('blockquote'))return '引用'
+  return '正文'
+ }
+ const a=label(s.startNode),b=label(s.endNode)
+ return a===b?a:'多种块'
+}
+type Bounds={left:number;right:number;top:number;bottom:number;width:number;height:number}
+function sourceBounds(s:Extract<Selected,{value:string}>,point?:{x:number;y:number}):Bounds[]{
+ const p=s.pane,box=p.getBoundingClientRect()
+ // Textarea has no Range geometry. The mirror is only used for keyboard
+ // selections; a real completed pointer gesture gives a better anchor.
+ if(point&&point.x>=box.left&&point.x<=box.right&&point.y>=box.top&&point.y<=box.bottom)
+  return [{left:point.x,right:point.x,top:point.y-12,bottom:point.y+12,width:0,height:24}]
+ if(s.value.length>64*1024)return [box]
+ const mirror=document.createElement('div'),style=getComputedStyle(p)
+ mirror.style.cssText='position:fixed;visibility:hidden;pointer-events:none;left:-100000px;top:0;box-sizing:border-box;border:0;margin:0;height:auto;'
+ for(const key of ['font-family','font-size','font-weight','font-style','font-variant','line-height','letter-spacing','word-spacing','tab-size','padding-top','padding-right','padding-bottom','padding-left','word-break','overflow-wrap','direction','text-indent'])mirror.style.setProperty(key,style.getPropertyValue(key))
+ mirror.style.width=p.clientWidth+'px';mirror.style.whiteSpace=p.wrap==='off'?'pre':'pre-wrap'
+ const span=document.createElement('span');span.textContent=s.value.slice(s.start,s.end)
+ mirror.append(s.value.slice(0,s.start),span,s.value.slice(s.end)||'\u200b');document.body.append(mirror)
+ try{
+  const b=mirror.getBoundingClientRect()
+  return Array.from(span.getClientRects(),r=>{
+   const left=box.left+p.clientLeft+r.left-b.left-p.scrollLeft,top=box.top+p.clientTop+r.top-b.top-p.scrollTop
+   return {left,top,right:left+r.width,bottom:top+r.height,width:r.width,height:r.height}
+  })
+ }finally{mirror.remove()}
+}
+const clamp=(x:number,min:number,max:number)=>Math.max(min,Math.min(x,max))
+function glyph(value:string){
+ const span=document.createElement('span');span.className='lmd-selection-glyph';span.ariaHidden='true';span.textContent=value;return span
+}
+function nativeGlyph(root:HTMLElement,name:NativeFormat){
+ const svg=root.querySelector('.vditor-toolbar button[data-type="'+name+'"] svg')
+ if(svg){const copy=svg.cloneNode(true) as SVGElement;copy.setAttribute('aria-hidden','true');copy.setAttribute('focusable','false');return copy}
+ return glyph({bold:'B',italic:'I',strike:'S',link:'↗','inline-code':'‹›'}[name])
+}
+function typeGlyph(id:Conversion['id']){
+ return ({paragraph:'¶',heading:'H₃',h1:'H₁',h2:'H₂',h4:'H₄',h5:'H₅',h6:'H₆',bullet:'•',ordered:'1.',quote:'❝',inline:'‹›',fence:'{ }',fold:'▸'})[id]
+}
+export function installSelectionToolbar(root:HTMLElement,host:Host){
+ const toolbar=document.createElement('div'),types=document.createElement('div')
+ toolbar.className='lmd-selection-toolbar';toolbar.hidden=true;toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','选区编辑工具栏')
+ toolbar.setAttribute('aria-keyshortcuts','Alt+Shift+F')
+ types.className='lmd-selection-types';types.id='lmd-selection-types';types.hidden=true;types.setAttribute('role','menu');types.setAttribute('aria-label','转换选中内容')
+ document.body.append(toolbar,types)
+ type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[]}
+ let cache:{live:Owner;model:BlockModel|undefined}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
+ let enabled=true,selected:Selected|undefined,owner:Owner|undefined,timer=0,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
+ let typeButton:HTMLButtonElement|undefined
+ const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
+ function closeType(){owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false')}
+ function close(){clearTimeout(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
+ function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
  function fresh(saved:Owner|undefined){
   if(!saved||!host.current())return false
   const live=host.sample()
   return !!live&&live.source===saved.source&&live.revision===saved.revision&&live.mode===saved.mode&&live.epoch===saved.epoch&&live.domain===saved.domain&&live.pane===saved.pane
  }
+ function selectionProof(s:Selected){
+  const live=host.sample()
+  if(!live||live.pane!==s.pane||selected!==s||!valid(s))return
+  viewOwner=live
+  if(!cache||cache.live.source!==live.source||cache.live.revision!==live.revision||cache.live.epoch!==live.epoch||cache.live.mode!==live.mode||cache.live.domain!==live.domain){
+   const tested=buildBlockModel(live.source,live.revision,live.render)
+   cache={live,model:tested.ok?tested.model:undefined}
+  }
+  const model=cache.model;if(!model)return
+  const pick='range' in s?richPick(live,model,host,s.range):{start:s.start,end:s.end}
+  if(!pick)return
+  const base=selectionConversions(model,pick,live.render)
+  return {live,model,pick,base}
+ }
  function choose(command:Conversion){
-  const saved=owner;close()
+  const saved=owner,s=selected
+  if(!valid(s)){close();return}
+  close()
   if(!saved||!fresh(saved)||!host.apply(saved,command.plan,command.id==='fold'?'selected-fold':'selected-content'))host.notice('未更改原文：请重新选择内容，或在分屏源码中操作。')
  }
- function clipboard(action:'copy'|'cut'|'paste'){
-  const saved=owner,s=selected;close()
-  if(!s||!host.current()||host.pane()!==s.pane||saved&&!fresh(saved)||action==='cut'&&!saved||!restore(s)){
-   host.notice('文档已变化，请重新选择内容。');return
-  }
-  // Native clipboard events use the existing Markdown/image adapters.
-  // Vditor's cut handler invokes execCommand('delete'); nesting it inside
-  // another execCommand('cut') fails in Chromium. Never issue a separate
-  // synthetic delete that could bypass protected fold/fence cut guards.
-  if(action==='cut'){host.notice('请按 Ctrl+X 剪切，或按住 Shift 右键使用浏览器菜单。');return}
-  // An opaque iframe cannot read arbitrary clipboard data, either.
-  if(action==='paste'){host.notice('请按 Ctrl+V 粘贴，或按住 Shift 右键使用浏览器菜单。');return}
+ function inline(){
+  const s=selected
+  if(!valid(s)||!s){close();return}
+  const command=proof?.base.find(c=>c.id==='inline')
+  owner=proof?.live
+  if(command)choose(command);else format('inline-code')
+ }
+ function copy(){
+  const s=selected
+  if(!valid(s)||!s){close();return}
+  close()
+  if(!restore(s))return
   try{if(!document.execCommand('copy'))host.notice('未取得剪贴板权限，请按 Ctrl+C。')}
   catch{host.notice('未取得剪贴板权限，请按 Ctrl+C。')}
  }
- // Chromium may collapse the selection on a right mousedown before the
- // contextmenu event, especially beside a list marker or trailing text. Keep
- // that exact earlier range for this gesture only, not a remembered old one.
- root.addEventListener('mousedown',e=>{
-  pending=undefined
-  const pane=host.pane()
-  if(e.button!==2||e.shiftKey||!host.current()||!pane||!(e.target instanceof Node)||!pane.contains(e.target))return
-  const s=capture(pane)
-  // Let textarea manage its native selection/caret on a right click.
-  if(!s||!('range' in s)||!near(s,e))return
-  pending=s;e.preventDefault()
- },true)
- root.addEventListener('contextmenu',e=>{
-  const prior=pending;close()
-  if(!e.cancelable||e.shiftKey||!host.current())return
-  const pane=host.pane()
-  if(!pane||!(e.target instanceof Node)||!pane.contains(e.target))return
-  const s=prior?.pane===pane&&belongs(prior)&&near(prior,e)?prior:capture(pane)
-  if(!s||!near(s,e))return
+ function nativeAvailable(s:Selected,name:NativeFormat,mode:Owner['mode']){
+  const native=root.querySelector<HTMLButtonElement>('.vditor-toolbar button[data-type="'+name+'"]')
+  return !!native&&!native.disabled&&!native.classList.contains('vditor-menu--disabled')&&nativeSafe(s,name,mode)&&host.canNativeFormat(name)
+ }
+ function format(name:NativeFormat){
+  const s=selected
+  if(!valid(s)||!s){close();return}
+  const native=root.querySelector<HTMLButtonElement>('.vditor-toolbar button[data-type="'+name+'"]')
   const live=host.sample()
+  if(!live||live.pane!==s.pane||selected!==s||!valid(s)){close();return}
+  if(!native||!nativeAvailable(s,name,live.mode)){
+   host.notice('当前选区无法安全执行此操作，原文未修改。请缩小选区或切到分屏源码。');close();return
+  }
+  const active=!!markAt(s,name)
+  close()
+  if(!restore(s)||!host.current())return
+  native.classList.toggle('vditor-menu--current',active)
+  // Reuse the existing Vditor toolbar and LocalMD's cross-format, history,
+  // permission, and link-popover handlers; do not reconstruct DOM content.
+  native.click()
+ }
+ function menuPosition(){
+  if(types.hidden||!typeButton)return
+  const box=toolbar.getBoundingClientRect(),a=typeButton.getBoundingClientRect(),inset=6,gap=4
+  const below=innerHeight-inset-box.bottom-gap,above=box.top-inset-gap
+  const useBelow=below>=Math.min(types.scrollHeight,168)||below>=above
+  types.style.maxHeight=Math.max(40,useBelow?below:above)+'px'
+  types.style.left=clamp(a.left,inset,innerWidth-inset-types.offsetWidth)+'px'
+  types.style.top=clamp(useBelow?box.bottom+gap:box.top-gap-types.offsetHeight,inset,innerHeight-inset-types.offsetHeight)+'px'
+ }
+ function toggleTypes(){
+  if(!types.hidden){closeType();return}
+  const s=selected
+  if(!s||!valid(s)){close();return}
   let options:Conversion[]=[]
-  if(!belongs(s)||host.pane()!==pane||!host.current())return
-  if(live?.pane===pane)try{
-   const tested=buildBlockModel(live.source,live.revision,live.render)
-   if(tested.ok){
-    const pick='range' in s?richPick(live,tested.model,host,s.range):{start:s.start,end:s.end}
-    if(pick)options=selectionConversions(tested.model,pick,live.render)
+  try{
+   const saved=proof
+   if(saved&&fresh(saved.live)&&selected===s){owner=saved.live;options=selectionBlockTypes(saved.model,saved.pick,saved.live.render,saved.base)}
+  }catch{/* leave the original range and Markdown untouched */}
+  if(selected!==s||!valid(s))return close()
+  const definitions:readonly [Conversion['id'],string,string][]=[
+   ['paragraph','正文','正文'],['h1','一级标题','H1'],['h2','二级标题','H2'],['heading','三级标题','H3'],['h4','四级标题','H4'],['h5','五级标题','H5'],['h6','六级标题','H6'],
+   ['bullet','无序列表','无序列表'],['ordered','有序列表','有序列表'],['quote','引用','引用'],['fence','代码块 · txt','代码块'],['fold','折叠列表（整项）','折叠列表']
+  ]
+  const current=blockName(s,proof?.model,proof?.pick)
+  for(const [id,label,type] of definitions){
+   const command=options.find(c=>c.id===id),isCurrent=current===type
+   const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitem');b.dataset.convert=id
+   b.disabled=!command
+   b.append(glyph(typeGlyph(id)),document.createTextNode(label))
+   if(isCurrent){
+    b.dataset.current='true';b.setAttribute('aria-current','true')
+    const mark=glyph('✓');mark.classList.add('lmd-selection-current');b.append(mark)
    }
-  }catch{/* Native clipboard commands still work when structure cannot be mapped. */}
-  e.preventDefault();e.stopPropagation();owner=live;selected=s
-  const box='range' in s?s.range.getBoundingClientRect():pane.getBoundingClientRect()
-  const item=(label:string,icon:string,run:()=>void,shortcut?:string)=>{
-   const btn=document.createElement('button');btn.type='button';btn.setAttribute('role','menuitem')
-   const glyph=document.createElement('span');glyph.ariaHidden='true';glyph.textContent=icon
-   btn.append(glyph,document.createTextNode(label))
-   if(shortcut){const key=document.createElement('kbd');key.textContent=shortcut;key.ariaHidden='true';btn.append(key)}
-   btn.addEventListener('click',run);menu.append(btn)
-   return btn
+   b.title=command?command.label:isCurrent?'当前类型':'此选区不适用'
+   if(command)b.onclick=()=>choose(command)
+   types.append(b)
   }
-  for(const cmd of options)item(cmd.label,{heading:'H₃',inline:'‹›',fence:'{ }',fold:'▸'}[cmd.id],()=>choose(cmd)).dataset.convert=cmd.id
-  if(options.length){
-   const line=document.createElement('hr');line.setAttribute('role','separator');menu.append(line)
+  types.hidden=false;typeButton?.setAttribute('aria-expanded','true');menuPosition()
+ }
+ function position(s:Selected){
+  const pane=s.pane.getBoundingClientRect(),inset=6,gap=7
+  const rects=('range' in s?Array.from(s.range.getClientRects()):sourceBounds(s,point))
+   .filter(r=>r.height>0&&r.bottom>Math.max(0,pane.top)&&r.top<Math.min(innerHeight,pane.bottom)&&r.right>=pane.left&&r.left<=pane.right)
+  if(!rects.length)return false
+  const top=Math.max(pane.top,rects.reduce((y,r)=>Math.min(y,r.top),Infinity)),bottom=Math.min(pane.bottom,rects.reduce((y,r)=>Math.max(y,r.bottom),-Infinity))
+  const first=rects[0],left=clamp((first.left+first.right-toolbar.offsetWidth)/2,inset,innerWidth-toolbar.offsetWidth-inset)
+  const above=top-gap-toolbar.offsetHeight,below=bottom+gap
+  // Stay out of the selected text where possible, including a wrapped
+  // compact native toolbar. A full-viewport selection may need to overlay.
+  const fitsAbove=above>=Math.max(inset,pane.top),fitsBelow=below+toolbar.offsetHeight<=innerHeight-inset
+  const y=fitsAbove?above:fitsBelow?below:top>=innerHeight-bottom?above:below
+  toolbar.style.left=left+'px';toolbar.style.top=clamp(y,inset,innerHeight-toolbar.offsetHeight-inset)+'px';return true
+ }
+ function show(){
+  timer=0
+  const pane=host.pane(),lastPoint=point
+  if(!enabled||composing||!host.current()||!pane||!pane.contains(document.activeElement))return close()
+  const s=capture(pane)
+  if(!s||!('range' in s?selectedText(s.range):s.value.slice(s.start,s.end)).trim())return close()
+  if(selected&&valid(selected)&&liveSelection(selected)&&!toolbar.hidden)return
+  close();selected=s;point=lastPoint
+  try{proof=selectionProof(s)}catch{}
+  if(selected!==s||!valid(s))return close()
+  // Maintain a consistent, compact tool order even when some operations
+  // do not apply. The current selection (not a stale toolbar icon) is the
+  // authority for disabling controls.
+  const btn=(label:string,icon:Node,run:()=>void,available=true)=>{
+   const b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.title=available?label:label+' · 此选区不适用'
+   b.append(icon);b.disabled=!available;b.onclick=()=>{if(!b.disabled)run()};toolbar.append(b);return b
   }
-  item('复制','C',()=>clipboard('copy'),'Ctrl+C').dataset.clipboard='copy'
-  if(live)item('返回编辑区剪切','X',()=>clipboard('cut'),'Ctrl+X').dataset.clipboard='cut'
-  item('返回编辑区粘贴','V',()=>clipboard('paste'),'Ctrl+V').dataset.clipboard='paste'
-  const hint=document.createElement('small')
-  hint.textContent=options.length?'Shift + 右键打开浏览器菜单':'此选区暂无安全转换；Shift + 右键打开浏览器菜单'
-  menu.append(hint);menu.hidden=false
-  const left=e.clientX||box.left,top=e.clientY||box.bottom
-  menu.style.left=Math.max(4,Math.min(left,innerWidth-menu.offsetWidth-4))+'px'
-  menu.style.top=Math.max(4,Math.min(top,innerHeight-menu.offsetHeight-4))+'px'
-  ;(menu.querySelector('button') as HTMLButtonElement).focus({preventScroll:true})
+  const title=document.createElement('span');title.className='lmd-selection-type-label';title.textContent=blockName(s,proof?.model,proof?.pick)
+  typeButton=btn('转换块类型',title,toggleTypes);typeButton.className='lmd-selection-type-button';typeButton.append(glyph('⌄'))
+  typeButton.setAttribute('aria-haspopup','menu');typeButton.setAttribute('aria-expanded','false');typeButton.setAttribute('aria-controls',types.id)
+  for(const name of ['bold','italic','strike','link'] as const){
+   const available=!!viewOwner&&nativeAvailable(s,name,viewOwner.mode)
+   const b=btn(formatLabels[name],nativeGlyph(root,name),()=>format(name),available);b.dataset.format=name
+   if(name!=='link')b.setAttribute('aria-pressed',String(!!markAt(s,name)))
+  }
+  const codeAvailable=!!proof?.base.some(c=>c.id==='inline')||!!viewOwner&&nativeAvailable(s,'inline-code',viewOwner.mode)
+  const code=btn('转为行内代码',nativeGlyph(root,'inline-code'),inline,codeAvailable);code.dataset.convert='inline'
+  code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
+  btn('复制选中内容',glyph('⧉'),copy).dataset.clipboard='copy'
+  toolbar.hidden=false
+  if(!position(s))close()
+ }
+ function schedule(p?:{x:number;y:number}){
+  if(!enabled||composing)return
+  clearTimeout(timer);point=p
+  // Pointerup/keyup precede the kernel's final selection update. Coalesce
+  // those events into one completed gesture, not every selectionchange.
+  timer=window.setTimeout(show,45)
+ }
+ document.addEventListener('pointerdown',e=>{
+  if(inUi(e.target))return
+  close()
+  const pane=host.pane()
+  if(e.isPrimary&&e.button===0&&pane&&e.target instanceof Node&&pane.contains(e.target))pointerId=e.pointerId
  },true)
- menu.addEventListener('mousedown',e=>e.preventDefault())
- menu.addEventListener('keydown',e=>{
-  const all=Array.from(menu.querySelectorAll('button')),i=all.indexOf(document.activeElement as HTMLButtonElement)
-  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();const s=selected;close();if(s&&host.pane()===s.pane&&host.current())restore(s);return}
-  if(e.key==='Tab'){close();return}
-  const next=e.key==='ArrowDown'?(i+1)%all.length:e.key==='ArrowUp'?(i+all.length-1)%all.length:e.key==='Home'?0:e.key==='End'?all.length-1:undefined
-  if(next!==undefined){e.preventDefault();all[next]?.focus({preventScroll:true})}
+ document.addEventListener('pointerup',e=>{
+  if(pointerId!==e.pointerId)return
+  pointerId=undefined
+  if(e.button===0)schedule({x:e.clientX,y:e.clientY})
+ },true)
+ document.addEventListener('pointercancel',close,true)
+ // Deliberately no preventDefault or stopPropagation on right clicks.
+ document.addEventListener('contextmenu',close,true)
+ document.addEventListener('selectionchange',()=>{
+  if(selected&&!inUi(document.activeElement)&&!liveSelection(selected))close()
  })
- document.addEventListener('pointerdown',e=>{if(!menu.hidden&&e.target instanceof Node&&!menu.contains(e.target))close()},true)
- document.addEventListener('focusin',e=>{if(!menu.hidden&&e.target instanceof Node&&!menu.contains(e.target))close()},true)
- window.addEventListener('resize',close);window.addEventListener('blur',close);window.addEventListener('pagehide',close)
- document.addEventListener('scroll',e=>{if(!menu.hidden&&e.target instanceof Node&&!menu.contains(e.target))close()},true)
- return {close}
+ root.addEventListener('compositionstart',()=>{composing=true;close()},true)
+ root.addEventListener('compositionend',()=>{composing=false;close()},true)
+ root.addEventListener('beforeinput',close,true);root.addEventListener('input',close,true)
+ document.addEventListener('focusin',e=>{if(!inUi(e.target)&&!(e.target instanceof Node&&host.pane()?.contains(e.target)))close()},true)
+ const isSelectionKey=(e:KeyboardEvent)=>e.shiftKey&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)||(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'
+ root.addEventListener('keyup',e=>{
+  const pane=host.pane()
+  if(!e.isComposing&&e.keyCode!==229&&isSelectionKey(e)&&pane&&e.target instanceof Node&&pane.contains(e.target))schedule()
+ },true)
+ document.addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229||composing)return
+  if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){close();return}
+  if(e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyF'&&selected&&valid(selected)){
+   e.preventDefault();e.stopPropagation();(toolbar.querySelector('button') as HTMLButtonElement)?.focus({preventScroll:true});return
+  }
+  if(toolbar.hidden)return
+  if(['Alt','Shift','Control','Meta','AltGraph'].includes(e.key))return
+  if(e.key==='Escape'){
+   if(inUi(e.target)){e.preventDefault();e.stopPropagation()
+    if(!types.hidden){closeType();typeButton?.focus({preventScroll:true})}
+    else{const s=selected;close();if(s&&host.current()&&host.pane()===s.pane)restore(s)}
+   }else close()
+   return
+  }
+  if(!inUi(e.target)){close();return}
+  if(e.key==='Tab'){const s=selected;close();if(s&&host.current()&&host.pane()===s.pane)restore(s);return}
+  const list=Array.from((types.contains(e.target as Node)?types:toolbar).querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+  if(e.key==='ArrowDown'&&e.target===typeButton){
+   e.preventDefault();e.stopPropagation();if(types.hidden)toggleTypes();types.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true});return
+  }
+  const i=list.indexOf(document.activeElement as HTMLButtonElement),next=['ArrowRight','ArrowDown'].includes(e.key)?(i+1)%list.length:['ArrowLeft','ArrowUp'].includes(e.key)?(i+list.length-1)%list.length:e.key==='Home'?0:e.key==='End'?list.length-1:undefined
+  if(next!==undefined){e.preventDefault();e.stopPropagation();list[next]?.focus({preventScroll:true})}
+ },true)
+ for(const el of [toolbar,types])el.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()})
+ window.addEventListener('resize',close);window.addEventListener('blur',close);window.addEventListener('pagehide',()=>{cache=undefined;close()})
+ document.addEventListener('scroll',e=>{if(!inUi(e.target))close()},true)
+ return {close,invalidate(){cache=undefined;close()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
 }

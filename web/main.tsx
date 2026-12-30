@@ -187,7 +187,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
         <Editor docId={doc.id} onCopyIntent={beginCopyIntent} jump={doc.jump} onJumpSent={()=>{doc.jump=undefined}} onFollow={href=>void ws.follow(href,doc.id)}
           onFullSearch={()=>tools({action:'search'})} onExitMode={view.exitMode} value={doc.text} mode={doc.mode} readOnly={!doc.editable || view.reading}
           allowMarkdownConversion={doc.allowMarkdownConversion}
-          blockEditing={ws.blockEditing} autoContextPanel={ws.autoContextPanel} nestedOrderedMarkers={ws.newOrderedMarkers} legacyOrderedMarkers={ws.legacyOrderedMarkers} showHeadingActions={ws.showHeadingActions} headingActionsBusy={doc.saving||doc.uploading>0||doc.composing}
+          blockEditing={ws.blockEditing} autoContextPanel={ws.autoContextPanel} selectionToolbar={ws.selectionToolbar} nestedOrderedMarkers={ws.newOrderedMarkers} legacyOrderedMarkers={ws.legacyOrderedMarkers} showHeadingActions={ws.showHeadingActions} headingActionsBusy={doc.saving||doc.uploading>0||doc.composing}
           headingBaseline={{rev:doc.disk.baseRev,text:doc.disk.text}}
           reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} documentWidthPercent={view.documentWidthPercent} onContentWidth={view.onContentWidth} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           takeoverOpen={ws.modal==='takeover' && ws.active===doc && !showHost} accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}

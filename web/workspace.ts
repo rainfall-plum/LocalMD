@@ -264,6 +264,13 @@ class Workspace {
     this.update()
     return persisted
   }
+  selectionToolbar = readPref('selectionToolbar',true,asBool)
+  setSelectionToolbar(value:boolean){
+    this.selectionToolbar=value
+    const persisted=tryWritePref('selectionToolbar',value)
+    this.update()
+    return persisted
+  }
   blockEditing = readPref('blockEditing',false,asBool)
   setBlockEditing(value:boolean){
     this.blockEditing=value

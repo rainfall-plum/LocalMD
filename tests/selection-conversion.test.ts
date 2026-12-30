@@ -2,7 +2,7 @@
 import {createRequire} from 'node:module'
 import {describe,it,expect} from 'vitest'
 import {buildBlockModel} from '../editor/block-model'
-import {selectionConversions,proveSelectionFoldProjection} from '../editor/selection-conversion'
+import {selectionConversions,selectionBlockTypes,proveSelectionFoldProjection} from '../editor/selection-conversion'
 const req=createRequire(import.meta.url);req('vditor/dist/js/lute/lute.min.js')
 const lute=(globalThis as unknown as {Lute:{New:()=>{RenderJSON:(s:string)=>string}}}).Lute.New()
 const render=(s:string)=>lute.RenderJSON(s)
@@ -97,6 +97,15 @@ describe('contextual source conversion',()=>{
   expect(proveSelectionFoldProjection(plan,canonical.replace('Top\n\n','Top\n\n\n'),render)).toBe(false)
   expect(proveSelectionFoldProjection(plan,canonical.replace('    2. A','    2. Changed'),render)).toBe(false)
   expect(proveSelectionFoldProjection(plan,canonical.replace('折叠标题\n\n    2.','折叠标题\n    2.'),render)).toBe(false)
+ })
+ it('only exposes proven block type choices for completed selections',()=>{
+  const md='Alpha Beta',model=buildBlockModel(md,3,render);expect(model.ok).toBe(true)
+  if(!model.ok)return
+  const options=selectionBlockTypes(model.model,{start:0,end:5},render)
+  for(const [id,mark] of [['h1','#'],['h2','##'],['heading','###'],['h4','####'],['h5','#####'],['h6','######'],['bullet','-'],['ordered','1.'],['quote','>']])
+   expect(options.find(c=>c.id===id)?.plan.expectedText).toBe(mark+' Alpha Beta')
+  const nested='- Parent\n  - Child\n- Other',r=buildBlockModel(nested,3,render);if(!r.ok)throw Error('bad fixture')
+  expect(selectionBlockTypes(r.model,{start:nested.indexOf('Child'),end:nested.length},render)).toEqual([])
  })
  it('does not split a surrogate pair or infer a stale selection',()=>{
   const s='😀 end';for(const [a,b] of [[1,3],[-1,2],[5,4],[0,127]])expect(actions(s,a,b)).toEqual([])

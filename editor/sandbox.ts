@@ -1,5 +1,5 @@
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
-import {installSelectionContextMenu} from './selection-context-menu'
+import {installSelectionToolbar} from './selection-context-menu'
 import {proveSelectionFoldProjection} from './selection-conversion'
 import {proveBlockMoveProjection,proveParagraphGapProjection} from './block-gap-proof'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
@@ -1010,7 +1010,19 @@ const blockHost:BlockControlsOwner={
   }
 }
 const blockControls=installBlockControls(root,blockHost)
-const selectionContext=installSelectionContextMenu(root,blockHost)
+const selectionContext=installSelectionToolbar(root,{...blockHost,canNativeFormat(command){
+  if(!editor||!blockEditable())return false
+  if(!['bold','italic','strike'].includes(command))return true
+  const v=editor.vditor,render=(md:string)=>v.lute.RenderJSON(md)
+  // The existing cross-format planners are pure preflights until their
+  // returned edit is invoked. A null decision means the native command
+  // deliberately refuses the mixed structure; gray it out in the toolbar.
+  try{
+    if(mode==='sv')return planSourceCrossInline(v.sv!.element,command,render)!==null
+    return planRichCross(v[mode]!.element,mode,command,s=>mode==='ir'?v.lute.Md2VditorIRDOM(s):v.lute.Md2VditorDOM(s),
+      html=>mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html),render)!==null
+  }catch{return false}
+}})
 // Forward only a real native clipboard gesture and the current authority.
 // The owner cancels its older conversion without modifying native copy,
 // selection, editor input, or history.
@@ -1021,7 +1033,7 @@ window.addEventListener('copy',e=>blockControls.copyTo(e),true)
 function permissions() {
   if (!editor) return
   blockControls.sync()
-  selectionContext.close()
+  selectionContext.invalidate()
   if (readOnly || blocked || historyReplay || reading) clearPasteNotice()
   if (readOnly || blocked || historyReplay) {
     editor.disabled()
@@ -1450,6 +1462,8 @@ window.addEventListener('message', e => {
         if(headingBaseline?.rev!==data.rev||headingBaseline?.text!==data.text)headingBaselineCache.baseline=undefined
         headingBaseline={rev:data.rev,text:data.text}
       }
+    }else if(data.type==='selectionToolbar'){
+      selectionContext.setEnabled(data.enabled!==false)
     }else if(data.type==='autoContextPanel'){
       nativePopovers.setAutomatic(data.enabled!==false)
     }else if(data.type==='blockOptions'){
@@ -1500,7 +1514,7 @@ window.addEventListener('message', e => {
       reading=!!data.reading
       presentation.apply(data)
       refreshCodeColors()
-      if(changed){syncReader();refreshHistory();blockControls.sync()}
+      if(changed){selectionContext.invalidate();syncReader();refreshHistory();blockControls.sync()}
     } else if (data.type === 'reply') {
       const item = pending.get(data.id)
       pending.delete(data.id)

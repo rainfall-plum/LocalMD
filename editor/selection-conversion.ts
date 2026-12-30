@@ -1,14 +1,14 @@
 // Bounds come from the original Markdown (UTF-16, never rendered innerText).
-// Parse proposed commands only for an explicit right click; each command
+// Parse proposed commands only for an explicit toolbar action; each command
 // must preserve every unrelated AST subtree before it can reach the writer.
 import {blockWitnesses,readBlockNodes,sameBlockAst,type BlockModel} from './block-model'
-import {planBlockTransaction,type BlockPlan} from './block-transaction'
+import {planBlockTransaction,type BlockPlan,type BlockTarget} from './block-transaction'
 import {mapListSource} from './list-item-move'
 import type {AstJsonObject,RenderAstJson} from './ast-view'
 type Edit=Extract<BlockPlan,{kind:'edit'}>
 type ListGroup=NonNullable<ReturnType<typeof mapListSource>>
 export type Pick={start:number;end:number;exactText?:boolean}
-export type Conversion={id:'heading'|'inline'|'fence'|'fold';label:string;plan:Edit}
+export type Conversion={id:'heading'|'inline'|'fence'|'fold'|Exclude<BlockTarget,'h3'>;label:string;plan:Edit}
 
 const kids=(v:AstJsonObject)=>Array.isArray(v.Children)?v.Children as AstJsonObject[]:[]
 const nodeText=(s:string)=>({Type:'NodeText',Data:s})
@@ -323,6 +323,28 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
  return out
 }
 
+// The type submenu extends the existing H3 command using the very same
+// block conversion witness. Only independent, proven whole-root operations
+// are offered; a multi-item or nested list is not flattened into a heading.
+export function selectionBlockTypes(m:BlockModel,pick:Pick,render:RenderAstJson,planned?:readonly Conversion[],firstOnly=false):Conversion[]{
+ const conversions=(planned??selectionConversions(m,pick,render)).filter(c=>c.id!=='inline')
+ if(firstOnly&&conversions.length)return conversions.slice(0,1)
+ let {start,end}=pick
+ while(start<end&&/[\r\n]/.test(m.source[start]))start++
+ while(end>start&&/[\r\n]/.test(m.source[end-1]))end--
+ if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end>m.source.length||end<=start||!boundary(m.source,start)||!boundary(m.source,end))return conversions
+ const first=m.blocks.findIndex(b=>start>=b.start&&start<b.end),last=m.blocks.findIndex(b=>end>b.start&&end<=b.end)
+ if(first<0||last<first||(first!==last&&(start!==m.blocks[first].start||end!==m.blocks[last].end)))return conversions
+ const targets:readonly [BlockTarget,string][]=[['paragraph','正文'],['h1','一级标题'],['h2','二级标题'],['h3','三级标题'],['h4','四级标题'],['h5','五级标题'],['h6','六级标题'],['bullet','无序列表'],['ordered','有序列表'],['quote','引用']]
+ for(const [target,label] of targets){
+  const id=target==='h3'?'heading':target
+  if(conversions.some(c=>c.id===id))continue
+  const p=planBlockTransaction(m,{first,last},{type:'convert',to:target},render)
+  if(p.ok&&p.kind==='edit'){conversions.push({id,label:'转为'+label,plan:p});if(firstOnly)return conversions}
+ }
+ const order=['paragraph','h1','h2','heading','h4','h5','h6','bullet','ordered','quote','fence','fold']
+ return conversions.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id))
+}
 // Only a deliberately requested fold may introduce a loose-list separator
 // to represent the new subtree. Every nonblank line must survive verbatim,
 // the complete Lute structure must be equal, and the projection may change
