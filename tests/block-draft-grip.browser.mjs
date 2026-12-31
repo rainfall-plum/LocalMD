@@ -30,7 +30,9 @@ try{
  const page=await ctx.newPage(),errors=[];page.setDefaultTimeout(6000);page.on('pageerror',e=>errors.push(e.message))
  await ctx.route(u=>/^https?:/.test(u.href)&&u.origin!==svc.origin,r=>r.abort())
  let hold=false,release,seen
- const entered=new Promise(ok=>seen=ok),gate=new Promise(ok=>release=ok)
+ let entered,gate
+ function armObservation(){entered=new Promise(ok=>seen=ok);gate=new Promise(ok=>release=ok);hold=true}
+ async function waitForObservation(message){let timer;try{await Promise.race([entered,new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error(message)),17000)})])}finally{clearTimeout(timer)}}
  await ctx.route('**/api'+url,async r=>{if(hold&&r.request().method()==='GET'){hold=false;seen();await gate}await r.continue()})
  await page.goto(svc.ticket());await page.locator('iframe.lmd-editor[aria-busy=false]').waitFor()
  await page.getByRole('button',{name:'查看草稿',exact:true}).waitFor()
@@ -38,9 +40,9 @@ try{
  await paras.first().hover();await grip.waitFor();const box=await grip.boundingBox()
  const x=box.x+box.width/2,y=box.y+box.height/2
  await page.mouse.move(x,y,{steps:5});assert.equal(await grip.isVisible(),true)
- hold=true
+ armObservation()
  try{
-  await Promise.race([entered,new Promise((_,fail)=>setTimeout(()=>fail(Error('No periodic snapshot observed')),17000))])
+  await waitForObservation('No periodic snapshot observed')
   await grip.waitFor({state:'hidden'});assert.equal(await launch.isDisabled(),true)
   assert.equal((await paras.first().textContent()).trim(),'Alpha')
   console.log('PASS pending disk check pauses history actions and preserves source')
@@ -57,4 +59,29 @@ try{
  await page.keyboard.press('Control+z');await page.waitForTimeout(300);assert.equal((await paras.first().textContent()).trim(),'Alpha')
  assert.equal(await fs.readFile(path.join(root,'fixture.md'),'utf8'),initial);assert.deepEqual(errors,[])
  console.log('PASS prior draft, stationary grip resumes, exact real drag+undo')
+ // Suspend an actual in-flight drag on this same host. The DOM gesture may
+ // continue after the authority returns, but it must not commit an old move.
+ // Exercise the real periodic check, not a fabricated DOM or history event.
+ await paras.first().hover();await grip.waitFor();const nextGrip=await grip.boundingBox()
+ const gx=nextGrip.x+nextGrip.width/2,gy=nextGrip.y+nextGrip.height/2
+ await page.mouse.move(gx,gy);await page.mouse.down();await page.mouse.move(gx+14,gy+2,{steps:5});await page.mouse.move(dest.x+40,dest.y+dest.height*.8,{steps:12})
+ const ghost=f.locator('.lmd-block-drag-ghost'),marker=f.locator('.lmd-block-drop')
+ await marker.waitFor();await ghost.waitFor();armObservation()
+ try{
+  await waitForObservation('No in-drag observation')
+  await ghost.waitFor({state:'hidden'});await marker.waitFor({state:'hidden'});assert.equal(await launch.isDisabled(),true)
+ }finally{release()}
+ await f.locator('.lmd-block-launch:enabled').waitFor()
+ await page.mouse.move(dest.x+42,dest.y+dest.height*.85);await page.mouse.up()
+ assert.deepEqual((await paras.allTextContents()).map(s=>s.trim()),['Alpha','Bravo','Charlie'])
+ assert.equal(await fs.readFile(path.join(root,'fixture.md'),'utf8'),initial)
+ console.log('PASS in-flight drag aborted on real authority pause, no ghost/marker or stale move on release')
+ // A new deliberate gesture must work without a document reload.
+ await paras.first().hover();await grip.waitFor();const fresh=await grip.boundingBox()
+ await page.mouse.move(fresh.x+fresh.width/2,fresh.y+fresh.height/2);await page.mouse.down()
+ await page.mouse.move(dest.x+32,dest.y+dest.height*.85,{steps:18});await page.mouse.move(dest.x+34,dest.y+dest.height*.85,{steps:3});await page.mouse.up()
+ await paras.last().filter({hasText:'Alpha'}).waitFor()
+ await page.keyboard.press('Control+z');await paras.first().filter({hasText:'Alpha'}).waitFor()
+ assert.deepEqual((await paras.allTextContents()).map(s=>s.trim()),['Alpha','Bravo','Charlie']);assert.deepEqual(errors,[])
+ console.log('PASS fresh drag after interrupted drag, same frame, single undo, exact original order')
 }finally{await browser?.close();await svc?.close();const proof=await fs.realpath(tmp);assert.equal(path.dirname(proof).toLowerCase(),path.resolve(os.tmpdir()).toLowerCase());assert.ok(path.basename(proof).startsWith('LocalMD-draft-grip-'));await fs.rm(proof,{recursive:true,force:true,maxRetries:4})}

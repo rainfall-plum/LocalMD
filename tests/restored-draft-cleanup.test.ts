@@ -48,6 +48,21 @@ describe('restore equal source, explicitly consume just that durable record',()=
   expect(await d.save()).toBe(true);expect(requests()).toHaveLength(1)
   expect(call.mock.calls.filter(([url])=>url.includes('/drafts/'))).toHaveLength(0)
  })
+ it.each(['unchanged','disk','sibling'] as const)('revalidates the proof snapshot without hiding a concurrent %s change',async(change)=>{
+  const selected=row(),d=start('direct',selected)
+  call.mockImplementation(async()=>clean(selected))
+  let proof:Snapshot|undefined
+  read.mockImplementation(async(_url,prior?:Snapshot)=>{
+   if(!proof){proof=current;return proof}
+   expect(prior).toBe(proof) // used only as the If-None-Match candidate
+   if(change==='disk')current={...current,baseRev:'r2',text:'external revision'}
+   if(change==='sibling')current={...current,drafts:[...current.drafts,row('recovery','new sibling',7)]}
+   return current
+  })
+  expect(await d.save()).toBe(true)
+  expect(read).toHaveBeenCalledTimes(2);expect(requests()).toHaveLength(1)
+  expect(d.disk.baseRev).toBe(current.baseRev);expect(d.text).toBe(current.text);expect(d.drafts).toEqual(current.drafts)
+ })
  it('a higher source sequence survives and is visible, not reported as removed',async()=>{
   const selected=row(),d=start('draft',selected)
   call.mockImplementation(async()=>{current={...current,drafts:[row('draft','selected',4,'newer'),row('draft','other')]};return clean(selected)})

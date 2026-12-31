@@ -3,7 +3,7 @@ import {Worker,parentPort,workerData} from 'node:worker_threads'
 export type Section='any'|'heading'|'code'|'body'
 export type ScanOptions={offset:number;limit:number;context:number;section:Section}
 export type AgentHit={line:number;column:number;length:number;match:string;section:Exclude<Section,'any'>;heading?:string;before?:string;after?:string;matchTruncated?:true;detailTruncated?:true}
-type Row={hit:AgentHit;offset:number}
+type Row={hit:AgentHit;offset:number;longLinesBefore?:number}
 type ScanResult={rows:Row[];longLines:number}
 const maxLine=16384
 const cuts=(s:string,at:number)=>at>0&&at<s.length&&s.charCodeAt(at-1)>=0xd800&&s.charCodeAt(at-1)<=0xdbff&&s.charCodeAt(at)>=0xdc00&&s.charCodeAt(at)<=0xdfff
@@ -44,7 +44,7 @@ export function scanAgentText(text:string,pattern:RegExp,{offset,limit,context,s
           const m=match.exec(value);if(!m)break
           if(!m[0]){match.lastIndex+=(value.codePointAt(match.lastIndex)??0)>0xffff?2:1;continue}
           const at=m.index,last=at+m[0].length,preview=slice(m[0],0,96)
-          rows.push({offset:pos+at,hit:{line,column:at+1,length:m[0].length,match:preview,section:kind,
+          rows.push({offset:pos+at,...(longLines?{longLinesBefore:longLines}:{}),hit:{line,column:at+1,length:m[0].length,match:preview,section:kind,
             ...(preview.length<m[0].length?{matchTruncated:true as const}:{}),
             ...(heading&&kind!=='heading'?{heading}:{}),
             ...(context?{before:slice(value,Math.max(0,at-context),at),after:slice(value,last,last+context)}:{})}})

@@ -86,7 +86,15 @@ export function bindCodeTools(root:HTMLElement){
   }
   function refresh(){if(!frame)frame=requestAnimationFrame(update)}
   function reset(){pointer=undefined;cancelAnimationFrame(frame);frame=0;hide()}
-  const pointerAt=(e:PointerEvent)=>{pointer={x:e.clientX,y:e.clientY};refresh()}
+  // DOM target transitions, scrolling, renderer updates and focus changes
+  // invalidate the overlay. Travel within an unchanged target does not.
+  // Still remember the latest point for geometry changes, and hit-test
+  // during mouse/pen drag because pointer capture can mask target changes.
+  const pointerAt=(e:PointerEvent)=>{
+    const changed=!pointer||e.type==='pointerover'
+    pointer={x:e.clientX,y:e.clientY}
+    if(changed||e.buttons!==0)refresh()
+  }
   document.addEventListener('pointerover',pointerAt)
   document.addEventListener('pointermove',pointerAt)
   document.addEventListener('pointerout',e=>{if(!e.relatedTarget){pointer=undefined;refresh()}})

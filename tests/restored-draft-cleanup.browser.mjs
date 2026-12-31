@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
+import {DatabaseSync} from 'node:sqlite'
 import net from 'node:net'
 import {createHash} from 'node:crypto'
 import {chromium} from 'playwright'
@@ -16,6 +17,7 @@ const root=await fs.realpath(os.tmpdir()),tmp=await fs.mkdtemp(path.join(root,'l
 await fs.mkdir(notes)
 const initial='# Original\n\nAlpha\n',changed='# Original\n\nConverged text\n'
 const encode=s=>Buffer.from('\ufeff'+s.replaceAll('\n','\r\n')),hash=b=>createHash('sha256').update(b).digest('hex')
+const race=process.argv.includes('--snapshot-race'),load=race||process.argv.includes('--snapshot-load')
 const cases=[
  {id:'ordinary-equal',policy:'draft',kind:'draft',equal:true,other:true,button:true},
  {id:'ordinary-different-control',policy:'draft',kind:'draft',equal:false},
@@ -25,9 +27,10 @@ const cases=[
  {id:'direct-restore-ordinary-different',policy:'direct',kind:'draft',equal:false},
  {id:'direct-restore-recovery-different',policy:'direct',kind:'recovery',equal:false,other:true},
  {id:'draft-restore-recovery-different',policy:'draft',kind:'recovery',equal:false}
-].filter(c=>!process.argv.includes('--fresh-branch-only')||(!c.equal&&(c.policy==='direct'||c.kind==='recovery')))
+].filter(c=>!load||c.id==='ordinary-equal').filter(c=>!process.argv.includes('--fresh-branch-only')||(!c.equal&&(c.policy==='direct'||c.kind==='recovery')))
 const file=id=>path.join(notes,id+'.md')
 for(const c of cases)await fs.writeFile(file(c.id),encode(initial))
+if(load)for(let i=0;i<32;i++)await fs.writeFile(file('other-'+i),encode(initial))
 const sock=net.createServer();await new Promise((r,j)=>sock.once('error',j).listen(0,'127.0.0.1',r));const port=sock.address().port;await new Promise(r=>sock.close(r));assert(![17680,18680].includes(port))
 let svc,browser
 const report={cases:[],errors:[],external:[],port}
@@ -47,6 +50,13 @@ try{
   const seed=async(branch,text)=>{const r=await inject('/docs/'+c.docId+'/drafts/'+branch,'PUT',{text,baseText:snap.text,baseRev:snap.baseRev,editSeq:3,kind:c.kind});assert.equal(r.statusCode,200);assert(r.json().saved)}
   // Use the real draft API with the earlier disk revision, then simulate a
   // separate editor making the disk converge. Multiple branches are distinct.
+  if(load){
+   for(let i=0;i<24;i++)await seed('load-'+i,'sibling-'+i+'x'.repeat(16*1024))
+   for(const doc of catalog.docs.filter(d=>d.docId!==c.docId)){
+    const own=(await inject('/docs/'+doc.docId)).json()
+    const r=await inject('/docs/'+doc.docId+'/drafts/other','PUT',{text:'unrelated',baseText:own.text,baseRev:own.baseRev,editSeq:1,kind:'draft'});assert.equal(r.statusCode,200);assert(r.json().saved)
+   }
+  }
   if(c.other){await seed('other-branch',changed);await new Promise(r=>setTimeout(r,10))}
   await seed('chosen-branch',changed)
   if(c.equal)await fs.writeFile(file(c.id),encode(changed))
@@ -87,6 +97,20 @@ try{
    await wait(async()=>await sv.inputValue()===changed,'restored editor content')
    rec.afterRestore={button:await state().innerText(),disabled:await state().isDisabled(),rows:await rows()}
    const beforeSave=rec.requests.length
+   const reads=[]
+   if(load)p.on('response',r=>{if(r.request().method()==='GET'&&new URL(r.url()).pathname==='/api/docs/'+c.docId)
+     reads.push({status:r.status(),bytes:Number(r.headers()['content-length']||0),etag:r.headers().etag,validator:r.request().headers()['if-none-match']})})
+   let raceInjected=false
+   if(race)await p.route(u=>u.pathname==='/api/docs/'+c.docId,async route=>{
+    if(!raceInjected&&route.request().method()==='GET'&&reads[0]?.status===200){
+     raceInjected=true
+     assert.equal(route.request().headers()['if-none-match'],reads[0].etag)
+     const r=await inject('/docs/'+c.docId+'/drafts/arrived-during-final-check','PUT',{text:'new sibling',baseText:rec.before.diskText,baseRev:rec.before.baseRev,editSeq:7,kind:'draft'})
+     assert.equal(r.statusCode,200);assert(r.json().saved)
+    }
+    await route.continue()
+   })
+   const saveStart=performance.now()
    assert(!rec.afterRestore.disabled,'restore must enable explicit save')
    if(c.equal){
     assert.equal(rec.afterRestore.button,'待确认已恢复内容')
@@ -96,7 +120,21 @@ try{
    if(c.button)await state().click()
    else{await sv.focus();await p.keyboard.press('Control+s')}
    const r=await ack;assert.equal(r.status(),200);rec.receipt=await r.json()
-   await wait(async()=>await state().isDisabled()&&!(await rows()).drafts.some(d=>d.branch==='chosen-branch'),'save ACK and source row removal')
+   // In the load scenarios do not poll /docs from the test: such reads replace
+   // the server's observation while its in-flight ETag check is comparing it.
+   await wait(async()=>await state().isDisabled()&&(load?reads.length>0:!(await rows()).drafts.some(d=>d.branch==='chosen-branch')),'save ACK and source row removal')
+   if(load){
+    rec.saveMs=+(performance.now()-saveStart).toFixed(1)
+    await wait(()=>reads.length>=2,'independent post-cleanup revalidation',8000)
+    rec.snapshotReads=reads.map(i=>({...i}))
+    // Every remaining sibling's full body belongs only in the first fresh response.
+    // The independent recheck must still hit the server (304 or fresh 200).
+    const [proof,check]=reads
+    assert.equal(proof.status,200);assert(proof.bytes>390000)
+    assert.equal(check.status,race?200:304)
+    if(race){assert(raceInjected);assert.notEqual(proof.etag,check.etag);assert(check.bytes>proof.bytes)}
+    else {assert.equal(check.etag,proof.etag);assert.equal(check.bytes,0)}
+   }
    rec.afterSave={button:await state().innerText(),disabled:await state().isDisabled(),rows:await rows(),newRequests:rec.requests.slice(beforeSave),disk:await stamp(c.id),history:await history()}
    if(c.equal){
     const writes=rec.afterSave.newRequests.filter(w=>w.method==='PUT'&&w.path.endsWith('/content'))
@@ -105,10 +143,20 @@ try{
     assert.equal(rec.requests.filter(w=>w.path.includes('/drafts/')).length,0,'equal source must never use ordinary draft PUT or bare DELETE')
     assert.deepEqual(rec.afterSave.disk,rec.diskBefore,'equal save must not rewrite bytes, identity or mtime')
     assert.deepEqual(rec.afterSave.history,rec.historyBefore,'equal save must not create disk history')
-    assert.deepEqual(rec.afterSave.rows.drafts,rec.before.drafts.filter(d=>d.branch!=='chosen-branch'),'preserve unrelated same-text branch')
+    if(race)assert.equal(rec.afterSave.rows.drafts.find(d=>d.branch==='arrived-during-final-check')?.text,'new sibling')
+    assert.deepEqual(rec.afterSave.rows.drafts.filter(d=>d.branch!=='arrived-during-final-check'),rec.before.drafts.filter(d=>d.branch!=='chosen-branch'),'preserve unrelated same-text branch')
     const count=rec.requests.length
     await sv.focus();await p.keyboard.press('Control+s')
     await p.getByText('原文件已是最新版本',{exact:true}).waitFor()
+    if(load){
+     const db=new DatabaseSync(path.join(tmp,'state','state.sqlite'),{readOnly:true})
+     try{
+      const version=()=>db.prepare('PRAGMA data_version').get().data_version,before=version()
+      for(let n=0;n<15;n++)await p.keyboard.press('Control+s')
+      rec.repeatSaves=15;rec.sqliteChangedOnCleanSave=before!==version()
+      assert.equal(rec.sqliteChangedOnCleanSave,false)
+     }finally{db.close()}
+    }
     assert.equal(rec.requests.length,count,'plain clean save makes no write')
    }else{
     assert.deepEqual(rec.afterSave.rows.drafts,rec.before.drafts.filter(d=>d.branch!=='chosen-branch'),'first explicit save consumes only the chosen source')
@@ -129,7 +177,7 @@ try{
    rec.ok=true
   }catch(e){rec.error=e.stack;try{rec.last=await p.locator('body').innerText()}catch{}}
   finally{await ctx.close()}
-  console.log(JSON.stringify(rec))
+  console.log(JSON.stringify(load?{ok:rec.ok,error:rec.error,saveMs:rec.saveMs,reads:rec.snapshotReads,repeatSaves:rec.repeatSaves,sqliteChangedOnCleanSave:rec.sqliteChangedOnCleanSave}:rec))
  }
 }finally{report.cleanup=await confirmClosed(undefined,browser,svc,port);report.fixture=tmp;await fs.writeFile(path.join(tmp,'report.json'),JSON.stringify(report,null,2));console.log('Fixture',tmp,'Cleanup',report.cleanup)}
 assert.deepEqual(report.errors,[]);assert.deepEqual(report.external,[]);assert(report.cases.every(x=>x.ok))

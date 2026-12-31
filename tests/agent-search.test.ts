@@ -1,4 +1,5 @@
-import {expect,it} from 'vitest'
+import {expect,it,vi} from 'vitest'
+import {Worker} from 'node:worker_threads'
 import {readFile,mkdtemp,mkdir,writeFile,stat,rm} from 'node:fs/promises'
 import {once} from 'node:events'
 import {createServer as listen} from 'node:net'
@@ -35,6 +36,33 @@ it('classifies source, bounds context/matches, ignores zero-width matches and pr
   expect(scan(/foobar/u,'any',1)[0].before).toBe('')
   expect(scanAgentText('a'.repeat(16385)+'\nshort',/short/u,{limit:10,offset:0,section:'any',context:0}).longLines).toBe(1)
 })
+const markerSource=[
+  '# Key','a key keyhole _key key2 KEY','~~~ts','Key key','~~~','# End','𠮷key',
+  'key', 'L'.repeat(16385), 'key 𠮷 KEY', ''
+].join('\r\n')
+it.each([
+  {q:'key',whole:true,section:'heading',rows:[[1,3]]},
+  {q:'key',whole:true,section:'code',rows:[[4,1],[4,5]]},
+  {q:'key',whole:true,section:'body',rows:[[2,3],[2,25],[8,1],[10,1],[10,8]]},
+  {q:'KEY',whole:true,exact:true,section:'any',rows:[[2,25],[10,8]]},
+  {q:'key',whole:true,exact:true,section:'code',rows:[[4,5]]},
+  {q:'key',whole:false,section:'body',rows:[[2,3],[2,7],[2,16],[2,20],[2,25],[7,3],[8,1],[10,1],[10,8]]},
+  {q:'𠮷',whole:false,section:'body',rows:[[7,1],[10,5]]},
+  {q:'[Kk]ey',regex:true,exact:true,whole:true,section:'code',rows:[[4,1],[4,5]]},
+  {q:'not present',whole:false,section:'any',rows:[]},
+  {q:'(?=.)',regex:true,whole:false,section:'any',rows:[]}
+] as const)('keeps UTF-16 source coordinates and section across resumed $q/$section scans',row=>{
+  const matcher=searchMatcher(row.q,row.regex===true,row.exact===true,row.whole)
+  const options={limit:128,offset:0,context:5,section:row.section}
+  const all=scanAgentText(markerSource,matcher,options)
+  expect(all.rows.map(({hit})=>[hit.line,hit.column])).toEqual(row.rows)
+  // Every match is a valid resume anchor, including those in an open fence.
+  all.rows.forEach(({offset,hit},i)=>{
+    const remaining=scanAgentText(markerSource,matcher,{...options,offset}).rows
+    expect(remaining.map(v=>v.hit)).toEqual(all.rows.slice(i).map(v=>v.hit))
+    expect(markerSource.slice(offset,offset+hit.length)).toBe(hit.match)
+  })
+})
 it('accepts only canonical scope and bounded matching options over an authenticated real loopback request',async()=>{
   const r=await mkdtemp(path.join(tmpdir(),'localmd-agent-search-')),docs=path.join(r,'notes')
   const free=listen().listen(0,'127.0.0.1');await once(free,'listening');const port=(free.address() as {port:number}).port;await new Promise<void>(resolve=>free.close(()=>resolve()))
@@ -56,6 +84,11 @@ it('accepts only canonical scope and bounded matching options over an authentica
     await writeFile(path.join(many,'two.md'),('hit hit hit hit hit\n').repeat(30))
     const compact=path.join(docs,'Compact','long-folder-'.repeat(5));await mkdir(compact,{recursive:true})
     await writeFile(path.join(compact,'长'.repeat(72)+'.md'),'# '+'标题'.repeat(32)+'\n'+('🐶'.repeat(60)+'"'.repeat(40)+'\\'.repeat(20)+'\n').repeat(3))
+    const denseDir=path.join(docs,'Dense');await mkdir(denseDir)
+    // Many short hits followed by a long line: worker lookahead may see that
+    // line early, but omission accounting must belong to its actual page.
+    const denseHits='query '.repeat(650)+'\n'+'L'.repeat(16385)+'\nquery\n'
+    await writeFile(path.join(denseDir,'dense.md'),denseHits)
     const before=await stat(file,{bigint:true})
     svr=await createServer(cfg);await svr.app.listen({port,host:'127.0.0.1'})
     const server=svr,url=server.origin+agentSearchRoute
@@ -96,6 +129,28 @@ it('accepts only canonical scope and bounded matching options over an authentica
     expect(code.returned).toBe(1);expect(code.documents[0].hits[0].line).toBe(4)
     expect((await(await post({q:'EXCLUDED'})).json() as any).returned).toBe(0)
     expect((await(await post({...req,q:'missing'})).json() as any).partial).toBe(false)
+    const denseReq={q:'query',rootId:'notes',directory:'Dense',maxChars:512}
+    const sent=vi.spyOn(Worker.prototype,'postMessage')
+    let firstLimit:number
+    try{
+      const small=await page(denseReq)
+      expect(small.nextCursor).toBeTruthy();expect(small.returned).toBeGreaterThan(0)
+      const scans=sent.mock.calls.map(c=>c[0]).filter(v=>v?.text===denseHits&&v?.options)
+      expect(scans).toHaveLength(1);firstLimit=scans[0].options.limit
+    }finally{sent.mockRestore()}
+    let denseCursor:string|undefined,omittedLines=0
+    const denseLocs:string[]=[]
+    do{
+      // Vary budgets using the same cursor, including a very short page
+      // followed by one large enough to cross the omitted source line.
+      const r=await page({...denseReq,maxChars:!denseCursor?512:denseLocs.length<450?12000:32768,cursor:denseCursor})
+      omittedLines+=r.longLines
+      denseLocs.push(...r.documents.flatMap((g:any)=>g.hits.map((h:any)=>h.line+':'+h.column)))
+      denseCursor=r.nextCursor??undefined;expect(denseLocs.length).toBeLessThanOrEqual(651)
+    }while(denseCursor)
+    expect(denseLocs).toEqual([...Array.from({length:650},(_,i)=>'1:'+(i*6+1)),'3:1'])
+    expect.soft(omittedLines).toBe(1)
+    expect(firstLimit).toBeLessThanOrEqual(12)
     const budget={q:'文+',regex:true,rootId:'notes',directory:'Budget',context:64,maxChars:4096}
     const big=await page(budget)
     expect(big.returned).toBeGreaterThan(0);expect(big.returned).toBeLessThan(50)

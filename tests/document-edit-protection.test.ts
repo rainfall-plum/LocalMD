@@ -76,10 +76,16 @@ describe('user document editing protection',()=>{
   await expect(storage.setDocumentProtection(id,false,0)).rejects.toMatchObject({code:'GENERATED_INDEX'})
   expect(journal.documentProtection(id)).toEqual({enabled:false,revision:0})
  })
- it.skipIf(process.platform==='win32')('cannot grant filesystem write access by clearing local protection',async()=>{
-  await storage.setDocumentProtection(id,true,0);await chmod(filename,0o444)
-  await storage.setDocumentProtection(id,false,1)
-  expect(await storage.read(id)).toMatchObject({access:'read',userReadOnly:false})
-  await expect(storage.setDocumentProtection(id,true,2)).rejects.toMatchObject({code:'READ_ONLY'})
+ it('cannot grant filesystem write access by clearing local protection',async()=>{
+  await storage.setDocumentProtection(id,true,0)
+  const previous=(await stat(filename)).mode & 0o777
+  try{
+   // On Windows this sets the native read-only file attribute (not an ACL).
+   await chmod(filename,0o444)
+   expect((await stat(filename)).mode & 0o222).toBe(0)
+   await storage.setDocumentProtection(id,false,1)
+   expect(await storage.read(id)).toMatchObject({access:'read',userReadOnly:false})
+   await expect(storage.setDocumentProtection(id,true,2)).rejects.toMatchObject({code:'READ_ONLY'})
+  }finally{await chmod(filename,previous)}
  })
 })

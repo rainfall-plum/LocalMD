@@ -131,3 +131,23 @@ describe('clear formatting shortcuts',()=>{
   expect(plan('**Alpha**',0,5,'Different')).toBeUndefined()
  })
 })
+describe('lazy selection proof contract',()=>{
+ const cases=[
+  ['Alpha and beta\n\nGamma','Alpha','Alpha'],
+  ['Alpha and beta\n\nGamma','Alpha','Gamma'],
+  ['# Title\n\nBody','Title','Title'],
+  ['- One\n- Two\n  - Child\n- Three','One','Three'],
+  ['Text **marked** and tail','marked','marked'],
+  ['```ts\nconst x=1\n```','const','x=1']
+ ] as const
+ it.each(cases)('defers hidden actions without changing any proved plan: %s',(md,from,to)=>{
+  const parsed=buildBlockModel(md,7,render);if(!parsed.ok)throw Error(parsed.reason)
+  const pick={start:md.indexOf(from),end:md.lastIndexOf(to)+to.length}
+  const all=selectionConversions(parsed.model,pick,render),quick=selectionConversions(parsed.model,pick,render,'toolbar'),extra=selectionConversions(parsed.model,pick,render,'typeExtras')
+  const byId=(rows:typeof all)=>Object.fromEntries(rows.map(x=>[x.id,x]))
+  expect(quick.some(c=>c.id==='heading'||c.id==='fence')).toBe(false)
+  expect(extra.every(c=>c.id==='heading'||c.id==='fence')).toBe(true)
+  expect(byId([...quick,...extra])).toEqual(byId(all))
+  expect(selectionBlockTypes(parsed.model,pick,render,[...quick,...extra])).toEqual(selectionBlockTypes(parsed.model,pick,render,all))
+ })
+})

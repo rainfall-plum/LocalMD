@@ -698,7 +698,7 @@ export class BufferDoc {
       (!r||r===routineDiskObservation)&&(!p||p===routineDiskObservation)
   }
   checkPeriodically(){return this.check(false,routineDiskObservation)}
-  async check(afterLease = false,reason:HistoryCheckReason|null=unknownHistoryCheck): Promise<void> {
+  async check(afterLease = false,reason:HistoryCheckReason|null=unknownHistoryCheck,validator?:Snapshot): Promise<void> {
     if (this.lazy) return
     const wasRoutine=this.onlyRoutineObservation()
     const wasUncertain=!this.verifiedHistoryCheck(this.pendingHistoryCheck)||!this.verifiedHistoryCheck(this.runningHistoryCheck)
@@ -714,7 +714,7 @@ export class BufferDoc {
     this.needsCheck = false
     this.runningHistoryCheck=this.pendingHistoryCheck
     this.pendingHistoryCheck=undefined
-    this.checking = this.checkDisk(this.disk, this.currentDisk).finally(() => {
+    this.checking = this.checkDisk(this.disk, this.currentDisk, validator).finally(() => {
       this.checking = undefined
       this.runningHistoryCheck=undefined
       this.tryOrdinaryLease()
@@ -724,10 +724,10 @@ export class BufferDoc {
     return this.checking
   }
 
-  private async checkDisk(baseline: Snapshot, current: Snapshot) {
+  private async checkDisk(baseline: Snapshot, current: Snapshot, validator?:Snapshot) {
     const observation=this.historyObservation
     try {
-      const incoming = await readSnapshot(this.url, current)
+      const incoming = await readSnapshot(this.url, validator??current)
       this.readError = ''
       if (this.saving || this.composing || this.disk !== baseline) { this.queueCheck(unknownHistoryCheck); return }
       // Compare server revisions, not displayed text or catalog mtime.
@@ -1288,6 +1288,7 @@ export class BufferDoc {
     this.error = ''
     this.cancelTimers()
     const {text,disk,seq,lease,branch,requestId}=ticket
+    let confirmedCleanupSnapshot:Snapshot|undefined
     workspace.update()
     let ok = false
     try {
@@ -1374,6 +1375,10 @@ export class BufferDoc {
           fresh.truncated||fresh.access!=='edit'||!Array.isArray(fresh.drafts))throw new UnconfirmedSave()
         const selected=fresh.drafts?.find(d=>d.branch===ticket.cleanup!.draft.branch)
         if(selected&&selected.editSeq<=ticket.cleanup.draft.editSeq)throw new UnconfirmedSave()
+        // Revalidate the same authoritative response when reconciling disk/history
+        // below. Never skip the second GET: its ETag includes file and journal
+        // changes, so a concurrent edit or sibling draft still returns fresh data.
+        confirmedCleanupSnapshot=fresh
         this.pendingSave=undefined
         if(this.restoredOrigin===ticket.cleanup)this.restoredOrigin=undefined
         this.drafts=(fresh.drafts||[]).filter(d=>d.branch!==this.branch)
@@ -1457,7 +1462,7 @@ export class BufferDoc {
       this.saving = false
       this.restoring = false
       workspace.update()
-      if (this.needsCheck) await this.check(false,null)
+      if (this.needsCheck) await this.check(false,null,confirmedCleanupSnapshot)
       if(this.persistenceMode==='direct'){
         this.noteRecoveryDeadline()
         if(!ok&&this.recoveryDirty)void this.checkpointRecovery()

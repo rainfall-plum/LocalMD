@@ -272,7 +272,7 @@ function multiRootFold(m:BlockModel,first:number,last:number,start:number,end:nu
  const plan=newEdit(m,a.start,b.end,result.map(p=>p.text).join(nl(raw)+nl(raw))),actual=nodesOf(plan,render)
  if(actual&&checkSplice(nodes,actual,first,last,result))return plan
 }
-export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson):Conversion[]{
+export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson,scope:'all'|'toolbar'|'typeExtras'='all'):Conversion[]{
  const nodes=blockWitnesses(m),{source,blocks}=m
  let {start,end}=pick
  if(!nodes||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end>source.length||end<=start||!boundary(source,start)||!boundary(source,end))return []
@@ -289,20 +289,20 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
  const out:Conversion[]=[],a=blocks[first],b=blocks[last],run=nodes.slice(first,last+1),all=run.every(n=>n.Type==='NodeParagraph')
  const whole=start===a.start&&end===b.end,selected=source.slice(start,end)
  if(first===last||whole){
-  if(all||first===last&&nodes[first].Type==='NodeHeading'){
+  if(scope!=='toolbar'&&(all||first===last&&nodes[first].Type==='NodeHeading')){
    const h=planBlockTransaction(m,{first,last},{type:'convert',to:'h3'},render)
    if(h.ok&&h.kind==='edit')out.push({id:'heading',label:'段落转为三级标题',plan:h})
   }
-  for(const [to,label] of [['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
+  if(scope!=='typeExtras')for(const [to,label] of [['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
    const p=planBlockTransaction(m,{first,last},{type:'convert',to},render)
    if(p.ok&&p.kind==='edit')out.push({id:to,label,plan:p})
   }
  }
- if(first===last&&!protectedRun&&pick.exactText!==false&&(all||nodes[first].Type==='NodeList')){
+ if(scope!=='typeExtras'&&first===last&&!protectedRun&&pick.exactText!==false&&(all||nodes[first].Type==='NodeList')){
   const p=inlinePlan(m,first,start,end,render)
   if(p)out.push({id:'inline',label:'转为行内代码',plan:p})
  }
- if(all){
+ if(scope!=='toolbar'&&all){
   // For a partial fenced selection, keep both unselected text fragments as
   // independent paragraphs. This applies only to plain, exactly mapped text.
   const plainEnds=[first,last].every(i=>equal(kids(nodes[i]),[nodeText(source.slice(blocks[i].start,blocks[i].end))]))
@@ -318,6 +318,7 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
      out.push({id:'fence',label:'转为代码块 · txt',plan:p})
   }
  }
+ if(scope==='typeExtras')return out
  let fold:Edit|undefined
  if(first===last&&nodes[first].Type==='NodeList')fold=listFold(m,first,start,end,render)
  else if(run.every(n=>n.Type==='NodeParagraph'||n.Type==='NodeList')){

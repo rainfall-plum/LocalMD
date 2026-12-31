@@ -75,6 +75,10 @@ const reserve=chars({...response([],{
   returned:rowBudget,scanned:fileBudget,skipped:fileBudget,longLines:fileBudget*(docByteBudget+1)
 },'responseBudget',encode({v:1,query:'0'.repeat(32),docId:'0'.repeat(32),offset:docByteBudget,stamp:'0'.repeat(32)})),partial:false})
 
+// Smallest possible wire hit (no metadata, heading/context or group cost).
+// This intentionally underestimates every real record, so a cheap lookahead
+// still contains the first row that does not fit, even for compactFirst.
+const minHitChars=chars({line:1,column:1,length:1,match:'',section:'body'})
 function prefix(value:string,length:number){
   if(value.length<=length)return value
   return value.slice(0,length).replace(/[\uD800-\uDBFF]$/u,'')
@@ -127,21 +131,24 @@ export function registerAgentSearch(app:FastifyInstance,files:Storage,cache:()=>
       for(let i=first;i<docs.length;i++){
         const d=docs[i]!,offset=i===first?(start?.offset??0):0
         if(abort.signal.aborted)fail(408,'CANCELLED','查询已取消。')
-        const next=(o:number,body?:string)=>encode({v:1,query:qkey,docId:d.docId,offset:o,...(body!==undefined?{stamp:hash(body)}:{})})
+        const resumeStamp=i===first?start?.stamp:undefined
+        const next=(o:number,body?:string)=>encode({v:1,query:qkey,docId:d.docId,offset:o,...(body!==undefined?{stamp:resumeStamp??hash(body)}:{})})
         if(visited>=fileBudget||performance.now()>=deadline||(bytes>=8*1024*1024&&visited>0)){
           nextCursor=next(0);reason='scanBudget';break
         }
         visited++
         const cap=docByteBudget
-        if(d.size>cap){if(i===first&&start?.stamp)fail(409,'CURSOR_STALE','分页文档已变化。');skipped++;continue}
+        if(d.size>cap){if(resumeStamp)fail(409,'CURSOR_STALE','分页文档已变化。');skipped++;continue}
         const text=await cache().text(files,d.docId,opt.regex?'':opt.q,cap).catch(()=>undefined)
-        if(i===first&&start?.stamp&&(text===undefined||start.stamp!==hash(text)))fail(409,'CURSOR_STALE','分页文档已变化，请重新查询。')
+        if(resumeStamp&&(text===undefined||resumeStamp!==hash(text)))fail(409,'CURSOR_STALE','分页文档已变化，请重新查询。')
         if(text===undefined){skipped++;continue}
         scanned++;bytes+=Math.max(d.size,text.length)
         if(!text)continue
         engine??=agentScanner(match)
-        const page=await engine.scan(text,{offset,limit:rowBudget-returned+1,context:opt.context,section:opt.section},deadline-performance.now(),abort.signal)
-        longLines+=page.longLines
+        // Limit work/IPC to rows this response could consume plus one lookahead.
+        const limit=Math.min(rowBudget-returned,Math.floor((maxChars-reserve-spent)/minHitChars))+1
+        const page=await engine.scan(text,{offset,limit,context:opt.context,section:opt.section},deadline-performance.now(),abort.signal)
+        let omitted=page.longLines
         let group=pathPreview({docId:d.docId,rootId:d.rootId,path:d.path,hits:[]},512)
         // Documents brackets are already included in reserve. Empty group's
         // braces/fields plus each row and delimiter are counted exactly.
@@ -149,17 +156,19 @@ export function registerAgentSearch(app:FastifyInstance,files:Storage,cache:()=>
           let hit=row.hit
           const cost=()=>chars(hit)+(group.hits.length?1:chars(group)+(groups.length?1:0))
           if(returned===rowBudget){
-            reason='rowBudget';nextCursor=next(row.offset,text);break
+            omitted=row.longLinesBefore??0;reason='rowBudget';nextCursor=next(row.offset,text);break
           }
-          if(reserve+spent+cost()>maxChars){
+          let rowCost=cost()
+          if(reserve+spent+rowCost>maxChars){
             if(returned){
-              reason='responseBudget';nextCursor=next(row.offset,text);break
+              omitted=row.longLinesBefore??0;reason='responseBudget';nextCursor=next(row.offset,text);break
             }
             const compact=compactFirst(group,hit,maxChars)
-            group=compact.group;hit=compact.hit
+            group=compact.group;hit=compact.hit;rowCost=cost()
           }
-          spent+=cost();group.hits.push(hit);returned++
+          spent+=rowCost;group.hits.push(hit);returned++
         }
+        longLines+=omitted
         if(group.hits.length)groups.push(group)
         if(nextCursor)break
       }

@@ -272,8 +272,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  toolbar.setAttribute('aria-keyshortcuts','Alt+Shift+F')
  types.className='lmd-selection-types';types.id='lmd-selection-types';types.hidden=true;types.setAttribute('role','menu');types.setAttribute('aria-label','转换选中内容')
  document.body.append(toolbar,types)
- type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[]}
- let cache:{live:Owner;model:BlockModel|undefined}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
+ type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[];types?:Conversion[]}
+ let cache:{live:Owner;model:BlockModel|undefined;last?:Proof}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
  let enabled=true,selected:Selected|undefined,owner:Owner|undefined,timer=0,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
  let typeButton:HTMLButtonElement|undefined
  let frame=0
@@ -301,15 +301,19 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const live=host.sample()
   if(!live||live.pane!==s.pane||selected!==s||!valid(s))return
   viewOwner=live
-  if(!cache||cache.live.source!==live.source||cache.live.revision!==live.revision||cache.live.epoch!==live.epoch||cache.live.mode!==live.mode||cache.live.domain!==live.domain){
+  if(!cache||cache.live.source!==live.source||cache.live.revision!==live.revision||cache.live.epoch!==live.epoch||cache.live.mode!==live.mode||cache.live.domain!==live.domain||cache.live.pane!==live.pane){
    const tested=buildBlockModel(live.source,live.revision,live.render)
    cache={live,model:tested.ok?tested.model:undefined}
   }
   const model=cache.model;if(!model)return
   const pick='range' in s?richPick(live,model,host,s.range):{start:s.start,end:s.end}
   if(!pick)return
-  const base=selectionConversions(model,pick,live.render)
-  return {live,model,pick,base}
+  // Cache at most one exact Markdown pick per document revision. Remap the
+  // DOM endpoints on every gesture; never reuse a native Range or permissions.
+  const prior=cache.last
+  if(prior&&prior.pick.start===pick.start&&prior.pick.end===pick.end&&prior.pick.exactText===pick.exactText)return prior
+  const base=selectionConversions(model,pick,live.render,'toolbar')
+  return cache.last={live,model,pick,base}
  }
  function choose(command:Conversion){
   const saved=owner,s=selected
@@ -353,6 +357,16 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // permission, and link-popover handlers; do not reconstruct DOM content.
   native.click()
  }
+ // Keep keyboard focus visible without asking the browser to scroll the
+ // editor, its iframe, or the selected text underneath this floating menu.
+ function focusTypeItem(button:HTMLButtonElement|undefined|null){
+  if(!button)return
+  button.focus({preventScroll:true})
+  if(types.scrollHeight<=types.clientHeight)return
+  const box=button.getBoundingClientRect(),top=types.getBoundingClientRect().top+types.clientTop,bottom=top+types.clientHeight
+  if(box.top<top)types.scrollTop-=Math.ceil(top-box.top)
+  else if(box.bottom>bottom)types.scrollTop+=Math.ceil(box.bottom-bottom)
+ }
  function menuPosition(){
   if(types.hidden||!typeButton)return
   const box=toolbar.getBoundingClientRect(),row=typeButton.getBoundingClientRect(),inset=6,gap=5
@@ -385,7 +399,14 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   let options:Conversion[]=[]
   try{
    const saved=proof
-   if(saved&&fresh(saved.live)&&selected===s){owner=saved.live;options=selectionBlockTypes(saved.model,saved.pick,saved.live.render,saved.base)}
+   if(saved&&fresh(saved.live)&&selected===s){
+    owner=saved.live
+    if(!saved.types){
+     const extras=selectionConversions(saved.model,saved.pick,saved.live.render,'typeExtras')
+     saved.types=selectionBlockTypes(saved.model,saved.pick,saved.live.render,[...saved.base,...extras])
+    }
+    options=saved.types
+   }
   }catch{/* leave the original range and Markdown untouched */}
   if(selected!==s||!valid(s))return close()
   const definitions:readonly [Conversion['id'],string,string][]=[
@@ -594,20 +615,29 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(e.key==='Tab'){const s=selected;close();if(s&&host.current()&&host.pane()===s.pane)restore(s);return}
   const list=Array.from((types.contains(e.target as Node)?types:toolbar).querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
   if((e.key==='ArrowDown'||e.key==='ArrowRight')&&e.target===typeButton){
-   e.preventDefault();e.stopPropagation();if(types.hidden)toggleTypes();types.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true});return
+   e.preventDefault();e.stopPropagation();if(types.hidden)toggleTypes();focusTypeItem(types.querySelector<HTMLButtonElement>('button:not(:disabled)'));return
   }
   if((e.key==='ArrowUp'||e.key==='ArrowDown')&&e.target instanceof HTMLButtonElement&&e.target.closest('.lmd-selection-actions')){
    const row=Array.from(toolbar.querySelectorAll<HTMLButtonElement>('.lmd-selection-actions button')),i=row.indexOf(e.target)
    if(i>=0){
-    const start=i<3?3:0,targetRow=e.key==='ArrowUp'?(i<3?undefined:0):(i<3?3:undefined)
+    // The action group has two equal visual rows at every breakpoint.
+    // Include disabled cells in the column calculation, but never focus one.
+    const columns=Math.ceil(row.length/2),col=i%columns
+    const start=(Math.floor(i/columns)+(e.key==='ArrowUp'?-1:1))*columns
     e.preventDefault();e.stopPropagation()
-    if(targetRow===undefined){typeButton?.focus({preventScroll:true});return}
-    const preferred=row[targetRow+i%3],other=row.slice(start,start+3).filter(b=>!b.disabled)
-    ;(preferred&&!preferred.disabled?preferred:other[0]??typeButton)?.focus({preventScroll:true});return
+    let next:HTMLButtonElement|undefined
+    if(start>=0&&start<row.length){
+     let distance=columns
+     for(let j=start;j<Math.min(start+columns,row.length);j++){
+      const d=Math.abs(j-start-col)
+      if(!row[j].disabled&&d<distance){next=row[j];distance=d}
+     }
+    }
+    ;(next??typeButton)?.focus({preventScroll:true});return
    }
   }
   const i=list.indexOf(document.activeElement as HTMLButtonElement),next=['ArrowRight','ArrowDown'].includes(e.key)?(i+1)%list.length:['ArrowLeft','ArrowUp'].includes(e.key)?(i+list.length-1)%list.length:e.key==='Home'?0:e.key==='End'?list.length-1:undefined
-  if(next!==undefined){e.preventDefault();e.stopPropagation();list[next]?.focus({preventScroll:true})}
+  if(next!==undefined){e.preventDefault();e.stopPropagation();if(types.contains(e.target as Node))focusTypeItem(list[next]);else list[next]?.focus({preventScroll:true})}
  },true)
  for(const el of [toolbar,types])el.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()})
  window.addEventListener('resize',close);window.addEventListener('blur',close);window.addEventListener('pagehide',()=>{cache=undefined;close()})
