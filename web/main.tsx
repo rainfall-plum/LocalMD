@@ -1,3 +1,4 @@
+import {defaultDocumentDensity,isDocumentDensity,type DocumentDensity} from '../shared/documentDensity'
 import {isDocumentWidthPercent,isWidthPreviewTransparency,defaultWidthPreviewTransparency,type DocumentWidthPercent,type ContentWidthMetrics} from '../shared/documentWidth'
 import { LibraryTools, tools } from './LibraryTools'
 import { FolderView } from './DirectoryBrowser'
@@ -168,7 +169,7 @@ function status(doc: BufferDoc) {
   return doc.savedAt ? '已写入原文件 ' + clock(doc.savedAt) : '已同步'
 }
 
-type Presentation={ exitMode?:()=>void; full:boolean; documentWidthPercent:DocumentWidthPercent; onContentWidth:(value:ContentWidthMetrics)=>void; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
+type Presentation={ exitMode?:()=>void; full:boolean; documentDensity:DocumentDensity; documentWidthPercent:DocumentWidthPercent; onContentWidth:(value:ContentWidthMetrics)=>void; reading:boolean; outline:boolean; toolbar:ToolbarMode; resolvedTheme:'light'|'dark'; setOutline:(v:boolean)=>void; search:(term?:string)=>void }
 function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
   const {access,warning,truncated}=doc.currentDisk
   const large=truncated||doc.file.size>ws.session.ui.maxFileMiB*1048576
@@ -190,7 +191,7 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
           allowMarkdownConversion={doc.allowMarkdownConversion}
           blockEditing={ws.blockEditing} autoContextPanel={ws.autoContextPanel} selectionToolbar={ws.selectionToolbar} nestedOrderedMarkers={ws.newOrderedMarkers} legacyOrderedMarkers={ws.legacyOrderedMarkers} showHeadingActions={ws.showHeadingActions} headingActionsBusy={doc.saving||doc.uploading>0||doc.composing}
           headingBaseline={{rev:doc.disk.baseRev,text:doc.disk.text}}
-          reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} documentWidthPercent={view.documentWidthPercent} onContentWidth={view.onContentWidth} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
+          reading={view.reading} resolvedTheme={view.resolvedTheme} toolbar={view.reading ? 'hidden' : view.toolbar} fullWidth={view.full} documentWidthPercent={view.documentWidthPercent} documentDensity={view.documentDensity} onContentWidth={view.onContentWidth} outlineOpen={view.outline} onOutlineToggle={view.setOutline} onSearch={()=>view.search()}
           takeoverOpen={ws.modal==='takeover' && ws.active===doc && !showHost} accessNote={!showHost?note:''} onAccessCopy={note&&!showHost?copy:undefined} onAccessTakeover={canTakeover&&!showHost?takeover:undefined}
           history={doc.historySnapshot(!view.reading)} getHistorySnapshot={()=>doc.historySnapshot(!view.reading)}
           onHistoryChange={(request,allowed)=>doc.acceptHistoryChange(request,allowed&&!view.reading)}
@@ -263,6 +264,7 @@ function App(){
   const [dragging,setDragging]=useState(false)
   const [request,setRequest]=useState<{term:string;locate?:Entry}>()
   const [full,setFull]=useState(()=>readPref('fullWidth',false,asBool))
+  const [documentDensity,setDocumentDensity]=useState<DocumentDensity>(()=>readPref('documentDensity',defaultDocumentDensity,isDocumentDensity))
   const [documentWidthPercent,setDocumentWidthPercent]=useState<DocumentWidthPercent>(()=>readPref<DocumentWidthPercent>('documentWidthPercent',null,isDocumentWidthPercent))
   const [widthPreviewTransparency,setWidthPreviewTransparency]=useState(()=>readPref('widthPreviewTransparency',defaultWidthPreviewTransparency,isWidthPreviewTransparency))
   const [widthMeasurement,setWidthMeasurement]=useState<{docId:string;value:ContentWidthMetrics}>()
@@ -389,6 +391,7 @@ function App(){
     document.addEventListener('keydown',handle);return()=>document.removeEventListener('keydown',handle)
   },[narrow,show])
   function updateWidthPreference(value:boolean){setFull(value);return tryWritePref('fullWidth',value)}
+  function updateDocumentDensity(value:DocumentDensity){if(!isDocumentDensity(value))return false;setDocumentDensity(value);return tryWritePref('documentDensity',value)}
   function updateDocumentWidth(value:DocumentWidthPercent){if(!isDocumentWidthPercent(value))return false;setDocumentWidthPercent(value);return tryWritePref('documentWidthPercent',value)}
   function updateWidthTransparency(value:number){if(!isWidthPreviewTransparency(value))return false;setWidthPreviewTransparency(value);return tryWritePref('widthPreviewTransparency',value)}
   function updateToolbarPreference(value:ToolbarMode){setToolbar(value);return tryWritePref('toolbar',value)}
@@ -431,11 +434,11 @@ function App(){
         {ws.sessionBoundary&&<button type="button" className="plain" disabled={ws.reconnectingSession} onClick={()=>void ws.reconnectAuthorizedPage()}>重新连接</button>}</div>}
       {!!ws.catalog.pathConflicts?.length&&<PathConflictNotice rows={ws.catalog.pathConflicts}/>}
       {!focusMode&&<Tabs/>}
-      {ws.directory?<FolderView key={directoryKey} folder={ws.currentFolder} full={full} percent={documentWidthPercent} onContentWidth={measureDirectoryWidth}/>:doc?<DocumentView key={doc.id+':'+ws.editorMountGeneration} doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
+      {ws.directory?<FolderView key={directoryKey} folder={ws.currentFolder} full={full} percent={documentWidthPercent} onContentWidth={measureDirectoryWidth}/>:doc?<DocumentView key={doc.id+':'+ws.editorMountGeneration} doc={doc} view={{exitMode:focusMode||reading?leaveMode:undefined,full,documentDensity,documentWidthPercent,onContentWidth:value=>{if(ws.active===doc)setWidthMeasurement(prior=>prior?.docId===doc.id&&prior.value.column===value.column&&prior.value.pane===value.pane&&prior.value.mode===value.mode&&prior.value.reading===value.reading?prior:{docId:doc.id,value})},reading,outline,toolbar:focusMode?'hidden':toolbar,resolvedTheme,setOutline,search}}/>:<Empty search={search}/>}
     </main>
     <LibraryTools onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}}/>
     <WorkspaceMenus locate={file=>{showSidebar(true);setRequest({term:'',locate:file})}}/>
-    <Dialogs onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}} preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference,documentWidthPercent,setDocumentWidthPercent:updateDocumentWidth,widthPreviewTransparency,setWidthPreviewTransparency:updateWidthTransparency,widthMetrics:ws.directory?(ws.currentFolder?.online&&folderWidthMeasurement&&folderWidthMeasurement.key===directoryKey?folderWidthMeasurement.value:undefined):widthMeasurement?.docId===doc?.id&&widthMeasurement?.value.mode===doc?.mode&&widthMeasurement?.value.reading===reading?widthMeasurement.value:undefined}}/>
+    <Dialogs onNavigate={()=>{if(narrow)showSidebar(false);if(reading)setReading(false)}} preferences={{theme,setTheme,toolbar,setToolbar:updateToolbarPreference,fullWidth:full,setFullWidth:updateWidthPreference,documentDensity,setDocumentDensity:updateDocumentDensity,documentWidthPercent,setDocumentWidthPercent:updateDocumentWidth,widthPreviewTransparency,setWidthPreviewTransparency:updateWidthTransparency,widthMetrics:ws.directory?(ws.currentFolder?.online&&folderWidthMeasurement&&folderWidthMeasurement.key===directoryKey?folderWidthMeasurement.value:undefined):widthMeasurement?.docId===doc?.id&&widthMeasurement?.value.mode===doc?.mode&&widthMeasurement?.value.reading===reading?widthMeasurement.value:undefined}}/>
     {ws.notice&&<Toast notice={ws.notice}/>}
   </div>
 }

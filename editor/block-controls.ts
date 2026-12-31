@@ -535,7 +535,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     document.addEventListener('pointercancel',()=>{rangePress=undefined},opt)
     document.addEventListener('compositionstart',()=>reset(),opt)
     document.addEventListener('scroll',e=>{if(drag)refreshDrop();else if(!panel.contains(e.target as Node))refreshHover()}, {...opt,passive:true})
-    window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',()=>{positionPanel();refreshHover();ghost.resize();refreshDrop()},opt)
+    window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',()=>{positionPanel();refreshHover();ghost.resize();refreshDrop()},opt);window.addEventListener('localmd:document-layout',()=>{positionPanel();refreshHover();ghost.resize();refreshDrop()},opt)
   }
   function sync(){
     if(!visible()){launch.remove();reset();return}

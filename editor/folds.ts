@@ -195,7 +195,7 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
   const mutation=new MutationObserver(()=>schedule());mutation.observe(root,{subtree:true,childList:true,characterData:true})
   const appearance=new MutationObserver(()=>schedule());appearance.observe(document.documentElement,{attributes:true,attributeFilter:['data-mode','data-reading','data-width','data-toolbar']})
   const resize=new ResizeObserver(()=>schedule(false));resize.observe(root)
-  addEventListener('scroll',()=>schedule(false),true);addEventListener('resize',()=>schedule(false))
+  addEventListener('scroll',()=>schedule(false),true);addEventListener('resize',()=>schedule(false));addEventListener('localmd:document-layout',()=>schedule(false))
   root.addEventListener('lmd-reveal',e=>{let li=e.target instanceof Element?e.target.closest<HTMLElement>('li'):null
     while(li){const row=byLi.get(li);if(row&&closed.delete(row.key))setState(row,false);li=li.parentElement?.closest('li')??null}schedule(false)})
   addEventListener('pagehide',()=>{mutation.disconnect();appearance.disconnect();resize.disconnect();cancelAnimationFrame(frame)})

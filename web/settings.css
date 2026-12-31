@@ -253,6 +253,9 @@ dialog.md-panel-settings {
 .md-panel-settings .settings-image-align span{display:flex}
 .md-panel-settings .lh-startup-choice{width:245px;max-width:100%}
 .md-panel-settings .lh-startup-choice .choice-trigger{width:100%}
+.md-panel-settings .settings-density-choice{width:132px;max-width:100%;flex:none}
+.md-panel-settings .settings-density-choice .choice-trigger{width:100%;min-height:36px}
+@media(max-width:640px){.md-panel-settings .settings-density-choice .choice-trigger{min-height:44px}}
 .md-panel-settings .settings-route-link{display:flex;align-items:center;justify-content:space-between;gap:9px;width:100%;min-height:41px;padding:5px 6px;text-align:start;color:var(--text-primary);font-size:13px}
 .md-panel-settings .settings-route-link svg{color:var(--text-muted)}
 .md-panel-settings .settings-doc-actions{display:flex;flex-wrap:wrap;gap:3px 10px}

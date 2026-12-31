@@ -1,4 +1,5 @@
 import {documentColumnLimit} from '../shared/documentWidth'
+import {normalizeDocumentDensity} from '../shared/documentDensity'
 import {updateStandaloneImages} from './standalone-images'
 import {documentHeadings,headingTitle,explicitHeadingId,installDocumentAnchors,revealHeading} from './document-anchors'
 import {bindCodeTools} from './code-tools'
@@ -7,7 +8,7 @@ import {OutlineDescriptorCache,type OutlineProjectionStamp,type OutlineDescripto
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
-type Appearance = {legacyOrderedMarkers?:unknown;nestedOrderedMarkers?:unknown;reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
+type Appearance = {documentDensity?:unknown;legacyOrderedMarkers?:unknown;nestedOrderedMarkers?:unknown;reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
 export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined, projectionStamp:()=>OutlineProjectionStamp, languageWriter?:HeaderLanguageWriter) {
   const html=document.documentElement
   const codeTools=bindCodeTools(root,languageWriter)
@@ -304,6 +305,18 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     }
     measureWidth()
   }
+  function setDocumentDensity(value:unknown){
+    const density=normalizeDocumentDensity(value)
+    if(html.dataset.documentDensity===density)return
+    const changed=(html.dataset.documentDensity??'default')!==density
+    html.dataset.documentDensity=density
+    // Existing editor/preview DOM stays authoritative. Move only view
+    // overlays and cached outline positions; neither parse nor render.
+    if(changed){
+      window.dispatchEvent(new Event('localmd:document-layout'))
+      if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;mark()})
+    }
+  }
   function apply(a:Appearance) {
     canExitMode=!!a.canExitMode
     const reader=a.reading?'yes':'no'
@@ -322,7 +335,7 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     accessNote.textContent=a.accessNote||'';accessNote.title=a.accessNote||''
     if (!a.canTakeover || reader==='yes') cancelTakeoverFocus()
     copyAction.hidden=!a.canAccessCopy;takeover.hidden=!a.canTakeover
-    positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule();codeTools.refresh()
+    positionTools();canSearch=!!a.canSearch;toggle(!!a.outlineOpen);schedule();codeTools.refresh();setDocumentDensity(a.documentDensity)
   }
   window.addEventListener('resize',()=>{positionOutline();if(hintRow)showOutlineTitle(hintRow);schedule();measureWidth()})
   window.addEventListener('pagehide',()=>{headingDescriptors.reset();observer.disconnect();foldObserver.disconnect();observeControls.disconnect();clearTimeout(timer);cancelAnimationFrame(scrollFrame)})
@@ -355,5 +368,5 @@ export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(dat
     document.addEventListener('focusin',e=>{if(e.target!==document.body)cancel()},capture)
     atPaint()
   }
-  return {apply,setWidthPercent,schedule,resetHeadings,restoreTakeoverFocus,cancelTakeoverFocus,ready(){positionTools();schedule();measureWidth()}}
+  return {apply,setWidthPercent,setDocumentDensity,schedule,resetHeadings,restoreTakeoverFocus,cancelTakeoverFocus,ready(){positionTools();schedule();measureWidth()}}
 }

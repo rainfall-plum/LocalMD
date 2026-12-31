@@ -110,6 +110,22 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
 #editor .vditor-reset :is(h1,h2,h3,h4,h5,h6) code:not(pre:not(.vditor-reset) code,.katex code){
   font-size:inherit;font-weight:inherit;line-height:inherit;letter-spacing:normal;
 }
+/* Optional Notion-like reading rhythm; no source textarea, toolbar,
+   property popup, or fenced-code typography inherits these overrides. */
+html[data-document-density=notion] #editor .vditor-reset:not(textarea){line-height:1.5}
+html[data-document-density=notion] #editor .vditor-reset > :is(p,ul,ol,blockquote,table){margin-block:16px}
+html[data-document-density=notion] #editor .vditor-reset > :is(p,ul,ol,blockquote,table):first-child{margin-block-start:0}
+html[data-document-density=notion] #editor .vditor-reset li,
+html[data-document-density=notion] #editor .vditor-reset li > :is(ul,ol){margin-block:6px}
+html[data-document-density=notion] #editor .vditor-reset :not(pre)>code:not(pre:not(.vditor-reset) code,.katex code,[data-lmd-fold-token]){
+  font-size:.85em;line-height:normal;padding:.2em .4em;
+  /* Vditor 4.0.1 zeros WYS inline-code side padding with !important.
+     Override that rule only when the optional layout is selected. */
+  padding-inline:.4em!important;
+}
+html[data-document-density=notion] #editor .vditor-reset :is(h1,h2,h3,h4,h5,h6) code:not(pre:not(.vditor-reset) code,.katex code){
+  font-size:inherit;line-height:inherit;
+}
 #editor .vditor-reset pre{max-width:100%;box-sizing:border-box}
 #editor .vditor-reset pre>code{box-sizing:border-box;max-width:100%;display:block;overflow-x:auto;white-space:pre;
  color:var(--text-primary);background:var(--bg-code);border-radius:var(--code-radius);padding:var(--code-inset);font-size:14px;line-height:var(--code-leading);tab-size:4}

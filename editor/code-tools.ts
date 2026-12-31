@@ -107,6 +107,7 @@ export function bindCodeTools(root:HTMLElement,languageWriter?:HeaderLanguageWri
   root.addEventListener('input',refresh)
   window.addEventListener('scroll',refresh,true)
   window.addEventListener('resize',refresh)
+  window.addEventListener('localmd:document-layout',refresh)
   // Focus may go to the host window or change tabs. No stale floating action.
   window.addEventListener('blur',()=>{if(!copying)reset()})
   copy.addEventListener('mousedown',e=>e.preventDefault())

@@ -115,5 +115,6 @@ export function installActionTooltip(root:HTMLElement) {
   },true)
   window.addEventListener('blur',()=>{focus=null;hover=null;dismiss()})
   window.addEventListener('resize',()=>{if(active)schedule()})
+  window.addEventListener('localmd:document-layout',()=>{if(active)schedule()})
   root.addEventListener('scroll',()=>{if(active)schedule()},{capture:true,passive:true})
 }

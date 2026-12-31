@@ -352,5 +352,6 @@ export function trackPanels(root:HTMLElement) {
   root.addEventListener('scroll',refresh,{capture:true,passive:true})
   document.addEventListener('selectionchange',refresh)
   window.addEventListener('resize',refresh)
+  window.addEventListener('localmd:document-layout',refresh)
   new ResizeObserver(refresh).observe(root)
 }

@@ -78,6 +78,7 @@ export function bindStandaloneImageSelection(getPane:()=>HTMLElement|undefined,c
   }
   window.addEventListener('scroll',schedulePaint,true)
   window.addEventListener('resize',schedulePaint)
+  window.addEventListener('localmd:document-layout',schedulePaint)
 
   function around(p:Element,back:boolean){
     let other=adjacent(p,back)

@@ -1611,6 +1611,7 @@ window.addEventListener('message', e => {
       }catch(error){report(error);channel.postMessage({type:'checkpoint',id:data.id,ok:false})}
     } else if (data.type === 'appearance') {
       if(data.widthOnly===true){presentation.setWidthPercent(data.documentWidthPercent);return}
+      if(data.documentDensityOnly===true){presentation.setDocumentDensity(data.documentDensity);return}
       const changed=reading!==!!data.reading
       reading=!!data.reading
       presentation.apply(data)

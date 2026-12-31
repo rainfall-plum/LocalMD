@@ -1,3 +1,5 @@
+import {documentDensityOptions,isDocumentDensity,type DocumentDensity} from '../shared/documentDensity'
+import {ChoiceSelect} from './ChoiceSelect'
 import type {ContentWidthMetrics,DocumentWidthPercent} from '../shared/documentWidth'
 import {nestedOrderedOptions} from '../shared/listMarkerStyle'
 import {DocumentWidthRange,WidthTransparencyRange} from './SettingsWidth'
@@ -20,6 +22,7 @@ import {DocumentActions,useWorkspacePreferences,WorkspaceSettings,WritingSetting
 export interface WorkspacePreferences {
   theme: ThemePreference; setTheme: (theme: ThemePreference) => boolean
   fullWidth: boolean; setFullWidth: (wide: boolean) => boolean
+  documentDensity:DocumentDensity; setDocumentDensity:(value:DocumentDensity)=>boolean
   documentWidthPercent:DocumentWidthPercent; setDocumentWidthPercent:(value:DocumentWidthPercent)=>boolean
   widthPreviewTransparency:number; setWidthPreviewTransparency:(value:number)=>boolean
   widthMetrics?:ContentWidthMetrics
@@ -156,6 +159,12 @@ export default function SettingsPane({preferences:p,onNavigate,modeReview}:{pref
         <p>{ws.persistenceMode==='draft'?'编辑先存为独立草稿。':'直写原文件，不生成普通草稿。'}{ws.saveTrigger==='auto'?<>停笔 {number.format(ws.session.save.idleMs/1000)} 秒后自动写入原文件，也可按 Ctrl + S 或点击保存按钮。</>:'按 Ctrl + S 或点击保存按钮写入原文件。'}{ws.persistenceMode==='direct'&&<><br/>切换或关闭文档前须确认原文件保存成功；失败时保留当前编辑。</>}</p>
         {ws.persistenceMode==='direct'&&<p>恢复副本不表示原文件已保存；意外退出时，未确认的最后改动仍可能丢失。</p>}
       </div>
+    </div>
+    if(item.id==='documentDensity')return <div className="settings-row" key={key} data-setting={key}>
+      <div className="settings-conversion-label"><label className="settings-row-label" htmlFor={id}>{item.label}</label>
+        <span className="settings-conversion-help" id={id+'-help'}>只调整正文显示，适用于编辑、分屏预览和阅读模式，不修改 Markdown。</span></div>
+      <ChoiceSelect id={id} className="settings-density-choice" label={item.label} value={p.documentDensity} options={documentDensityOptions} describedBy={id+'-help'} matchTriggerWidth
+        onChange={value=>{if(isDocumentDensity(value))change(key,p.setDocumentDensity(value),item.label+'：'+documentDensityOptions.find(o=>o.value===value)!.label)}}/>
     </div>
     if(item.id==='width') return <div className="settings-row" key={item.id} data-setting={item.id}>
       <label className="settings-row-label" htmlFor={id}>{item.label}</label>

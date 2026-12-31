@@ -289,6 +289,7 @@ export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefi
     document.addEventListener('keydown',e=>{if(e.key==='Escape'&&gesture){e.preventDefault();e.stopPropagation();end(false)}},true)
     document.addEventListener('scroll',()=>{invalidateGeometry();if(hover)position(hover)},true)
     window.addEventListener('resize',()=>{invalidateGeometry();if(hover)position(hover)})
+    window.addEventListener('localmd:document-layout',()=>{invalidateGeometry();if(hover)position(hover)})
   }
   return {
     consume,

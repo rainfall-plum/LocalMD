@@ -6,7 +6,7 @@ type Choice = { value: string; label: string; identity?:string }
 const identity = (option:Choice) => option.identity ?? option.value
 type Props = {
   label: string; value: string; options: readonly Choice[]; onChange: (value: string) => void
-  disabled?: boolean; id?: string; className?: string; matchTriggerWidth?: boolean; triggerRef?: RefObject<HTMLButtonElement | null>
+  disabled?: boolean; id?: string; describedBy?:string; className?: string; matchTriggerWidth?: boolean; triggerRef?: RefObject<HTMLButtonElement | null>
 }
 const rowHeight = 36
 const listHeight = 250
@@ -15,7 +15,7 @@ const gap = 8
 const listInset = 6
 
 /** Native top layer keeps the list in its modal's accessibility tree without clipping it to a scroller. */
-export function ChoiceSelect({label, value, options, onChange, disabled, id, className, matchTriggerWidth = false, triggerRef}: Props) {
+export function ChoiceSelect({label, value, options, onChange, disabled, id, describedBy, className, matchTriggerWidth = false, triggerRef}: Props) {
   const name = useId(), localTrigger = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null)
   const trigger = triggerRef ?? localTrigger
   const [open, setOpen] = useState(false), [activeIdentity, setActiveIdentity] = useState<string>(), [offset, setOffset] = useState(0)
@@ -107,7 +107,7 @@ export function ChoiceSelect({label, value, options, onChange, disabled, id, cla
   windowRows.sort((a,b)=>a-b)
   const text=options[selected]?.label??'未选择'
   return <span className={'choice-select'+(className?' '+className:'')}>
-    <button id={id} ref={trigger} type="button" className="choice-trigger" role="combobox" aria-label={label}
+    <button id={id} ref={trigger} type="button" className="choice-trigger" role="combobox" aria-label={label} aria-describedby={describedBy}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open?name:undefined}
       aria-activedescendant={open&&active>=0?name+'-'+active:undefined} title={text}
       disabled={disabled||!count} onClick={()=>open?setOpen(false):expand()} onKeyDown={key}>

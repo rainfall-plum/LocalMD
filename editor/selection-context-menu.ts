@@ -1231,7 +1231,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   settleRefresh()
  },true)
  for(const el of [toolbar,types])el.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()})
- window.addEventListener('resize',scheduleLayout);window.addEventListener('blur',close);window.addEventListener('pagehide',()=>{cache=undefined;close()})
+ window.addEventListener('resize',scheduleLayout);window.addEventListener('localmd:document-layout',scheduleLayout);window.addEventListener('blur',close);window.addEventListener('pagehide',()=>{cache=undefined;close()})
  window.addEventListener('scroll',e=>{if(!inUi(e.target))scheduleLayout()},{capture:true,passive:true})
  return {close,invalidate(){cache=undefined;close()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
 }

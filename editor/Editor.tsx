@@ -2,6 +2,7 @@ import {tableWidthKey,validWidths,type TableWidthMap} from '../src/table-widths'
 import {websiteAddress} from '../shared/websiteAddress'
 import {imageCopyHost,imageCopyFailed} from './image-copy'
 import type {NestedOrderedMarkers} from '../shared/listMarkerStyle'
+import {normalizeDocumentDensity,type DocumentDensity} from '../shared/documentDensity'
 import {isContentWidthMetrics,type ContentWidthMetrics,type DocumentWidthPercent} from '../shared/documentWidth'
 import { useEffect, useRef, useState } from 'react'
 import { isSaveShortcut } from '../shared/saveShortcut'
@@ -17,6 +18,7 @@ export interface EditorAppearance {
   legacyOrderedMarkers?:NestedOrderedMarkers
   reading?: boolean
   fullWidth?: boolean
+  documentDensity?:DocumentDensity
   documentWidthPercent?:DocumentWidthPercent
   onContentWidth?:(value:ContentWidthMetrics)=>void
   toolbar?: ToolbarMode
@@ -236,12 +238,18 @@ function IsolatedEditor(props: EditorProps) {
     return ()=>window.removeEventListener('localmd:writing',writingOptions)
   },[])
   function appearance(p: EditorProps) {
-    return {type:'appearance', nestedOrderedMarkers:p.nestedOrderedMarkers, legacyOrderedMarkers:p.legacyOrderedMarkers, reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,documentWidthPercent:p.documentWidthPercent,
+    return {type:'appearance', nestedOrderedMarkers:p.nestedOrderedMarkers, legacyOrderedMarkers:p.legacyOrderedMarkers, reading:!!p.reading, theme:p.resolvedTheme === 'dark' ? 'dark' : 'light', fullWidth:!!p.fullWidth,documentWidthPercent:p.documentWidthPercent,documentDensity:normalizeDocumentDensity(p.documentDensity),
       toolbar:p.toolbar ?? 'compact', outlineOpen:!!p.outlineOpen, canSearch:!!p.onSearch,canExitMode:!!p.onExitMode,accessNote:p.accessNote??'',canAccessCopy:!!p.onAccessCopy,canTakeover:!!p.onAccessTakeover}
   }
   useEffect(() => {
     port.current?.postMessage(appearance(latest.current))
   }, [props.nestedOrderedMarkers, props.legacyOrderedMarkers, props.resolvedTheme, props.reading, props.fullWidth, props.toolbar, props.outlineOpen, !!props.onSearch,!!props.onExitMode,props.accessNote,!!props.onAccessCopy,!!props.onAccessTakeover])
+
+  // A typography choice is a presentation-only update, not a full mode/state
+  // change (which might re-render the preview or recalculate the AST).
+  useEffect(()=>{
+    port.current?.postMessage({type:'appearance',documentDensityOnly:true,documentDensity:normalizeDocumentDensity(latest.current.documentDensity)})
+  },[props.documentDensity])
 
   // Slider drags are appearance-only and coalesced per animation frame.
   // They never change document state, edit access or the undo stack.
