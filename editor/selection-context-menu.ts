@@ -8,7 +8,7 @@ import type {BlockControlsOwner} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
 import {avoidSelectionObstacle,type SelectionObstacle} from './selection-obstacle'
-type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean}
+type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
 // DOM Range offsets count every childNode, not just elements. Chromium can
@@ -133,6 +133,110 @@ function restore(s:Selected){
  }else s.pane.setSelectionRange(s.start,s.end,s.direction)
  return true
 }
+const ignoredSelectionText='.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable="false"]'
+type Retention={pane:HTMLElement;text:string;start:number;end:number;backward:boolean;source:boolean}
+type VisibleLeaf={node:Text;start:number;end:number}
+const selectionChars=(s:string)=>s.replace(/[\u200b\r\n]/g,'')
+// Capture logical, positional text coordinates. They are used only across
+// the synchronous command on this editor, never to search another document
+// for the same spelling. The bound also limits work on very large notes.
+function visibleProjection(pane:HTMLElement){
+ const leaves:VisibleLeaf[]=[],parts:string[]=[],walk=document.createTreeWalker(pane,NodeFilter.SHOW_TEXT)
+ let length=0,count=0
+ for(let n=walk.nextNode();n;n=walk.nextNode()){
+  if(++count>8192)return
+  if(!(n instanceof Text)||n.parentElement?.closest(ignoredSelectionText))continue
+  const part=selectionChars(n.data)
+  if(!part.length)continue
+  if(length+part.length>131072)return
+  leaves.push({node:n,start:length,end:length+part.length});parts.push(part);length+=part.length
+ }
+ return {text:parts.join(''),leaves}
+}
+function visibleOffsets(s:Extract<Selected,{range:Range}>,projection:NonNullable<ReturnType<typeof visibleProjection>>){
+ let start:number|undefined,end:number|undefined
+ for(const leaf of projection.leaves){
+  const n=leaf.node
+  if(!s.range.intersectsNode(n))continue
+  const a=n===s.startNode?s.startOffset:0,b=n===s.endNode?s.endOffset:n.length
+  if(a>=b)continue
+  const lo=leaf.start+selectionChars(n.data.slice(0,a)).length,hi=leaf.start+selectionChars(n.data.slice(0,b)).length
+  if(lo===hi)continue
+  start??=lo;end=hi
+ }
+ if(start===undefined||end===undefined||start>=end||projection.text.slice(start,end)!==selectedText(s.range))return
+ return {start,end}
+}
+function retainSelection(s:Selected):Retention|undefined{
+ if(!belongs(s))return
+ if(!('range' in s))return {pane:s.pane,text:s.value,start:s.start,end:s.end,backward:s.direction==='backward',source:true}
+ const projection=visibleProjection(s.pane),points=projection&&visibleOffsets(s,projection)
+ if(!projection||!points)return
+ return {pane:s.pane,text:projection.text,...points,backward:s.backward,source:false}
+}
+function retainedOffsets(w:Retention,next:string){
+ const {text,start,end}=w
+ if(next===text)return {start,end}
+ const prefix=text.slice(0,start),suffix=text.slice(end),chosen=text.slice(start,end)
+ // A changed region is only eligible if both surrounding witnesses are
+ // byte-exact. Never locate an equal label elsewhere in the document.
+ if(next.startsWith(prefix)&&next.endsWith(suffix)&&next.length>=prefix.length+suffix.length){
+  const middle=next.slice(prefix.length,next.length-suffix.length),offset=middle.indexOf(chosen)
+  if(offset>=0&&middle.indexOf(chosen,offset+1)<0)return {start:start+offset,end:start+offset+chosen.length}
+  // Source mode explicitly displays syntax: an exact replaced range may
+  // now contain formatting delimiters rather than the previous literal.
+  if(w.source&&middle.trim())return {start,end:start+middle.length}
+ }
+ // Removing Markdown delimiters can change the source just outside the
+ // selected label. Restrict recovery to the exact changed span bounded
+ // by the unchanged prefix and suffix, never the entire new document.
+ if(w.source){
+  let a=0,b=text.length,c=next.length
+  while(a<b&&a<c&&text[a]===next[a])a++
+  while(b>a&&c>a&&text[b-1]===next[c-1]){b--;c--}
+  if(start>=a&&end<=b){
+   const middle=next.slice(a,c),offset=middle.indexOf(chosen)
+   if(offset>=0&&middle.indexOf(chosen,offset+1)<0)return {start:a+offset,end:a+offset+chosen.length}
+  }
+ }
+}
+function logicalPoint(leaves:VisibleLeaf[],at:number,forward:boolean):[Text,number]|undefined{
+ for(const leaf of leaves){
+  if(forward?at<leaf.start||at>=leaf.end:at<=leaf.start||at>leaf.end)continue
+  let seen=leaf.start
+  for(let i=0;i<leaf.node.length;i++){
+   if(/[\u200b\r\n]/.test(leaf.node.data[i]))continue
+   if(forward&&seen===at)return [leaf.node,i]
+   if(!forward&&++seen===at)return [leaf.node,i+1]
+   if(forward)seen++
+  }
+ }
+}
+function restoreRetained(w:Retention){
+ const pane=w.pane
+ if(!pane.isConnected||document.activeElement!==pane)return false
+ if(pane instanceof HTMLTextAreaElement){
+  const offsets=retainedOffsets(w,pane.value);if(!offsets)return false
+  const a=pane.selectionStart,b=pane.selectionEnd,old=w.text.slice(w.start,w.end).trim()
+  const already=a>=offsets.start&&b<=offsets.end&&a<b&&pane.value.slice(a,b).trim()===old
+  pane.setSelectionRange(already?a:offsets.start,already?b:offsets.end,w.backward?'backward':'forward')
+  return pane.selectionStart!==pane.selectionEnd
+ }
+ const projection=visibleProjection(pane),offsets=projection&&retainedOffsets(w,projection.text)
+ if(!projection||!offsets)return false
+ const live=capture(pane),actual=live&&'range' in live?visibleOffsets(live,projection):undefined
+ // Native bold/italic can trim edge whitespace; keep its proven, narrower
+ // range so the next operation sees the actual marks rather than spaces.
+ const old=w.text.slice(w.start,w.end).trim()
+ const p=actual&&actual.start>=offsets.start&&actual.end<=offsets.end&&projection.text.slice(actual.start,actual.end).trim()===old?actual:offsets
+ const anchor=logicalPoint(projection.leaves,w.backward?p.end:p.start,!w.backward),focus=logicalPoint(projection.leaves,w.backward?p.start:p.end,w.backward)
+ const sel=document.getSelection()
+ if(!anchor||!focus||!sel)return false
+ sel.setBaseAndExtent(...anchor,...focus)
+ const restored=capture(pane)
+ return !!restored&&'range' in restored&&selectedText(restored.range)===projection.text.slice(p.start,p.end)
+}
+
 const formatLabels={bold:'加粗',italic:'斜体',strike:'删除线',link:'链接','inline-code':'行内代码'} as const
 type NativeFormat=keyof typeof formatLabels
 const formatTags:Record<NativeFormat,string>={bold:'strong,b',italic:'em,i',strike:'s,strike,del',link:'a,[data-type="a"]','inline-code':'code'}
@@ -416,11 +520,21 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const base=selectionConversions(model,pick,live.render,'toolbar')
   return cache.last={live,model,pick,base}
  }
+ function reopen(w:Retention|undefined,native?:{pane:HTMLElement;text:string}){
+  if(!host.current())return
+  if(w&&host.pane()===w.pane&&restoreRetained(w)){show();return}
+  // On a very large note or an unsupported projection, honor a genuine
+  // post-command native range in the same pane rather than guessing one.
+  if(!native||host.pane()!==native.pane||document.activeElement!==native.pane)return
+  const s=capture(native.pane)
+  if(s&&('range' in s?selectedText(s.range):s.value.slice(s.start,s.end)).trim()===native.text&&native.text)show()
+ }
  function choose(command:Conversion){
   const saved=owner,s=selected
-  if(!valid(s)){close();return}
+  if(!valid(s)||!s){close();return}
+  const w=retainSelection(s)
   close()
-  if(!saved||!fresh(saved)||!host.apply(saved,command.plan,command.id==='fold'?'selected-fold':'selected-content'))host.notice('未更改原文：请重新选择内容，或在分屏源码中操作。')
+  if(saved&&fresh(saved)&&host.apply(saved,command.plan,command.id==='fold'?'selected-fold':'selected-content'))reopen(w);else host.notice('未更改原文：请重新选择内容，或在分屏源码中操作。')
  }
  function inline(adjusted?:Selected){
   const s=selected
@@ -432,10 +546,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  function copy(){
   const s=selected
   if(!valid(s)||!s){close();return}
+  const w=retainSelection(s)
   close()
   if(!restore(s))return
   try{if(!document.execCommand('copy'))host.notice('未取得剪贴板权限，请按 Ctrl+C。')}
   catch{host.notice('未取得剪贴板权限，请按 Ctrl+C。')}
+  reopen(w)
  }
  function nativeAvailable(s:Selected,name:NativeFormat,mode:Owner['mode']){
   const native=root.querySelector<HTMLButtonElement>('.vditor-toolbar button[data-type="'+name+'"]')
@@ -451,13 +567,16 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!belongs(target)||!native||!nativeAvailable(target,name,live.mode)){
    host.notice('当前选区无法安全执行此操作，原文未修改。请缩小选区或切到分屏源码。');close();return
   }
-  const active=!!markAt(target,name)
+  const active=!!markAt(target,name),w=retainSelection(target),nativeText=('range' in target?selectedText(target.range):target.value.slice(target.start,target.end)).trim()
   close()
-  if(!restore(target)||!host.current())return
+  if(!restore(target)||!host.current()||name!=='link'&&!host.prepareNativeFormat(live))return
   native.classList.toggle('vditor-menu--current',active)
   // Reuse the existing Vditor toolbar and LocalMD's cross-format, history,
   // permission, and link-popover handlers; do not reconstruct DOM content.
   native.click()
+  // Opening a native link field intentionally transfers focus; never
+  // steal that focus or reopen on a different selection.
+  if(name!=='link')host.finishNativeFormat(live);reopen(w,{pane:target.pane,text:nativeText})
  }
  // Keep keyboard focus visible without asking the browser to scroll the
  // editor, its iframe, or the selected text underneath this floating menu.
@@ -677,10 +796,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const segmented=!!rowParts&&rowParts.length>1
   const runRow=(plan:NonNullable<ReturnType<typeof planRowFormatting>>,action:RowAction)=>{
    if(!saved?.model||!rowParts||cache!==saved||!valid(selected))return close()
-   const owner=saved.live;close()
+   const owner=saved.live,w=retainSelection(selected!);close()
    if(!fresh(owner))return
    const full=planRowFormatting(saved.model,rowParts,action,owner.render)??(action==='clear'?planPlainListExit(saved.model,rowParts,owner.render):undefined)
-   if(!full||full.expectedText!==plan.expectedText||!host.apply(owner,full,'selected-content'))host.notice('未更改原文，请重新选择内容。')
+   if(full&&full.expectedText===plan.expectedText&&host.apply(owner,full,'selected-content'))reopen(w);else host.notice('未更改原文，请重新选择内容。')
   }
   for(const name of ['bold','italic','strike','link'] as const){
    const plan=segmented&&name!=='link'?rowPlan(name):undefined

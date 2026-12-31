@@ -1036,7 +1036,22 @@ const blockHost:BlockControlsOwner={
   }
 }
 const blockControls=installBlockControls(root,blockHost)
-const selectionContext=installSelectionToolbar(root,{...blockHost,canNativeFormat(command){
+const selectionContext=installSelectionToolbar(root,{...blockHost,
+ // Consecutive floating-toolbar clicks are separate explicit commands,
+ // not one debounced typing group. Only settle the actual pending native
+ // snapshot; source transactions already record their own history.
+ prepareNativeFormat(owner){
+  if(!editor||!blockEditable()||source!==owner.source||sourceRevision!==owner.revision||epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||editor.vditor[mode]?.element!==owner.pane)return false
+  const v=editor.vditor,undo=v.undo as typeof v.undo & {takePending?:(mode:string)=>boolean;addToUndoStack:(owner:typeof v,origin?:'pending'|'explicit')=>void}
+  if(undo.takePending?.(mode))undo.addToUndoStack(v,'pending')
+  captureHistory(owner.pane);return blockEditable()
+ },
+ finishNativeFormat(owner){
+  if(!editor||!blockEditable()||epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||editor.vditor[mode]?.element!==owner.pane)return
+  const v=editor.vditor,undo=v.undo as typeof v.undo & {takePending?:(mode:string)=>boolean;addToUndoStack:(owner:typeof v,origin?:'pending'|'explicit')=>void}
+  if(undo.takePending?.(mode))undo.addToUndoStack(v,'explicit')
+ },
+ canNativeFormat(command){
   if(!editor||!blockEditable())return false
   if(!['bold','italic','strike'].includes(command))return true
   const v=editor.vditor,render=(md:string)=>v.lute.RenderJSON(md)
