@@ -7,8 +7,8 @@ import {selectionBlockTypes,selectionConversions,selectionClearFormat,prepareInl
 import type {BlockControlsOwner} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
-import {avoidSelectionObstacle,pairCompactStrip,type SelectionObstacle} from './selection-obstacle'
-import {naturalSelectionStripBox,alignSelectionStrip,clearSelectionStripPair} from './context-anchor'
+import {avoidSelectionObstacle,pairSelectionPanels,type SelectionObstacle} from './selection-obstacle'
+import {naturalSelectionStripBox,naturalSelectionPanelHeight,alignSelectionStrip,clearSelectionStripPair,selectionPanelObstacles} from './context-anchor'
 type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
@@ -356,16 +356,24 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // Vditor can finish positioning it after the selection palette opens.
  let propertyPanel:HTMLElement|null=null,propertyObstacle:SelectionObstacle|undefined
  let selectionBox:{left:number;right:number;top:number;bottom:number}|undefined
+ // A native pointer press must keep the aligned panel in place through its
+ // real mouseup/click, otherwise collapsing the selection toolbar moves
+ // the button away between press and release.
+ let nativePress:number|undefined,nativeRelease=0
  const panelChanges=new MutationObserver(()=>scheduleLayout()),panelSize=new ResizeObserver(()=>scheduleLayout())
  function forgetPanel(){
   panelChanges.disconnect();panelSize.disconnect()
+  nativePress=undefined;clearTimeout(nativeRelease);nativeRelease=0;document.removeEventListener('pointermove',clearMissedNativeRelease,true)
   clearSelectionStripPair(propertyPanel)
   propertyPanel=null;propertyObstacle=undefined;selectionBox=undefined
+ }
+ function clearMissedNativeRelease(e:PointerEvent){
+  if(nativePress===e.pointerId&&e.buttons===0)close()
  }
  function nativeObstacle():SelectionObstacle|undefined{
   const panel=propertyPanel
   if(!panel?.isConnected||!panel.hasAttribute('data-lmd-anchor')||panel.hasAttribute('data-lmd-outside')||panel.style.display!=='block')return
-  const box=panel.hasAttribute('data-lmd-action-strip')?naturalSelectionStripBox(panel):panel.getBoundingClientRect()
+  const box=naturalSelectionStripBox(panel)
   if(!box.width||!box.height)return
   // Reserve the whole short strip. A table form can consume most of the
   // viewport: its two move buttons are soft obstacles, not the whole card.
@@ -590,31 +598,40 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   else{y=below;side='below'}
   selectionBox={left:minX,right:maxX,top,bottom}
   propertyObstacle=nativeObstacle()
-  const p=avoidSelectionObstacle({x:clamp(x,inset,maxLeft),y:clamp(y,minY,maxY)},{w,h},
-   {left:inset,right:maxLeft+w,top:minY,bottom:maxY+h},selectionBox,propertyObstacle,wide&&(side==='left'||side==='right')?side:undefined)
-  toolbar.dataset.side=side
-  toolbar.style.left=p.x+'px';toolbar.style.top=p.y+'px'
+  const preferred={x:clamp(x,inset,maxLeft),y:clamp(y,minY,maxY)},sideLane=wide&&(side==='left'||side==='right')?side:undefined
   const panel=propertyPanel
-  if(panel&&panel.hasAttribute('data-lmd-action-strip')&&propertyObstacle&&!propertyObstacle.soft){
-   const paired=pairCompactStrip({left:l,right:r,top:t,bottom:b},selectionBox,
-     {left:p.x,right:p.x+w,top:p.y,bottom:p.y+h},propertyObstacle.box)
-   if(paired&&alignSelectionStrip(panel,paired))propertyObstacle={box:paired,soft:false}
-   else clearSelectionStripPair(panel)
-  }else clearSelectionStripPair(panel)
-  return true
+  let p:{x:number;y:number}|undefined
+  if(panel&&propertyObstacle&&!propertyObstacle.soft&&!panel.querySelector('.lmd-table-dimensions')&&naturalSelectionPanelHeight(panel)<=h+.5){
+   const obstacles=selectionPanelObstacles(panel)
+   const box=propertyObstacle.box
+   const paired=obstacles&&pairSelectionPanels({left:Math.max(inset,l),right:Math.min(innerWidth-inset,r),top:Math.max(minY,t),bottom:Math.min(innerHeight-inset,b)},selectionBox,
+     {left:preferred.x,right:preferred.x+w,top:preferred.y,bottom:preferred.y+h},box,obstacles,sideLane)
+   // Never compress a real short form or clip a row of actions to appear
+   // aligned. The intrinsic-size check is part of the pair planner.
+   if(paired&&alignSelectionStrip(panel,paired.panel)){
+    p={x:paired.toolbar.left,y:paired.toolbar.top};propertyObstacle={box:paired.panel,soft:false}
+   }
+  }
+  if(!p){
+   clearSelectionStripPair(panel)
+   p=avoidSelectionObstacle(preferred,{w,h},{left:inset,right:maxLeft+w,top:minY,bottom:maxY+h},selectionBox,propertyObstacle,sideLane)
+  }
+  toolbar.dataset.side=side
+  toolbar.style.left=p.x+'px';toolbar.style.top=p.y+'px';return true
  }
  // Only a layout pass: never flush input, rebuild proof, apply a command,
  // change focus or restore the selection in response to scrolling.
  function layout(){
   frame=0
   const s=selected
+  if(nativePress!==undefined)return
   if(!s||!valid(s))return close()
   const visible=position(s)
   toolbar.style.visibility=types.style.visibility=visible?'':'hidden'
   if(visible)menuPosition()
   else clearSelectionStripPair(propertyPanel)
  }
- function scheduleLayout(){if(selected&&!frame)frame=requestAnimationFrame(layout)}
+ function scheduleLayout(){if(selected&&!frame&&nativePress===undefined)frame=requestAnimationFrame(layout)}
  function show(){
   timer=0
   const pane=host.pane(),lastPoint=point
@@ -753,11 +770,20 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  document.addEventListener('pointerdown',e=>{
   if(inUi(e.target))return
+  if(e.isPrimary&&e.button===0&&e.target instanceof Node&&propertyPanel?.hasAttribute('data-lmd-selection-paired')&&propertyPanel.contains(e.target)){
+   nativePress=e.pointerId;clearTimeout(nativeRelease);cancelAnimationFrame(frame);frame=0
+   document.addEventListener('pointermove',clearMissedNativeRelease,true);return
+  }
   close()
   const pane=host.pane()
   if(e.isPrimary&&e.button===0&&pane&&e.target instanceof Node&&pane.contains(e.target))pointerId=e.pointerId
  },true)
  document.addEventListener('pointerup',e=>{
+  if(nativePress===e.pointerId){
+   // Native click dispatch follows pointerup in the same task. Clear the
+   // presentation after it, including a press that released outside.
+   nativeRelease=window.setTimeout(close,0);return
+  }
   if(pointerId!==e.pointerId)return
   pointerId=undefined
   if(e.button===0)schedule({x:e.clientX,y:e.clientY})
@@ -766,12 +792,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // Deliberately no preventDefault or stopPropagation on right clicks.
  document.addEventListener('contextmenu',close,true)
  document.addEventListener('selectionchange',()=>{
-  if(selected&&!inUi(document.activeElement)&&!liveSelection(selected))close()
+  if(nativePress===undefined&&selected&&!inUi(document.activeElement)&&!liveSelection(selected))close()
  })
  root.addEventListener('compositionstart',()=>{composing=true;close()},true)
  root.addEventListener('compositionend',()=>{composing=false;close()},true)
  root.addEventListener('beforeinput',close,true);root.addEventListener('input',close,true)
- document.addEventListener('focusin',e=>{if(!inUi(e.target)&&!(e.target instanceof Node&&host.pane()?.contains(e.target)))close()},true)
+ document.addEventListener('focusin',e=>{if(nativePress===undefined&&!inUi(e.target)&&!(e.target instanceof Node&&host.pane()?.contains(e.target)))close()},true)
  const isSelectionKey=(e:KeyboardEvent)=>e.shiftKey&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)||(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'
  root.addEventListener('keyup',e=>{
   const pane=host.pane()

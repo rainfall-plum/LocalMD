@@ -18,26 +18,27 @@ export function naturalSelectionStripBox(panel:HTMLElement):DOMRect{
   const x=parseFloat(panel.style.getPropertyValue('--lmd-anchor-x')),y=parseFloat(panel.style.getPropertyValue('--lmd-anchor-y')),room=parseFloat(panel.style.getPropertyValue('--lmd-anchor-room'))
   return new DOMRect(Number.isFinite(x)?x:pair.box.x,Number.isFinite(y)?y:pair.box.y,pair.box.width,Math.min(pair.fullHeight,Number.isFinite(room)?room:pair.box.height))
 }
+export function naturalSelectionPanelHeight(panel:HTMLElement){
+  return stripPairs.get(panel)?.fullHeight??panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
+}
 export function clearSelectionStripPair(panel:HTMLElement|null){
   if(!panel||!stripPairs.has(panel))return
   stripPairs.delete(panel);panel.removeAttribute('data-lmd-selection-paired')
-  for(const key of ['--lmd-selection-pair-y','--lmd-selection-pair-height','--lmd-selection-pair-width'])panel.style.removeProperty(key)
+  for(const key of ['--lmd-selection-pair-x','--lmd-selection-pair-y','--lmd-selection-pair-height','--lmd-selection-pair-width'])panel.style.removeProperty(key)
 }
-export function alignSelectionStrip(panel:HTMLElement,box:Readonly<{left:number;right:number;top:number;bottom:number}>){
+export function selectionPanelObstacles(panel:HTMLElement):DOMRect[]|undefined{
   const entry=entries.get(panel)
-  if(!entry||!panel.hasAttribute('data-lmd-action-strip')||panel.hasAttribute('data-lmd-outside')||!entry.target.isConnected)return false
-  // Preserve the same task checkbox and adjacent interactive hit targets
-  // that the native anchor is responsible for. Enlarging its chrome never
-  // authorizes extending it across a hanging checkbox.
-  const task=directTaskCheckbox(entry.target),old=naturalSelectionStripBox(panel)
-  const overlap=(a:typeof box,b:typeof box)=>Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))*Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top))
-  const controls=neighbouringControls(entry.target,false)
+  if(!entry||panel.hasAttribute('data-lmd-outside')||!entry.target.isConnected)return
+  const task=directTaskCheckbox(entry.target),controls=neighbouringControls(entry.target,false)
   if(task)controls.push(...taskCheckboxRects(entry.target,task))
   const rail=document.getElementById('lmd-outline-rail')
   if(rail?.offsetWidth&&rail.offsetHeight&&getComputedStyle(rail).visibility!=='hidden')controls.push(rail.getBoundingClientRect())
-  if(controls.some(r=>overlap(box,r)>overlap(old,r)))return false
-  if(!stripPairs.has(panel))stripPairs.set(panel,{width:panel.offsetWidth,fullHeight:panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight),box:old})
-  for(const [key,value] of [['--lmd-selection-pair-y',box.top+'px'],['--lmd-selection-pair-height',box.bottom-box.top+'px'],['--lmd-selection-pair-width',box.right-box.left+'px']])
+  return controls
+}
+export function alignSelectionStrip(panel:HTMLElement,box:Readonly<{left:number;right:number;top:number;bottom:number}>){
+  if(!panel.hasAttribute('data-lmd-anchor')||panel.hasAttribute('data-lmd-outside'))return false
+  if(!stripPairs.has(panel))stripPairs.set(panel,{width:panel.offsetWidth,fullHeight:panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight),box:panel.getBoundingClientRect()})
+  for(const [key,value] of [['--lmd-selection-pair-x',box.left+'px'],['--lmd-selection-pair-y',box.top+'px'],['--lmd-selection-pair-height',box.bottom-box.top+'px'],['--lmd-selection-pair-width',box.right-box.left+'px']])
     if(panel.style.getPropertyValue(key)!==value)panel.style.setProperty(key,value)
   if(!panel.hasAttribute('data-lmd-selection-paired'))panel.setAttribute('data-lmd-selection-paired','')
   return true
@@ -267,8 +268,8 @@ export function placePanel(panel:HTMLElement) {
   if(!strip) {
     const view={left:Math.max(0,pane.left),right:Math.min(innerWidth,pane.right),top:Math.max(0,pane.top),bottom:Math.min(innerHeight,pane.bottom)}
     panel.style.setProperty('--lmd-property-max-width',propertyInlineSize(view)+'px')
-    const {width,height:visibleHeight}=panel.getBoundingClientRect()
-    const height=visibleHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
+    const pair=stripPairs.get(panel),{width,height:visibleHeight}=pair?.box??panel.getBoundingClientRect()
+    const height=pair?.fullHeight??visibleHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
     if(!width||!height)return
     const block=propertyBlock(e.target)
     const useText=e.target.tagName==='A'||e.target.matches('h1,h2,h3,h4,h5,h6')

@@ -57,7 +57,7 @@ try{
    assert.equal(g.sel.trim(),word);if(g.outside)throw Error('property panel not in view')
    if(!g.table){
     assert.ok(g.compact);assert.equal(g.overlap,false,JSON.stringify({width,height,word,...g}))
-    const shouldPair=width===550&&word==='Echo'||width===390&&['Alpha','Echo','India'].includes(word)
+    const shouldPair=true // every compact pair in this fixture now has a safe common lane
     assert.equal(g.paired,shouldPair,JSON.stringify({width,height,word,...g}))
     if(g.paired){
      assert.ok(Math.abs(g.a.y-g.b.y)<=.5&&Math.abs(g.a.h-g.b.h)<=.5,'paired panel must have the exact palette top/height')
@@ -150,6 +150,6 @@ try{
  console.log('PASS desktop→mobile resize closes pair; native 79×43 strip and refreshed width after selection')
  assert.deepEqual(errors,[])
  assert.ok(tableOverlaps>0,'the extensive table form need not displace the palette entirely')
- assert.equal(pairedChecks,4);assert.equal(unpairedChecks,8)
+ assert.equal(pairedChecks,12);assert.equal(unpairedChecks,0)
  console.log('PASS',n,'real mouse selections:',pairedChecks,'paired + restored,',unpairedChecks,'unpaired short strips, 3 independent tables; no Markdown changes')
 }finally{await browser.close()}

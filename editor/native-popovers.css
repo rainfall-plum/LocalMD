@@ -152,12 +152,14 @@
   max-height:var(--lmd-anchor-room,calc(100vh - 12px));
   box-sizing:border-box;align-content:flex-start;overscroll-behavior:contain;
 }
-/* A short strip adjacent to a selection palette may share its top and height.
-   Native anchor variables/metrics remain independent, including on scroll.
-   No field forms or table controls acquire this presentation override. */
-#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-property-place][data-lmd-action-strip][data-lmd-selection-paired][style][class]{
-  top:var(--lmd-selection-pair-y)!important;
+/* Short native move/property controls may share one aligned lane with
+   the selection palette. Natural anchor and sizing stay independent.
+   Extended forms/tables do not receive this presentation override. */
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-property-place][data-lmd-selection-paired][style][class]{
+  left:var(--lmd-selection-pair-x)!important;top:var(--lmd-selection-pair-y)!important;
   width:var(--lmd-selection-pair-width);height:var(--lmd-selection-pair-height);max-height:var(--lmd-selection-pair-height);
+}
+#editor .vditor-panel--none[data-lmd-selection-paired][data-lmd-action-strip]{
   align-content:center;justify-content:center;
 }
 #editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor]:not([data-lmd-action-strip]){
