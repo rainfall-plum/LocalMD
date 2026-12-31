@@ -167,7 +167,25 @@ function verifiedOrderedStyles(root:AstJsonObject,raw:string){
   }
   return hits.length===verified
 }
-export function buildBlockModel(source:string,revision:number,render:RenderAstJson):{ok:true;model:BlockModel}|BlockFailure{
+// A narrow complete source spelling witness: only marker-bearing inline nodes
+// whose literal children can be concatenated without inference. Truncated,
+// unknown or context-dependent spellings must use the normal sentinel pass.
+function exactParagraphSpelling(node:AstJsonObject,source:string){
+ if(node.Type!=='NodeParagraph'||source.length>384||/[\r\n]/.test(source)||!Array.isArray(node.Children))return false
+ let raw='',count=0
+ const walk=(child:AstJsonObject):boolean=>{
+  if(++count>40)return false
+  if(child.Type==='NodeText'||child.Type==='NodeCodeSpanContent'||
+     typeof child.Type==='string'&&/^Node(?:Em|Strong|Strikethrough|CodeSpan)[A-Za-z0-9]*(?:Open|Close)Marker$/.test(child.Type)){
+   if(typeof child.Data!=='string'||Array.isArray(child.Children))return false
+   raw+=child.Data;return raw.length<=source.length
+  }
+  return ['NodeEmphasis','NodeStrong','NodeStrikethrough','NodeCodeSpan'].includes(String(child.Type))&&
+    Array.isArray(child.Children)&&(child.Children as AstJsonObject[]).every(walk)
+ }
+ return (node.Children as AstJsonObject[]).every(walk)&&raw===source
+}
+export function buildBlockModel(source:string,revision:number,render:RenderAstJson,exactParagraphs=false):{ok:true;model:BlockModel}|BlockFailure{
   if(!Number.isSafeInteger(revision)||revision<0||typeof source!=='string')return fail('invalidSnapshot')
   const budget=blockParseBudget(source);if(budget)return fail(budget)
   if(/\r(?!\n)|\0/.test(source))return fail('unsupportedSource')
@@ -176,7 +194,15 @@ export function buildBlockModel(source:string,revision:number,render:RenderAstJs
   if(nodes.length>BLOCK_LIMITS.blocks)return fail('blockBudget')
   const slices=propose(source,nodes)
   if(!slices||slices.length!==nodes.length)return fail('unprovenBoundaries')
-  if(slices.length>1){
+  // If each entire single-line paragraph is precisely the pinned parser's
+  // literal inline children, their one-to-one source spelling already supplies
+  // the boundary witness, including for duplicate labels. This view-only
+  // shortcut never guesses a span from equal text elsewhere in the file.
+  const literalSpans=exactParagraphs&&source.length<=65536&&nodes.length<=400&&!source.includes('LOCALMDBLOCKBOUNDARY')&&slices.every((b,i)=>{
+    const raw=source.slice(b.start,b.end),n=nodes[i]
+    return exactParagraphSpelling(n,raw)
+  })
+  if(slices.length>1&&!literalSpans){
     let marker='LOCALMDBLOCKBOUNDARY'
     while(source.includes(marker)){if(marker.length>=32)return fail('markerCollision');marker+='X'}
     const marked=source.slice(0,slices[0].start)+slices.map(s=>source.slice(s.start,s.end)).join('\n\n'+marker+'\n\n')+

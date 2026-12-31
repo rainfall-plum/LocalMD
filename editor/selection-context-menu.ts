@@ -1,14 +1,15 @@
 // Floating selection UI is a separate, ephemeral view. The settled gesture
 // uses one cached source model; extended type choices are proved on demand.
 // Browser context menus and native ClipboardEvent handling are untouched.
-import {buildBlockModel,blockWitnesses,type BlockModel} from './block-model'
+import {buildBlockModel,blockWitnesses,BLOCK_LIMITS,type BlockModel} from './block-model'
+import {describeWindow,selectionPlanningWindow,type SelectionWindow} from './selection-planning-window'
 import {mapListSource} from './list-item-move'
-import {selectionBlockTypes,selectionConversions,selectionClearFormat,prepareInlineRows,planRowFormatting,planPlainListExit,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
 import type {BlockControlsOwner} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
 import {avoidSelectionObstacle,type SelectionObstacle} from './selection-obstacle'
-type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
+type Host=BlockControlsOwner&{serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
 // DOM Range offsets count every childNode, not just elements. Chromium can
@@ -134,7 +135,7 @@ function restore(s:Selected){
  return true
 }
 const ignoredSelectionText='.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable="false"]'
-type Retention={pane:HTMLElement;text:string;start:number;end:number;backward:boolean;source:boolean}
+type Retention={inlineClear?:boolean;pane:HTMLElement;text:string;start:number;end:number;backward:boolean;source:boolean}
 type VisibleLeaf={node:Text;start:number;end:number}
 const selectionChars=(s:string)=>s.replace(/[\u200b\r\n]/g,'')
 // Capture logical, positional text coordinates. They are used only across
@@ -190,6 +191,16 @@ function retainedOffsets(w:Retention,next:string){
  // Removing Markdown delimiters can change the source just outside the
  // selected label. Restrict recovery to the exact changed span bounded
  // by the unchanged prefix and suffix, never the entire new document.
+ if(w.inlineClear&&!w.source){
+  // IR briefly shows freshly inserted Markdown markers in ordinary Text
+  // nodes. Clearing the proved source removes those markers, not the word.
+  // Keep only an exact positional match bounded by those same delimiters.
+  for(let n=1;n<=8&&n<=start&&n<=text.length-end;n++){
+   const left=text.slice(start-n,start),right=text.slice(end,end+n)
+   if(!/^[*_~\x60]+$/.test(left)||Array.from(left).reverse().join('')!==right)continue
+   if(text.slice(0,start-n)+chosen+text.slice(end+n)===next)return {start:start-n,end:end-n}
+  }
+ }
  if(w.source){
   let a=0,b=text.length,c=next.length
   while(a<b&&a<c&&text[a]===next[a])a++
@@ -381,6 +392,112 @@ function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof in
  }
  return out
 }
+
+// Only a genuinely styled visible leaf is offered through the native fallback.
+// The expensive ownership check runs on an explicit clear, not on hover/open.
+// It edits a detached copy with a unique text witness, never the live DOM.
+function richClearLeaf(s:Extract<Selected,{range:Range}>,live:Owner){
+ let direct=s
+ if(s.startNode!==s.endNode||!(s.startNode instanceof Text)){
+  const hit=inlineRange(s)
+  if(!hit)return
+  const outsideSpace=(v:typeof hit.leaves[number])=>/^[ \t\u00a0]+$/.test(v.node.data.slice(v.a,v.b))&&
+    !v.node.parentElement?.closest('b,strong,em,i,s,strike,del,code,a,[data-type="a"]')
+  let i=0,j=hit.leaves.length-1
+  while(i<j&&outsideSpace(hit.leaves[i]))i++
+  while(j>i&&outsideSpace(hit.leaves[j]))j--
+  if(i!==j)return
+  const leaf=hit.leaves[i];direct={...s,startNode:leaf.node,startOffset:leaf.a,endNode:leaf.node,endOffset:leaf.b}
+ }
+ if(!(direct.startNode instanceof Text))return
+ const el=direct.startNode.parentElement
+ const protectedEl=el?.closest(ignoredSelectionText+',pre,[data-type="code-block"]')
+ if(!el||protectedEl&&protectedEl!==direct.pane&&direct.pane.contains(protectedEl))return
+ const mark=el.closest('b,strong,em,i,s,strike,del,code,a,[data-type="a"]')
+ if(!mark||!direct.pane.contains(mark)){
+  // IR can temporarily leave **中文** as a single text node after its
+  // toolbar command. Prove the local source instead of requiring <strong>.
+  if(live.mode!=='ir'||!Array.from(el.childNodes).every(n=>n instanceof Text||n instanceof HTMLElement&&n.tagName==='WBR'))return
+  const raw=el.textContent??''
+  if(raw.length>4096)return
+  const before=document.createRange();before.selectNodeContents(el);before.setEnd(direct.startNode,direct.startOffset)
+  const a=before.toString().length,b=a+direct.endOffset-direct.startOffset
+  if(!/[*_~\x60\[]/.test(raw.slice(0,a))||!/[*_~\x60\]]/.test(raw.slice(b))||
+     !clearLeafPlan(raw,live.revision,a,b,live.render))return
+ }
+ let a=direct.startOffset,b=direct.endOffset
+ // Vditor inserts a leading caret-only ZWSP inside WYS inline code.
+ // Chromium can include it on a drag from the text's visible left edge.
+ if(mark?.matches('code')&&live.mode==='wysiwyg'&&a===0&&direct.startNode.data.startsWith('\u200b'))a++
+ const value=direct.startNode.data.slice(a,b)
+ if(!value||value.length>4096||/[\r\n\u200b]/.test(value))return
+ return {node:direct.startNode,start:a,end:b,value}
+}
+function sourceProbeOffset(raw:string,probe:string,chosen:string,table:boolean){
+ const trim=(v:string)=>v.replace(/\n+$/,'')
+ raw=trim(raw);probe=trim(probe)
+ const at=probe.indexOf(clearProbe)
+ if(at<0||probe.indexOf(clearProbe,at+1)>=0||raw.includes(clearProbe))return
+ if(probe.slice(0,at)+chosen+probe.slice(at+clearProbe.length)===raw)return at
+ if(!table)return
+ // GFM may repad every cell when our witness changes a column's width.
+ // Trust only a proven table sibling, same rows/cells and unchanged labels.
+ // Never split escaped/inline pipes; leave ambiguous input untouched.
+ const aa=raw.split('\n'),bb=probe.split('\n')
+ if(aa.length!==bb.length||aa.length<2||aa.some(l=>l.includes('\\|')))return
+ let offset=0,result:number|undefined
+ for(let r=0;r<aa.length;r++){
+  const as=aa[r].split('|'),bs=bb[r].split('|');if(as.length!==bs.length)return
+  let col=0
+  for(let c=0;c<as.length;c++){
+   const old=as[c].trim(),next=bs[c].trim(),j=next.indexOf(clearProbe)
+   if(j>=0){
+    if(r===1||next.slice(0,j)+chosen+next.slice(j+clearProbe.length)!==old||result!==undefined)return
+    result=offset+col+(as[c].length-as[c].trimStart().length)+j
+   }else if(old!==next&&!(r===1&&/^:?-+:?$/.test(old)&&old.replace(/-+/,'-')===next.replace(/-+/,'-')))return
+   col+=as[c].length+1
+  }
+  offset+=aa[r].length+1
+ }
+ return result
+}
+function clearUnknownAllowed(source:string){
+ return source.length<=128*1024&&!/^\uFEFF?(---|\+\+\+)[ \t]*\r?\n/.test(source)&&
+  !/<!--\s*localmd:|\x60lmd:toggle\x60|<(?:details|summary)\b/i.test(source)
+}
+function clearScopeAllowed(b:BlockModel['blocks'][number]|undefined,source:string){
+ return b?!b.protected||b.movable&&b.type==='NodeList':clearUnknownAllowed(source)
+}
+function clearNativeLeaf(live:Owner,s:Selected,host:Host,model?:BlockModel):Conversion|undefined{
+ let start:number,end:number,from=0,to=live.source.length,index=-1
+ if('range' in s){
+  const leaf=richClearLeaf(s,live);if(!leaf)return
+  const top=topBlock(s,leaf.node);if(!top)return
+  const idx=model?host.index(top,model):undefined,b=idx===undefined?undefined:model!.blocks[idx]
+  if(!clearScopeAllowed(b,live.source))return
+  const root=b?top:s.pane
+  if(b){from=b.start;to=b.end;index=b.index}
+  if(to-from>128*1024)return
+  const path:number[]=[]
+  for(let n:Node=leaf.node;n!==root;){const p=n.parentNode;if(!p)return;path.unshift(Array.prototype.indexOf.call(p.childNodes,n));n=p}
+  const copy=root.cloneNode(true) as HTMLElement
+  let n:Node=copy;for(const i of path)n=n.childNodes[i]
+  if(!(n instanceof Text)||n.data!==leaf.node.data)return
+  n.replaceData(leaf.start,leaf.end-leaf.start,clearProbe)
+  const serialized=host.serializeInlineProbe(b?copy.outerHTML:copy.innerHTML)
+  if(serialized===undefined)return
+  const off=sourceProbeOffset(live.source.slice(from,to),serialized,leaf.value,b?.type==='NodeTable')
+  if(off===undefined)return
+  start=from+off;end=start+leaf.value.length
+ }else{
+  start=s.start;end=s.end
+  const b=model?.blocks.find(b=>start>=b.start&&end<=b.end)
+  if(!clearScopeAllowed(b,live.source))return
+  if(b){from=b.start;to=b.end;index=b.index}
+ }
+ return clearLeafPlan(live.source,live.revision,start,end,live.render,from,to,model&&index>=0?{model,index}:undefined)
+}
+
 function blockName(s:Selected,model?:BlockModel,pick?:Pick){
  if(!('range' in s)){
   if(!model||!pick)return '源码'
@@ -446,7 +563,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  toolbar.setAttribute('aria-keyshortcuts','Alt+Shift+F')
  types.className='lmd-selection-types';types.id='lmd-selection-types';types.hidden=true;types.setAttribute('role','menu');types.setAttribute('aria-label','转换选中内容')
  document.body.append(toolbar,types)
- type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[];types?:Conversion[]}
+ type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[];types?:Conversion[];window?:SelectionWindow;windowBase?:Conversion[]}
  let cache:{live:Owner;model:BlockModel|undefined;last?:Proof;inlineKey?:string;inlinePlans?:Map<RowAction,ReturnType<typeof planRowFormatting>>}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
  let enabled=true,selected:Selected|undefined,owner:Owner|undefined,timer=0,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
  let typeButton:HTMLButtonElement|undefined
@@ -495,7 +612,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
  function closeType(){owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false')}
- function close(){forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';clearTimeout(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
+ function close(){forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';cancelAnimationFrame(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
  function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
  function fresh(saved:Owner|undefined){
   if(!saved||!host.current())return false
@@ -507,8 +624,11 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!live||live.pane!==s.pane||selected!==s||!valid(s))return
   viewOwner=live
   if(!cache||cache.live.source!==live.source||cache.live.revision!==live.revision||cache.live.epoch!==live.epoch||cache.live.mode!==live.mode||cache.live.domain!==live.domain||cache.live.pane!==live.pane){
-   const tested=buildBlockModel(live.source,live.revision,live.render)
-   cache={live,model:tested.ok?tested.model:undefined}
+   // host.index requires equal root counts and a valid block model has at
+   // most BLOCK_LIMITS.blocks. Don't pay a full parse to discover the
+   // guaranteed rich-selection mapping failure; native text tools remain.
+   const tested='range' in s&&s.pane.childElementCount>BLOCK_LIMITS.blocks?undefined:buildBlockModel(live.source,live.revision,live.render,true)
+   cache={live,model:tested?.ok?tested.model:undefined}
   }
   const model=cache.model;if(!model)return
   const pick='range' in s?richPick(live,model,gestureHost,s.range):{start:s.start,end:s.end}
@@ -517,8 +637,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // DOM endpoints on every gesture; never reuse a native Range or permissions.
   const prior=cache.last
   if(prior&&prior.pick.start===pick.start&&prior.pick.end===pick.end&&prior.pick.exactText===pick.exactText)return prior
-  const base=selectionConversions(model,pick,live.render,'toolbar')
-  return cache.last={live,model,pick,base}
+  const window=selectionPlanningWindow(model,pick,live.render)
+  const windowBase=window&&selectionConversions(window.model,window.pick,live.render,'toolbar')
+  const base=window&&windowBase?describeWindow(model,window,windowBase):selectionConversions(model,pick,live.render,'toolbar')
+  return cache.last={live,model,pick,base,window,windowBase}
  }
  function reopen(w:Retention|undefined,native?:{pane:HTMLElement;text:string}){
   if(!host.current())return
@@ -533,15 +655,29 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const saved=owner,s=selected
   if(!valid(s)||!s){close();return}
   const w=retainSelection(s)
+  if(w&&command.id==='clear'&&saved?.mode==='ir')w.inlineClear=true
   close()
   if(saved&&fresh(saved)&&host.apply(saved,command.plan,command.id==='fold'?'selected-fold':'selected-content'))reopen(w);else host.notice('未更改原文：请重新选择内容，或在分屏源码中操作。')
+ }
+ function chooseStructural(command:Conversion){
+  const p=proof
+  if(!p||owner!==p.live||!valid(selected))return close()
+  if(p.window){
+   const c=command.id
+   const base=selectionConversions(p.model,p.pick,p.live.render,'all',c)
+   const full=base.find(v=>v.id===c)??selectionBlockTypes(p.model,p.pick,p.live.render,[],false,c).find(v=>v.id===c)
+   if(!full||full.plan.expectedText!==command.plan.expectedText||full.plan.start!==command.plan.start||
+      full.plan.end!==command.plan.end){host.notice('未更改原文：当前文档不支持此转换。');return}
+   choose(full);return
+  }
+  choose(command)
  }
  function inline(adjusted?:Selected){
   const s=selected
   if(!valid(s)||!s){close();return}
   const command=proof?.base.find(c=>c.id==='inline')
   owner=proof?.live
-  if(command)choose(command);else format('inline-code',adjusted)
+  if(command)chooseStructural(command);else format('inline-code',adjusted)
  }
  function copy(){
   const s=selected
@@ -576,7 +712,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   native.click()
   // Opening a native link field intentionally transfers focus; never
   // steal that focus or reopen on a different selection.
-  if(name!=='link')host.finishNativeFormat(live);reopen(w,{pane:target.pane,text:nativeText})
+  if(name!=='link'){host.finishNativeFormat(live);reopen(w,{pane:target.pane,text:nativeText})}
  }
  // Keep keyboard focus visible without asking the browser to scroll the
  // editor, its iframe, or the selected text underneath this floating menu.
@@ -636,8 +772,15 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    if(saved&&fresh(saved.live)&&selected===s){
     owner=saved.live
     if(!saved.types){
-     const extras=selectionConversions(saved.model,saved.pick,saved.live.render,'typeExtras')
-     saved.types=selectionBlockTypes(saved.model,saved.pick,saved.live.render,[...saved.base,...extras])
+     const w=saved.window
+     if(w?.types){
+      const extras=selectionConversions(w.model,w.pick,saved.live.render,'typeExtras')
+      const base=saved.windowBase!
+      saved.types=describeWindow(saved.model,w,selectionBlockTypes(w.model,w.pick,saved.live.render,[...base,...extras]))
+     }else{
+      const extras=selectionConversions(saved.model,saved.pick,saved.live.render,'typeExtras')
+      saved.types=selectionBlockTypes(saved.model,saved.pick,saved.live.render,[...saved.base,...extras])
+     }
     }
     options=saved.types
    }
@@ -658,7 +801,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     const mark=glyph('check');mark.classList.add('lmd-selection-current');b.append(mark)
    }
    b.title=command?command.label:isCurrent?'当前类型':'此选区不适用'
-   if(command)b.onclick=()=>choose(command)
+   if(command)b.onclick=()=>chooseStructural(command)
    types.append(b)
   }
   types.hidden=false;typeButton?.setAttribute('aria-expanded','true');menuPosition()
@@ -812,7 +955,24 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
   // Direct shortcuts reuse the existing revision-checked source transactions.
   // An unproved selection is disabled individually, never flattened.
-  let clear:Conversion|undefined
+  let clear:Conversion|undefined,confirmClear:(()=>Conversion|undefined)|undefined
+  function paragraphClear(m:BlockModel,index:number,p:Pick,observed?:string){
+   if(!saved)return
+   const render=saved.live.render,b=m.blocks[index]
+   const w=proof?.window??selectionPlanningWindow(m,{start:b.start,end:b.end},render)
+   const localIndex=w?.model.blocks.findIndex(v=>v.start+w.offset===b.start&&v.end+w.offset===b.end)??-1
+   if(!w||localIndex<0)return selectionClearFormat(m,index,p,render,observed)
+   const localPick=observed===undefined?{...p,start:p.start-w.offset,end:p.end-w.offset}:p
+   const result=selectionClearFormat(w.model,localIndex,localPick,render,observed)
+   if(!result)return
+   const described=describeWindow(m,w,[result])[0]
+   confirmClear=()=>{
+    const full=selectionClearFormat(m,index,p,render,observed)
+    return full&&full.plan.expectedText===described.plan.expectedText&&full.plan.start===described.plan.start&&
+      full.plan.end===described.plan.end?full:undefined
+   }
+   return described
+  }
   try{
    if(saved?.model&&viewOwner&&saved.live.source===viewOwner.source&&saved.live.revision===viewOwner.revision){
     const m=saved.model
@@ -824,26 +984,46 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
        const prefix=document.createRange(),whole=document.createRange()
        prefix.selectNodeContents(a);prefix.setEnd(s.startNode,s.startOffset);whole.selectNodeContents(a)
        const start=selectedText(prefix).length
-       clear=selectionClearFormat(m,index,{start,end:start+selectedText(s.range).length},saved.live.render,selectedText(whole))
+       clear=paragraphClear(m,index,{start,end:start+selectedText(s.range).length},selectedText(whole))
       }
      }
     }else{
      const index=m.blocks.findIndex(b=>s.start>=b.start&&s.end<=b.end)
-     if(index>=0)clear=selectionClearFormat(m,index,{start:s.start,end:s.end},saved.live.render)
+     if(index>=0)clear=paragraphClear(m,index,{start:s.start,end:s.end})
     }
    }
   }catch{/* leave selection unchanged */}
   const clearRows=rowParts?rowPlan('clear'):undefined
+  const canClearLeaf=!!viewOwner&&!clear&&!clearRows&&('range' in s?(()=>{
+   const leaf=richClearLeaf(s,viewOwner!);if(!leaf)return false
+   const top=topBlock(s,leaf.node),m=saved?.model
+   const i=top&&m&&s.pane.children.length===m.blocks.length?Array.prototype.indexOf.call(s.pane.children,top):-1
+   return clearScopeAllowed(m?.blocks[i],viewOwner!.source)
+  })():(()=>{
+   if(s.end-s.start>4096||s.value.slice(s.start,s.end).includes('\n'))return false
+   const b=saved?.model?.blocks.find(b=>s.start>=b.start&&s.end<=b.end)
+   if(!clearScopeAllowed(b,s.value)||b&&!['NodeParagraph','NodeList','NodeHeading','NodeBlockquote','NodeTable'].includes(b.type))return false
+   const a=s.value.lastIndexOf('\n',Math.max(0,s.start-1))+1,z=s.value.indexOf('\n',s.end),lineEnd=z<0?s.value.length:z
+   if(lineEnd-a>4096||!/[*_~\x60\[]/.test(s.value.slice(a,s.start))||!/[*_~\x60\]]/.test(s.value.slice(s.end,lineEnd)))return false
+   return !!clearLeafPlan(s.value.slice(a,lineEnd),viewOwner!.revision,s.start-a,s.end-a,viewOwner!.render)
+  })())
   const clearButton=btn('清除格式',glyph('clear'),()=>{
    if(clearRows)return runRow(clearRows,'clear')
+   if(canClearLeaf&&viewOwner&&valid(s)&&fresh(viewOwner)){
+    const plan=clearNativeLeaf(viewOwner,s,gestureHost,saved?.model)
+    if(!plan){host.notice('无法确认当前选区的格式范围，未修改原文。');return}
+    owner=viewOwner;choose(plan);return
+   }
    if(!saved||!clear||cache!==saved||!valid(selected))return close()
-   owner=saved.live;choose(clear)
-  },!!clear||!!clearRows);clearButton.dataset.quickConvert='clear'
+   const confirmed=confirmClear?confirmClear():clear
+   if(!confirmed){host.notice('未更改原文：无法确认清除格式后的结构。');return}
+   owner=saved.live;choose(confirmed)
+  },!!clear||!!clearRows||canClearLeaf);clearButton.dataset.quickConvert='clear'
   for(const [id,label] of [['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
    const saved=proof,command=saved?.base.find(c=>c.id===id)
    const b=btn(label,glyph(typeGlyph[id]),()=>{
     if(!saved||!command||proof!==saved||!valid(selected))return close()
-    owner=saved.live;choose(command)
+    owner=saved.live;chooseStructural(command)
    },!!command)
    b.dataset.quickConvert=id
    if(currentTypeIcons[current]===typeGlyph[id])b.setAttribute('aria-current','true')
@@ -854,10 +1034,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function schedule(p?:{x:number;y:number}){
   if(!enabled||composing)return
-  clearTimeout(timer);point=p
+  cancelAnimationFrame(timer);point=p
   // Pointerup/keyup precede the kernel's final selection update. Coalesce
   // those events into one completed gesture, not every selectionchange.
-  timer=window.setTimeout(show,45)
+  timer=requestAnimationFrame(show)
  }
  document.addEventListener('pointerdown',e=>{
   if(inUi(e.target))return

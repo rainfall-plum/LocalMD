@@ -83,6 +83,18 @@ try{
    assert.equal(report.phases.warmSameSelection.full,0,'repeated selection reparsed the entire source')
    assert.equal(report.phases.reopenTypeMenu.full,0,'reopening submenu reparsed the entire source')
   }
+  if(!process.env.QA_PERF_BASELINE&&n===160){
+   assert.ok(report.phases.coldSelection.full<=1,'basic toolbar parsed unchosen full-document candidates')
+   assert.equal(report.phases.warmTypeMenu.full,0,'type menu replayed full-document hypothetical edits')
+  }
+  await select()
+  await phase('applyBold',async()=>{
+   await bar.locator('[data-format=bold]').click()
+   await p.waitForFunction(prior=>fixture.latest!==prior,source)
+   assert.ok(await bar.isVisible(),'user cannot continue formatting the selection')
+  })
+  await p.keyboard.press('Escape');await pane.focus();await p.keyboard.press('Control+z')
+  await p.waitForFunction(initial=>fixture.latest===initial,source)
   await select()
   const selected=await pane.evaluate(el=>el instanceof HTMLTextAreaElement?el.value.slice(el.selectionStart,el.selectionEnd):getSelection().toString())
   const from=mode==='sv'?0:source.indexOf('Paragraph 4 interesting')

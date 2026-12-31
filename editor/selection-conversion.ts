@@ -272,7 +272,7 @@ function multiRootFold(m:BlockModel,first:number,last:number,start:number,end:nu
  const plan=newEdit(m,a.start,b.end,result.map(p=>p.text).join(nl(raw)+nl(raw))),actual=nodesOf(plan,render)
  if(actual&&checkSplice(nodes,actual,first,last,result))return plan
 }
-export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson,scope:'all'|'toolbar'|'typeExtras'='all'):Conversion[]{
+export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson,scope:'all'|'toolbar'|'typeExtras'='all',only?:Conversion['id']):Conversion[]{
  const nodes=blockWitnesses(m),{source,blocks}=m
  let {start,end}=pick
  if(!nodes||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end>source.length||end<=start||!boundary(source,start)||!boundary(source,end))return []
@@ -289,20 +289,21 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
  const out:Conversion[]=[],a=blocks[first],b=blocks[last],run=nodes.slice(first,last+1),all=run.every(n=>n.Type==='NodeParagraph')
  const whole=start===a.start&&end===b.end,selected=source.slice(start,end)
  if(first===last||whole){
-  if(scope!=='toolbar'&&(all||first===last&&nodes[first].Type==='NodeHeading')){
+  if((!only||only==='heading')&&scope!=='toolbar'&&(all||first===last&&nodes[first].Type==='NodeHeading')){
    const h=planBlockTransaction(m,{first,last},{type:'convert',to:'h3'},render)
    if(h.ok&&h.kind==='edit')out.push({id:'heading',label:'段落转为三级标题',plan:h})
   }
   if(scope!=='typeExtras')for(const [to,label] of [['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
+   if(only&&only!==to)continue
    const p=planBlockTransaction(m,{first,last},{type:'convert',to},render)
    if(p.ok&&p.kind==='edit')out.push({id:to,label,plan:p})
   }
  }
- if(scope!=='typeExtras'&&first===last&&!protectedRun&&pick.exactText!==false&&(all||nodes[first].Type==='NodeList')){
+ if((!only||only==='inline')&&scope!=='typeExtras'&&first===last&&!protectedRun&&pick.exactText!==false&&(all||nodes[first].Type==='NodeList')){
   const p=inlinePlan(m,first,start,end,render)
   if(p)out.push({id:'inline',label:'转为行内代码',plan:p})
  }
- if(scope!=='toolbar'&&all){
+ if((!only||only==='fence')&&scope!=='toolbar'&&all){
   // For a partial fenced selection, keep both unselected text fragments as
   // independent paragraphs. This applies only to plain, exactly mapped text.
   const plainEnds=[first,last].every(i=>equal(kids(nodes[i]),[nodeText(source.slice(blocks[i].start,blocks[i].end))]))
@@ -318,7 +319,7 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
      out.push({id:'fence',label:'转为代码块 · txt',plan:p})
   }
  }
- if(scope==='typeExtras')return out
+ if(scope==='typeExtras'||only&&only!=='fold')return out
  let fold:Edit|undefined
  if(first===last&&nodes[first].Type==='NodeList')fold=listFold(m,first,start,end,render)
  else if(run.every(n=>n.Type==='NodeParagraph'||n.Type==='NodeList')){
@@ -331,7 +332,7 @@ export function selectionConversions(m:BlockModel,pick:Pick,render:RenderAstJson
 // The type submenu extends the existing H3 command using the very same
 // block conversion witness. Only independent, proven whole-root operations
 // are offered; a multi-item or nested list is not flattened into a heading.
-export function selectionBlockTypes(m:BlockModel,pick:Pick,render:RenderAstJson,planned?:readonly Conversion[],firstOnly=false):Conversion[]{
+export function selectionBlockTypes(m:BlockModel,pick:Pick,render:RenderAstJson,planned?:readonly Conversion[],firstOnly=false,only?:Conversion['id']):Conversion[]{
  const conversions=(planned??selectionConversions(m,pick,render)).filter(c=>c.id!=='inline')
  if(firstOnly&&conversions.length)return conversions.slice(0,1)
  let {start,end}=pick
@@ -343,7 +344,7 @@ export function selectionBlockTypes(m:BlockModel,pick:Pick,render:RenderAstJson,
  const targets:readonly [BlockTarget,string][]=[['paragraph','正文'],['h1','一级标题'],['h2','二级标题'],['h3','三级标题'],['h4','四级标题'],['h5','五级标题'],['h6','六级标题'],['bullet','无序列表'],['ordered','有序列表'],['quote','引用']]
  for(const [target,label] of targets){
   const id=target==='h3'?'heading':target
-  if(conversions.some(c=>c.id===id))continue
+  if(only&&only!==id||conversions.some(c=>c.id===id))continue
   const p=planBlockTransaction(m,{first,last},{type:'convert',to:target},render)
   if(p.ok&&p.kind==='edit'){conversions.push({id,label:'转为'+label,plan:p});if(firstOnly)return conversions}
  }
@@ -621,4 +622,88 @@ export function planPlainListExit(m:BlockModel,parts:RowPart[],render:RenderAstJ
  }
  const after=nodesOf(edit,render)
  if(after&&checkSplice(base,after,index,index,pieces))return edit
+}
+// A format can be native even where the block conversion model cannot edit
+// the surrounding structure. Prove an inline-only edit without rebuilding a
+// heading, table cell, quote, image or other sibling from its rendered text.
+export const clearProbe='LmdClearWitnessQx7'
+export function clearLeafPlan(source:string,revision:number,start:number,end:number,render:RenderAstJson,
+ scopeStart=0,scopeEnd=source.length,whole?:{model:BlockModel;index:number}):Conversion|undefined{
+ if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||scopeStart<0||scopeEnd>source.length||
+     start<scopeStart||end>scopeEnd||start>=end||end-start>4096||!boundary(source,start)||!boundary(source,end))return
+ const scope=source.slice(scopeStart,scopeEnd),a=start-scopeStart,b=end-scopeStart,chosen=scope.slice(a,b)
+ if(scope.length>128*1024||/[\r\n]/.test(chosen)||scope.includes(clearProbe))return
+ const probe=scope.slice(0,a)+clearProbe+scope.slice(b)
+ const proved=readBlockNodes(probe,revision,render);if(!proved)return
+ type Found={path:number[];span:ClearNode}
+ let found:Found|undefined
+ const visit=(nodes:readonly AstJsonObject[],path:number[])=>{
+  for(let i=0;i<nodes.length&&!found;i++){
+   const n=nodes[i],p=[...path,i]
+   if(n.Type==='NodeParagraph'||n.Type==='NodeHeading'||n.Type==='NodeTableCell'){
+    for(const c of kids(n)){
+     const leaf=clearNode(c)
+     if(leaf?.mark&&leaf.text.includes(clearProbe)){found={path:p,span:leaf};return}
+    }
+   }else if(['NodeBlockquote','NodeList','NodeListItem','NodeTable','NodeTableHead','NodeTableRow'].includes(String(n.Type)))visit(kids(n),p)
+  }
+ }
+ visit(proved,[]);if(!found)return
+ const {span,path}=found as Found,ri=span.raw.indexOf(clearProbe),ti=span.text.indexOf(clearProbe)
+ if(ri<0||ti<0||span.text.replace(clearProbe,()=>chosen)==='lmd:toggle')return
+ const raw=span.raw.replace(clearProbe,()=>chosen),left=a-ri,right=left+raw.length
+ if(left<0||scope.slice(left,right)!==raw)return
+ const replacement=clearSlice([span],0,ti,false)+chosen+clearSlice([span],ti+clearProbe.length,span.text.length,false)
+ const changed=scope.slice(0,left)+replacement+scope.slice(right)
+ // Validate geometry and *semantics*. In particular '--', literal backticks
+ // or a partial link must not turn neighbouring text into Markdown syntax.
+ // Unknown siblings are compared as opaque nodes, not flattened/dropped.
+ function signature(n:AstJsonObject,rule:'raw'|'before'|'after'){
+  const out:unknown[]=[]
+  for(const c of kids(n)){
+   const x=clearNode(c);if(!x){out.push(c);continue}
+   const sig=clearSignature([x])
+   const offset=rule==='raw'?-1:x.text.indexOf(clearProbe)
+   for(let i=0;i<sig.length;i++){
+    if(i!==offset){out.push(sig[i]);continue}
+    for(let k=0;k<chosen.length;k++)out.push({char:chosen[k],marks:rule==='before'?sig[i].marks:[]})
+    i+=clearProbe.length-1
+   }
+  }
+  return out
+ }
+ function verifies(nodes:readonly AstJsonObject[]|undefined,rule:'before'|'after'){
+  if(!nodes)return false
+  let old=proved!,now=nodes
+  for(let depth=0;depth<path.length;depth++){
+   const i=path[depth]
+   if(i>=now.length||!sameOutside(old,now,i,i))return false
+   const n=old[i],v=now[i]
+   let props:AstJsonObject={...n,Children:null}
+   // Pinned Lute duplicates the complete table source in NodeTable.Data.
+   // Prove its *exact* selected byte change; never ignore it wholesale.
+   if(n.Type==='NodeTable'&&typeof n.Data==='string'){
+    const at=n.Data.indexOf(clearProbe)-ri
+    if(at<0||n.Data.slice(at,at+span.raw.length)!==span.raw)return false
+    props={...props,Data:n.Data.slice(0,at)+(rule==='before'?raw:replacement)+n.Data.slice(at+span.raw.length)}
+   }
+   if(!equal(props,{...v,Children:null}))return false
+   if(depth===path.length-1)return equal(signature(old[i],rule),signature(now[i],'raw'))
+   old=kids(old[i]);now=kids(now[i])
+  }
+  return false
+ }
+ const before=readBlockNodes(scope,revision,render),after=readBlockNodes(changed,revision,render)
+ if(!verifies(before,'before')||!verifies(after,'after'))return
+ const from=scopeStart+left,to=scopeStart+right,expectedText=source.slice(0,from)+replacement+source.slice(to)
+ if(scopeStart!==0||scopeEnd!==source.length){
+  // A compact proof cannot see a reference definition elsewhere. For an
+  // actual scoped edit, compare its before/after subtree with the complete
+  // document's respective trees and preserve every other root verbatim.
+  if(!whole||whole.model.source!==source||whole.model.revision!==revision)return
+  const i=whole.index,base=blockWitnesses(whole.model),full=readBlockNodes(expectedText,revision,render)
+  if(before?.length!==1||after?.length!==1||!base||!full||!sameOutside(base,full,i,i)||
+     !equal(base[i],before[0])||!equal(full[i],after[0]))return
+ }
+ return {id:'clear',label:'清除格式',plan:{ok:true,kind:'edit',operation:'convert',baseText:source,baseRevision:revision,start:from,end:to,replacement,expectedText,selection:null}}
 }

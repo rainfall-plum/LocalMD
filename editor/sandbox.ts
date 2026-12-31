@@ -1075,6 +1075,11 @@ const blockHost:BlockControlsOwner={
 }
 const blockControls=installBlockControls(root,blockHost)
 const selectionContext=installSelectionToolbar(root,{...blockHost,
+ serializeInlineProbe(html){
+  if(!editor||mode==='sv'||!blockEditable())return
+  const lute=editor.vditor.lute
+  return blockProjection(()=>mode==='ir'?lute.VditorIRDOM2Md(html):lute.VditorDOM2Md(html))
+ },
  // Consecutive floating-toolbar clicks are separate explicit commands,
  // not one debounced typing group. Only settle the actual pending native
  // snapshot; source transactions already record their own history.

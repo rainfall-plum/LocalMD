@@ -2,7 +2,7 @@
 import {createRequire} from 'node:module'
 import {describe,it,expect} from 'vitest'
 import {buildBlockModel} from '../editor/block-model'
-import {selectionConversions,selectionBlockTypes,proveSelectionFoldProjection,selectionClearFormat,prepareInlineRows,planRowFormatting,planPlainListExit,type RowAction} from '../editor/selection-conversion'
+import {selectionConversions,selectionBlockTypes,proveSelectionFoldProjection,selectionClearFormat,clearLeafPlan,prepareInlineRows,planRowFormatting,planPlainListExit,type RowAction} from '../editor/selection-conversion'
 const req=createRequire(import.meta.url);req('vditor/dist/js/lute/lute.min.js')
 const lute=(globalThis as unknown as {Lute:{New:()=>{RenderJSON:(s:string)=>string}}}).Lute.New()
 const render=(s:string)=>lute.RenderJSON(s)
@@ -216,5 +216,26 @@ describe('inline row picker performance contract',()=>{
   const rows=prepareInlineRows(m.model,{start:0,end:src.length});if(!rows)throw Error('bad rows')
   for(const action of ['bold','italic','strike','clear'] as const)
    expect(planRowFormatting(m.model,rows,action,render,true)?.expectedText).toBe(planRowFormatting(m.model,rows,action,render)?.expectedText)
+ })
+})
+
+describe('selection-local clear proof beyond block conversions',()=>{
+ function plan(md:string,word:string,from=0){const a=md.indexOf(word,from);return clearLeafPlan(md,9,a,a+word.length,render)?.plan.expectedText}
+ it('clears only the selected, repeated part of nested existing marks in a heading',()=>{
+  const md='## ***甲测试乙*** and **测试**'
+  expect(plan(md,'测试',md.lastIndexOf('测试'))).toBe('## ***甲测试乙*** and 测试')
+  expect(plan('## **甲测试乙**','测试')).toBe('## **甲**测试**乙**')
+ })
+ it('leaves neighbouring image, link, inline code, tasks, table alignment and every other byte untouched',()=>{
+  const md='| L | R |\n| :- | -: |\n| ![z](z) | **beta** |\n\n- [x] [s](u) and `code`\n'
+  expect(plan(md,'beta')).toBe(md.replace('**beta**','beta'))
+ })
+ it('does not flatten literal markup or turn previously protected characters into Markdown',()=>{
+  for(const [s,t] of [['```md\n**target**\n```','target'],['a `**x**` b','**x**'],['![beta](u)','beta'],['- `lmd:toggle` title\n  - child','lmd:toggle'],['\\*not a mark\\*','not a mark']])expect(plan(s,t)).toBeUndefined()
+ })
+ it('removes a link or code wrapper while preserving matching labels elsewhere',()=>{
+  const md='> [link](https://example.com) and `link`'
+  expect(plan(md,'link')).toBe('> link and `link`')
+  expect(plan(md,'link',md.indexOf('`'))).toBe('> [link](https://example.com) and link')
  })
 })
