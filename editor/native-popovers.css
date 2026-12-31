@@ -124,10 +124,6 @@
 
 #editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-action-strip]{
   position:fixed;z-index:12;left:var(--lmd-strip-x,6px)!important;top:var(--lmd-strip-y,6px)!important;
-  /* Intrinsic width must not shrink against the previous right-edge x
-     after a viewport resize or after the paired presentation is cleared.
-     The ordinary max-width still wraps a row that cannot fit the viewport. */
-  width:max-content;
 }
 #editor .vditor-panel--none[data-lmd-action-strip][data-lmd-outside]{visibility:hidden}
 /* A fixed auto-width strip can shrink at the old x on resize and wrap
@@ -151,16 +147,6 @@
   top:var(--lmd-anchor-y)!important;bottom:auto!important;
   max-height:var(--lmd-anchor-room,calc(100vh - 12px));
   box-sizing:border-box;align-content:flex-start;overscroll-behavior:contain;
-}
-/* Short native move/property controls may share one aligned lane with
-   the selection palette. Natural anchor and sizing stay independent.
-   Extended forms/tables do not receive this presentation override. */
-#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor][data-lmd-property-place][data-lmd-selection-paired][style][class]{
-  left:var(--lmd-selection-pair-x)!important;top:var(--lmd-selection-pair-y)!important;
-  width:var(--lmd-selection-pair-width);height:var(--lmd-selection-pair-height);max-height:var(--lmd-selection-pair-height);
-}
-#editor .vditor-panel--none[data-lmd-selection-paired][data-lmd-action-strip]{
-  align-content:center;justify-content:center;
 }
 #editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-anchor]:not([data-lmd-action-strip]){
   overflow-y:auto;max-width:var(--lmd-property-max-width,calc(100vw - 24px));

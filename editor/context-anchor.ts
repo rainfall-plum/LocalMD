@@ -8,41 +8,6 @@ type Entry = {
   target: HTMLElement; area: HTMLElement; cell?: HTMLElement; caret?: Range
 }
 const entries = new WeakMap<HTMLElement, Entry>()
-type StripPair={width:number;fullHeight:number;box:DOMRect}
-const stripPairs=new WeakMap<HTMLElement,StripPair>()
-// Selection alignment is presentation only. Native positioning continues
-// to consume the intrinsic strip, not its temporarily extended CSS box.
-export function naturalSelectionStripBox(panel:HTMLElement):DOMRect{
-  const pair=stripPairs.get(panel)
-  if(!pair)return panel.getBoundingClientRect()
-  const x=parseFloat(panel.style.getPropertyValue('--lmd-anchor-x')),y=parseFloat(panel.style.getPropertyValue('--lmd-anchor-y')),room=parseFloat(panel.style.getPropertyValue('--lmd-anchor-room'))
-  return new DOMRect(Number.isFinite(x)?x:pair.box.x,Number.isFinite(y)?y:pair.box.y,pair.box.width,Math.min(pair.fullHeight,Number.isFinite(room)?room:pair.box.height))
-}
-export function naturalSelectionPanelHeight(panel:HTMLElement){
-  return stripPairs.get(panel)?.fullHeight??panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
-}
-export function clearSelectionStripPair(panel:HTMLElement|null){
-  if(!panel||!stripPairs.has(panel))return
-  stripPairs.delete(panel);panel.removeAttribute('data-lmd-selection-paired')
-  for(const key of ['--lmd-selection-pair-x','--lmd-selection-pair-y','--lmd-selection-pair-height','--lmd-selection-pair-width'])panel.style.removeProperty(key)
-}
-export function selectionPanelObstacles(panel:HTMLElement):DOMRect[]|undefined{
-  const entry=entries.get(panel)
-  if(!entry||panel.hasAttribute('data-lmd-outside')||!entry.target.isConnected)return
-  const task=directTaskCheckbox(entry.target),controls=neighbouringControls(entry.target,false)
-  if(task)controls.push(...taskCheckboxRects(entry.target,task))
-  const rail=document.getElementById('lmd-outline-rail')
-  if(rail?.offsetWidth&&rail.offsetHeight&&getComputedStyle(rail).visibility!=='hidden')controls.push(rail.getBoundingClientRect())
-  return controls
-}
-export function alignSelectionStrip(panel:HTMLElement,box:Readonly<{left:number;right:number;top:number;bottom:number}>){
-  if(!panel.hasAttribute('data-lmd-anchor')||panel.hasAttribute('data-lmd-outside'))return false
-  if(!stripPairs.has(panel))stripPairs.set(panel,{width:panel.offsetWidth,fullHeight:panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight),box:panel.getBoundingClientRect()})
-  for(const [key,value] of [['--lmd-selection-pair-x',box.left+'px'],['--lmd-selection-pair-y',box.top+'px'],['--lmd-selection-pair-height',box.bottom-box.top+'px'],['--lmd-selection-pair-width',box.right-box.left+'px']])
-    if(panel.style.getPropertyValue(key)!==value)panel.style.setProperty(key,value)
-  if(!panel.hasAttribute('data-lmd-selection-paired'))panel.setAttribute('data-lmd-selection-paired','')
-  return true
-}
 let dismissed:HTMLElement|undefined
 const clip = (n:number, min:number, max:number) => Math.max(min,Math.min(n,max))
 function selectionEntry(e:Entry) {
@@ -230,7 +195,6 @@ export function preserveSelectedImagePanel(panel:HTMLElement,target:HTMLElement|
   return r.startContainer===p&&r.endContainer===p&&r.endOffset===r.startOffset+1&&p.childNodes[r.startOffset]===target
 }
 export function anchorPanel(panel:HTMLElement,target:HTMLElement) {
-  clearSelectionStripPair(panel)
   const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
   if(!area){entries.delete(panel); delete panel.dataset.lmdAnchor; panel.removeAttribute('data-lmd-task-strip'); return}
   const entry:Entry={target,area}
@@ -268,8 +232,8 @@ export function placePanel(panel:HTMLElement) {
   if(!strip) {
     const view={left:Math.max(0,pane.left),right:Math.min(innerWidth,pane.right),top:Math.max(0,pane.top),bottom:Math.min(innerHeight,pane.bottom)}
     panel.style.setProperty('--lmd-property-max-width',propertyInlineSize(view)+'px')
-    const pair=stripPairs.get(panel),{width,height:visibleHeight}=pair?.box??panel.getBoundingClientRect()
-    const height=pair?.fullHeight??visibleHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
+    const {width,height:visibleHeight}=panel.getBoundingClientRect()
+    const height=visibleHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
     if(!width||!height)return
     const block=propertyBlock(e.target)
     const useText=e.target.tagName==='A'||e.target.matches('h1,h2,h3,h4,h5,h6')
@@ -300,8 +264,7 @@ export function placePanel(panel:HTMLElement) {
   }
 
   // The compact inline action strips retain their established placement.
-  const pair=stripPairs.get(panel),width=pair?.width??panel.offsetWidth
-  const height=pair?.fullHeight??panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
+  const width=panel.offsetWidth,height=panel.offsetHeight+Math.max(0,panel.scrollHeight-panel.clientHeight)
   if(!width||!height)return
   const gutterRight=Math.max(box.right,line.right,marked?.right??-Infinity)
   const gutterLeft=Math.min(box.left,line.left,marked?.left??Infinity)
@@ -309,13 +272,13 @@ export function placePanel(panel:HTMLElement) {
   if(task){
     const controls=taskCheckboxRects(e.target,task),checkbox=controls[0]
     if(!checkbox.width||!checkbox.height){panel.setAttribute('data-lmd-outside','');return}
-    const actual=pair?.box??panel.getBoundingClientRect()
+    const actual=panel.getBoundingClientRect()
     const position=placeTaskStrip({left,right:stripRight,top,bottom},{
       left:Math.min(gutterLeft,checkbox.left),right:Math.max(gutterRight,checkbox.right),
       top:Math.min(line.top,marked?.top??Infinity,checkbox.top),
       bottom:Math.max(line.bottom,marked?.bottom??-Infinity,checkbox.bottom),
       lineCenter:(line.top+line.bottom)/2,
-    },{width:Math.max(width,actual.width),height:Math.max(height,pair?pair.fullHeight:actual.height+Math.max(0,panel.scrollHeight-panel.clientHeight))},controls)
+    },{width:Math.max(width,actual.width),height:Math.max(height,actual.height+Math.max(0,panel.scrollHeight-panel.clientHeight))},controls)
     // There is no safe clipped row: the actual task action strip hides
     // temporarily and the existing anchor tracking restores it on a later
     // selection/scroll/resize. Never alter checkbox or content itself.
