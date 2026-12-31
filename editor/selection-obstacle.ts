@@ -38,3 +38,15 @@ export function avoidSelectionObstacle(p:Point,size:Size,view:Rect,anchor:Rect|u
  }
  return best
 }
+
+// Pair only genuine side-by-side neighbours. A vertical stack, distant
+// strip or extended property form must never become a same-height column.
+export function pairCompactStrip(view:Rect,selection:Rect,toolbar:Rect,strip:Rect):Rect|undefined{
+ const gap=Math.max(strip.left-toolbar.right,toolbar.left-strip.right)
+ if(gap<0||gap>16||Math.min(toolbar.bottom,strip.bottom)<=Math.max(toolbar.top,strip.top)||
+    strip.bottom-strip.top>toolbar.bottom-toolbar.top)return
+ const next={left:strip.left,right:strip.right,top:toolbar.top,bottom:toolbar.bottom}
+ if(next.left<view.left||next.right>view.right||next.top<view.top||next.bottom>view.bottom||
+    area(next,selection)>area(strip,selection))return
+ return next
+}

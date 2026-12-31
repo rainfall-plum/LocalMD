@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {avoidSelectionObstacle} from '../editor/selection-obstacle'
+import {avoidSelectionObstacle,pairCompactStrip} from '../editor/selection-obstacle'
 
 const rect=(left:number,top:number,right:number,bottom:number)=>({left,right,top,bottom})
 const size={w:185,h:112},preferred={x:359,y:100}
@@ -28,6 +28,21 @@ describe('selection palette and native block controls',()=>{
   // but the ordinary multiline geometry intentionally stays top-aligned.
   expect(avoidSelectionObstacle(p,size,view,anchor,{box:rect(1145,68,1224,112),soft:false},'right')).toEqual({x:954,y:50})
   expect(avoidSelectionObstacle(p,size,view,anchor,{box:rect(1145,68,1224,112),soft:false})).toEqual({x:1030,y:118})
+ })
+ it('pairs real horizontally adjacent action strips to the palette height',()=>{
+  const view=rect(0,35,550,430),selection=rect(215,62,266,86),toolbar=rect(281.734,100,466.734,212),strip=rect(473,123,544,162)
+  expect(pairCompactStrip(view,selection,toolbar,strip)).toEqual(rect(473,100,544,212))
+  expect(pairCompactStrip(view,selection,rect(80,100,265,212),rect(9,123,70,162))).toEqual(rect(9,100,70,212))
+ })
+ it('leaves distant, overlapping, vertically stacked, or taller panels independent',()=>{
+  const view=rect(0,35,550,430),selection=rect(215,62,266,86),toolbar=rect(281.734,100,466.734,212)
+  for(const strip of [rect(485,123,544,162),rect(450,123,530,162),rect(473,215,544,254),rect(473,50,544,212)])
+   expect(pairCompactStrip(view,selection,toolbar,strip)).toBeUndefined()
+ })
+ it('does not enlarge a strip into the selection or past the writing viewport',()=>{
+  const toolbar=rect(281,100,466,212),strip=rect(473,123,544,162)
+  expect(pairCompactStrip(rect(0,35,550,430),rect(480,100,500,116),toolbar,strip)).toBeUndefined()
+  expect(pairCompactStrip(rect(0,35,550,200),rect(215,62,266,86),toolbar,strip)).toBeUndefined()
  })
  it('restricts vertical submenu nudges to the side lane; no overlap if a complete lane fits',()=>{
   const p={x:328,y:80},size={w:202,h:210},lane=rect(328,6,530,500),anchor=rect(42,102,120,131)

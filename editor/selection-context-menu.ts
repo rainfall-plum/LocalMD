@@ -7,7 +7,8 @@ import {selectionBlockTypes,selectionConversions,selectionClearFormat,prepareInl
 import type {BlockControlsOwner} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
-import {avoidSelectionObstacle,type SelectionObstacle} from './selection-obstacle'
+import {avoidSelectionObstacle,pairCompactStrip,type SelectionObstacle} from './selection-obstacle'
+import {naturalSelectionStripBox,alignSelectionStrip,clearSelectionStripPair} from './context-anchor'
 type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
@@ -358,12 +359,13 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  const panelChanges=new MutationObserver(()=>scheduleLayout()),panelSize=new ResizeObserver(()=>scheduleLayout())
  function forgetPanel(){
   panelChanges.disconnect();panelSize.disconnect()
+  clearSelectionStripPair(propertyPanel)
   propertyPanel=null;propertyObstacle=undefined;selectionBox=undefined
  }
  function nativeObstacle():SelectionObstacle|undefined{
   const panel=propertyPanel
   if(!panel?.isConnected||!panel.hasAttribute('data-lmd-anchor')||panel.hasAttribute('data-lmd-outside')||panel.style.display!=='block')return
-  const box=panel.getBoundingClientRect()
+  const box=panel.hasAttribute('data-lmd-action-strip')?naturalSelectionStripBox(panel):panel.getBoundingClientRect()
   if(!box.width||!box.height)return
   // Reserve the whole short strip. A table form can consume most of the
   // viewport: its two move buttons are soft obstacles, not the whole card.
@@ -591,7 +593,15 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const p=avoidSelectionObstacle({x:clamp(x,inset,maxLeft),y:clamp(y,minY,maxY)},{w,h},
    {left:inset,right:maxLeft+w,top:minY,bottom:maxY+h},selectionBox,propertyObstacle,wide&&(side==='left'||side==='right')?side:undefined)
   toolbar.dataset.side=side
-  toolbar.style.left=p.x+'px';toolbar.style.top=p.y+'px';return true
+  toolbar.style.left=p.x+'px';toolbar.style.top=p.y+'px'
+  const panel=propertyPanel
+  if(panel&&panel.hasAttribute('data-lmd-action-strip')&&propertyObstacle&&!propertyObstacle.soft){
+   const paired=pairCompactStrip({left:l,right:r,top:t,bottom:b},selectionBox,
+     {left:p.x,right:p.x+w,top:p.y,bottom:p.y+h},propertyObstacle.box)
+   if(paired&&alignSelectionStrip(panel,paired))propertyObstacle={box:paired,soft:false}
+   else clearSelectionStripPair(panel)
+  }else clearSelectionStripPair(panel)
+  return true
  }
  // Only a layout pass: never flush input, rebuild proof, apply a command,
  // change focus or restore the selection in response to scrolling.
@@ -602,6 +612,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const visible=position(s)
   toolbar.style.visibility=types.style.visibility=visible?'':'hidden'
   if(visible)menuPosition()
+  else clearSelectionStripPair(propertyPanel)
  }
  function scheduleLayout(){if(selected&&!frame)frame=requestAnimationFrame(layout)}
  function show(){
