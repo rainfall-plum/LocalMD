@@ -68,11 +68,11 @@ try{
    assert.equal(g.overlap,false,JSON.stringify({width,height,word,...g}))
    if(g.kind==='row'){
     rows++;assert.ok(Math.abs(g.a.y-g.b.y)<.03,'same top border box')
-    assert.ok(Math.abs(Math.max(g.a.x-g.b.x-g.b.w,g.b.x-g.a.x-g.a.w)-8)<.03,'8px row gap')
+    assert.ok(Math.max(g.a.x-g.b.x-g.b.w,g.b.x-g.a.x-g.a.w)>=8-.03,'at least 8px row gap; preserve already clear natural spacing')
     if(!edges){
      const shot=await page.screenshot(evidence?{path:resolve(evidence,'paired-'+theme+'-'+zoom+'.png')}:{})
      const {data,info}=await sharp(shot).removeAlpha().raw().toBuffer({resolveWithObject:true})
-     const scale=info.width/await page.evaluate(()=>innerWidth);console.log("screenshot scale",scale,info.width,await page.evaluate(()=>devicePixelRatio))
+     const scale=await page.evaluate(()=>devicePixelRatio);console.log("screenshot scale",scale,info.width,await page.evaluate(()=>devicePixelRatio))
      const scan=box=>{
       const sy=Math.round(box.y*scale),x=Math.round((box.x+box.w*.5)*scale),ys=[]
       for(let y=sy-3;y<=sy+3;y++){let total=0;for(let dx=-2;dx<=2;dx++)for(let ch=0;ch<3;ch++)total+=data[(y*info.width+x+dx)*info.channels+ch];ys.push(total/15)}

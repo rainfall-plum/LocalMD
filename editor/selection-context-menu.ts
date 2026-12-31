@@ -574,7 +574,13 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  toolbar.className='lmd-selection-toolbar';toolbar.hidden=true;toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','选区编辑工具栏')
  toolbar.setAttribute('aria-keyshortcuts','Alt+Shift+F')
  types.className='lmd-selection-types';types.id='lmd-selection-types';types.hidden=true;types.setAttribute('role','menu');types.setAttribute('aria-label','转换选中内容')
- document.body.append(toolbar,types)
+ // The two strokes are portals, never editable nodes or hit targets.
+ // Drawing them on a common fixed device-pixel grid avoids Chromium
+ // separately rasterizing the real window's translated border.
+ const edgePalette=document.createElement('div'),edgeNative=document.createElement('div')
+ edgePalette.className='lmd-pair-edgeline lmd-pair-edgeline--palette';edgeNative.className='lmd-pair-edgeline lmd-pair-edgeline--native'
+ for(const edge of [edgePalette,edgeNative]){edge.setAttribute('aria-hidden','true');edge.hidden=true}
+ document.body.append(toolbar,types,edgePalette,edgeNative)
  type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[];types?:Conversion[];window?:SelectionWindow;windowBase?:Conversion[]}
  let cache:{live:Owner;model:BlockModel|undefined;last?:Proof;inlineKey?:string;inlinePlans?:Map<RowAction,ReturnType<typeof planRowFormatting>>}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
  let enabled=true,selected:Selected|undefined,owner:Owner|undefined,timer=0,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
@@ -614,7 +620,35 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // Vditor can finish positioning it after the selection palette opens.
  let propertyPanel:HTMLElement|null=null,propertyObstacle:PopupRect|undefined,deltaX=0,deltaY=0
  let selectionBox:{left:number;right:number;top:number;bottom:number}|undefined
- const panelChanges=new MutationObserver(()=>scheduleLayout()),panelSize=new ResizeObserver(()=>scheduleLayout())
+ let pairPaint:{axis:'top'|'right';palette:PopupRect;native:PopupRect}|undefined
+ const panelChanges=new MutationObserver(()=>{
+  if(propertyPanel&&(propertyPanel.style.display!=='block'||propertyPanel.hasAttribute('data-lmd-outside')))clearPairEdges()
+  scheduleLayout()
+ }),panelSize=new ResizeObserver(()=>scheduleLayout())
+ function clearPairEdges(){
+  toolbar.removeAttribute('data-lmd-pair-edge');propertyPanel?.removeAttribute('data-lmd-pair-edge')
+  if(!edgePalette.hidden)edgePalette.hidden=true;if(!edgeNative.hidden)edgeNative.hidden=true
+ }
+ function paintPairEdges(){
+  if(!pairPaint||!propertyPanel||propertyPanel.style.display!=='block'||
+     propertyPanel.hasAttribute('data-lmd-outside')||propertyPanel.hasAttribute('data-lmd-pair-deferred')||
+     propertyPanel.hasAttribute('data-lmd-menu-deferred')||toolbar.hasAttribute('data-lmd-menu-drilldown'))return clearPairEdges()
+  const {axis,palette,native}=pairPaint,scale=Number.isFinite(devicePixelRatio)&&devicePixelRatio>0?devicePixelRatio:1,snap=(coord:number)=>Math.round(coord*scale)/scale
+  // This modifies only a decorative stroke. Never round the actual
+  // placement/hit boxes into another control or the selected text.
+  const common=snap((palette[axis]+native[axis])/2)
+  const draw=(edge:HTMLElement,box:PopupRect)=>{
+   const r={left:snap(box.left),right:snap(box.right),top:snap(box.top),bottom:snap(box.bottom)}
+   r[axis]=common
+   const values={left:r.left,top:r.top,width:Math.max(0,r.right-r.left),height:Math.max(0,r.bottom-r.top)}
+   for(const [key,value] of Object.entries(values)){
+    const next=value+'px';if(edge.style.getPropertyValue(key)!==next)edge.style.setProperty(key,next)
+   }
+   if(edge.hidden)edge.hidden=false
+  }
+  draw(edgePalette,palette);draw(edgeNative,native)
+  toolbar.toggleAttribute('data-lmd-pair-edge',true);propertyPanel.toggleAttribute('data-lmd-pair-edge',true)
+ }
  function pairOffset(x=0,y=0){
   // Individual translate never feeds back into the native intrinsic size,
   // room, or its own (independently tracked) anchor position.
@@ -627,7 +661,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  function clearPair(){
   pairOffset();propertyPanel?.removeAttribute('data-lmd-pair-deferred')
   propertyPanel?.removeAttribute('data-lmd-menu-deferred')
-  toolbar.removeAttribute('data-lmd-pair');propertyObstacle=undefined
+  clearPairEdges();pairPaint=undefined;toolbar.removeAttribute('data-lmd-pair');propertyObstacle=undefined
  }
  function forgetPanel(){
   panelChanges.disconnect();panelSize.disconnect();clearPair()
@@ -655,7 +689,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   }
  }
  const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
- function closeType(){propertyPanel?.removeAttribute('data-lmd-menu-deferred');toolbar.removeAttribute('data-lmd-menu-drilldown');owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false')}
+ function closeType(){const open=!types.hidden;propertyPanel?.removeAttribute('data-lmd-menu-deferred');toolbar.removeAttribute('data-lmd-menu-drilldown');owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false');if(open)scheduleLayout()}
  function close(){stopWatching();cancelRefresh();buttons.clear();forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';cancelAnimationFrame(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
  function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
  function fresh(saved:Owner|undefined){
@@ -900,7 +934,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const minX=Math.max(l,rects.reduce((v,r)=>Math.min(v,r.left),Infinity))
   const maxX=Math.min(r,rects.reduce((v,r)=>Math.max(v,r.right),-Infinity))
   const lineHeight=rects.reduce((v,r)=>Math.max(v,r.height),1)
-  const w=toolbar.offsetWidth,h=toolbar.offsetHeight
+  const {width:w,height:h}=toolbar.getBoundingClientRect()
   const maxY=Math.max(inset,innerHeight-inset-h),minY=Math.min(maxY,Math.max(inset,t))
   const maxLeft=Math.max(inset,innerWidth-inset-w)
   const wide=bottom-top>lineHeight*1.4||(maxX-minX)>Math.max(w*2,pane.width*.55)
@@ -921,6 +955,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   else{y=below;side='below'}
   selectionBox={left:minX,right:maxX,top,bottom}
   let p={x:clamp(x,inset,maxLeft),y:clamp(y,minY,maxY)}
+  pairPaint=undefined
   const n=nativeObstacle()
   if(n&&propertyPanel){
    const result=placeSelectionPair(p,{w,h},{left:inset,right:maxLeft+w,top:minY,bottom:maxY+h},selectionBox,n,
@@ -932,7 +967,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    // Never hide a property input while it owns focus.
    if(deferred&&propertyPanel.contains(document.activeElement)){clearPair();return false}
    propertyPanel.toggleAttribute('data-lmd-pair-deferred',deferred)
-   propertyObstacle=deferred?undefined:{left:n.left+dx,right:n.right+dx,top:n.top+dy,bottom:n.bottom+dy}
+   propertyObstacle=deferred?undefined:{left:n.left+deltaX,right:n.right+deltaX,top:n.top+deltaY,bottom:n.bottom+deltaY}
+   if(propertyObstacle){
+    const pal={left:p.x,right:p.x+w,top:p.y,bottom:p.y+h}
+    if(result.kind==='row'&&Math.abs(pal.top-propertyObstacle.top)<.03)pairPaint={axis:'top',palette:pal,native:propertyObstacle}
+    if(result.kind==='stack'&&Math.abs(pal.right-propertyObstacle.right)<.03)pairPaint={axis:'right',palette:pal,native:propertyObstacle}
+   }
   }else clearPair()
   toolbar.dataset.side=side
   toolbar.style.left=p.x+'px';toolbar.style.top=p.y+'px';return true
@@ -946,7 +986,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!types.hidden)toolbar.removeAttribute('data-lmd-menu-drilldown')
   const visible=position(s)
   toolbar.style.visibility=types.style.visibility=visible?'':'hidden'
-  if(visible)menuPosition();else clearPair()
+  if(visible){menuPosition();paintPairEdges()}else clearPair()
  }
  function scheduleLayout(){if(selected&&!frame)frame=requestAnimationFrame(layout)}
  function show(refresh?:Selected){
