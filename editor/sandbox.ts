@@ -1,4 +1,4 @@
-import {installTableWidths} from './table-column-widths'
+import {installTableWidths,type WidthAnchor} from './table-column-widths'
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
 import {installSelectionToolbar} from './selection-context-menu'
 import {selectionIcon,type SelectionIcon} from './selection-icons'
@@ -584,8 +584,36 @@ bridge.localDiagram = pane => {
   }
 }
 
-const tableColumns=installTableWidths(root,()=>editor&&!blocked&&!readOnly&&!reading&&!loading&&!composing&&!historyReplay&&!navigationHold&&mode!=='sv'&&historyAuthority?.editable
-  ?{domain:historyAuthority.domain,seq:historyAuthority.seq}:undefined,data=>channel.postMessage(data))
+function widthAuthority(){
+  return historyEditable()&&!navigationHold&&historyAuthority?.editable
+    ?{domain:historyAuthority.domain,seq:historyAuthority.seq,revision:sourceRevision}:undefined
+}
+function widthAnchor(state:NativeHistoryState):WidthAnchor|undefined{
+  if(!historyAuthority)return
+  const s=historyShadow.state()
+  return {domain:historyAuthority.domain,epoch,native:state.current,
+    stateId:s&&s.domain===historyAuthority.domain&&s.source===source&&s.sourceRevision===sourceRevision&&!historyShadow.hasPendingPush()&&!historyShadow.awaitingApply()?s.stateId:undefined}
+}
+function settleWidthAnchor(){
+  if(!editor||!widthAuthority())return
+  const v=editor.vditor,undo=v.undo as typeof v.undo & {localHistoryState:(m:Mode)=>NativeHistoryState;takePending:(m:Mode)=>boolean;addToUndoStack:(owner:typeof v,origin?:'pending')=>void}
+  // This boundary runs only on a width command or history action, never
+  // on pointermove, normal keystrokes, or toolbar availability checks.
+  if(undo.takePending(mode)){flush();undo.addToUndoStack(v,'pending')}
+  else if(historyShadow.hasPendingPush()||historyShadow.awaitingApply())flush()
+  return widthAuthority()?widthAnchor(undo.localHistoryState(mode)):undefined
+}
+const tableColumns=installTableWidths(root,widthAuthority,data=>channel.postMessage(data),{
+  checkpoint:settleWidthAnchor,
+  changed(branch){
+    if(branch){
+      historyShadow.ledger.discardRedo()
+      if(editor){const u=editor.vditor.undo as typeof editor.vditor.undo & {localDiscardRedo:(m:Mode)=>void};u.localDiscardRedo(mode)}
+    }
+    refreshHistory()
+  },
+  dispatch(direction){if(editor&&widthAuthority())editor.vditor.undo?.[direction](editor.vditor)}
+})
 function tableNodes(){return mode==='sv'||!editor?[]:Array.from(editor.vditor[mode]!.element.querySelectorAll('table'))}
 function restoreFormatting(serialized:string){
   const result=tableLayout?.records.length?restoreTableStyles(serialized,tableLayout,tableNodes()):{text:serialized,ambiguous:false}
@@ -731,17 +759,26 @@ function historyBoundary(owner:object,direction:NativeHistoryDirection,state:Nat
   channel.postMessage({type:'historyChange',domain:historyReplay.domain,requestId,before:source,next:plan.source})
 }
 window.localNativeHistory={
-  allow(owner,_direction,state){
+  allow(owner,direction,state){
     if(editor?.vditor!==owner||state.mode!==mode)return true
     if(!historyEditable())return false
+    if(tableColumns.hasHistory()){
+      // On an unavailable lease, do not jump over an older metadata step.
+      const a=widthAnchor(state)
+      if(!widthAuthority()){
+        if(a&&tableColumns.availability(a)[direction])return false
+      }else if(tableColumns.consume(direction,settleWidthAnchor()))return false
+    }
     if(historyShadow.awaitingApply()||historyShadow.hasPendingListTab())flush()
     return historyEditable()
   },
   availability(owner,state){
     if(editor?.vditor!==owner||state.mode!==mode||!historyEditable()||!historyAuthority?.editable)return
     const s=historyShadow.state()
+    const anchor=widthAnchor(state),w=anchor&&tableColumns.hasHistory()?tableColumns.availability(anchor):undefined
     if(s?.source===source&&s.sourceRevision===sourceRevision&&!historyShadow.awaitingApply()&&!historyShadow.hasPendingPush())
-      return {undo:s.canUndo,redo:s.canRedo}
+      return {undo:s.canUndo||w?.undo,redo:s.canRedo||w?.redo}
+    return w
   },
   boundary:historyBoundary,
   receipt(owner,receipt:NativeHistoryReceipt){
@@ -770,8 +807,9 @@ function flush(serialized?: string) {
   const value = headingAliases.get(serializedValue) ?? (openingConversion?.normalized === serializedValue ? openingConversion.original : serializedValue)
   if (mode!=='sv' && ambiguousTableEdit && value!==source) { compareConversion(source,value);permissions();return }
   if (value !== source) {
+    if(!historyShadow.awaitingApply())tableColumns.newText()
     adoptSource(value)
-    channel.postMessage({type:'change', value,domain:historyAuthority?.domain})
+    channel.postMessage({type:'change', value,revision:sourceRevision,domain:historyAuthority?.domain})
   }
   historyFlush()
   // A command that follows this flush can safely reuse the exact snapshot.
@@ -829,8 +867,8 @@ function runHeadingAction(action:HeadingAction){
       ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
       dom.focus();commitUndo()
       headingAliases.clear();aliases.forEach((original,key)=>headingAliases.set(key,original))
-      adoptSource(result.text);rollback=undefined
-      channel.postMessage({type:'change',value:source,domain:historyAuthority?.domain})
+      tableColumns.newText();adoptSource(result.text);rollback=undefined
+      channel.postMessage({type:'change',value:source,revision:sourceRevision,domain:historyAuthority?.domain})
       historyFlush()
     }
     current.tip('已调整 '+result.changed+' 个标题'+note,2500)
@@ -1311,7 +1349,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
       undo.takePending?.(mode);undo.addToUndoStack(v)
       current.setValue(image.next,false)
       if(exactView(image.next)&&!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe){
-        adoptSource(image.next);historyAuthority=nextAuthority;allowMarkdownConversion=state.allowMarkdownConversion===true
+        tableColumns.newText();adoptSource(image.next);historyAuthority=nextAuthority;allowMarkdownConversion=state.allowMarkdownConversion===true
         historyRequestId=Math.max(historyRequestId,nextAuthority!.requestFloor)
         undo.takePending?.(mode);undo.addToUndoStack(v)
         historyFlush();refreshHistory();return
@@ -1354,6 +1392,8 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   historyAuthority=nextAuthority
   historyRequestId=domainChanged?nextAuthority?.requestFloor??0:Math.max(historyRequestId,nextAuthority?.requestFloor??0)
   allowMarkdownConversion=state.allowMarkdownConversion===true
+  if(forceAuthority||domainChanged||(!continuation&&!replay&&!tocBefore))tableColumns.clearHistory()
+  else if(tocBefore)tableColumns.newText()
   if(replay&&!domainChanged&&historyShadow.commitReplay(replay.plan,historySource())){}
   else if(tocBefore&&tocSelection&&historyShadow.recordHostToc(tocBefore,{...historySource(),mode:'sv'},tocSelection)){}
   else if(forceAuthority||domainChanged||wasSource!==source||!historyShadow.state())historyShadow.seed(historyAuthority?.domain,historySource())

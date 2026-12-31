@@ -304,6 +304,10 @@ const offline = {
           + '\n    }'
           + '\n    public takePending(mode: string) { return this.pending.delete(mode); }' + `
     private localHistory = new NativeHistoryTracker();
+    public localDiscardRedo(mode: "wysiwyg" | "ir" | "sv") {
+        this[mode].redoStack.length = 0;
+        this[mode].hasUndo = false;
+    }
     public localHistoryState(mode: "wysiwyg" | "ir" | "sv") {
         const state = this[mode];
         return this.localHistory.state(mode, state.undoStack, state.redoStack, this.pending.has(mode));

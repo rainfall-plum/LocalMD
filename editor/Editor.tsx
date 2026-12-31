@@ -293,6 +293,7 @@ function IsolatedEditor(props: EditorProps) {
     const channel = new MessageChannel()
     const challenge = crypto.randomUUID()
     const client = channel.port1
+    let acceptedSource:{domain:string;revision:number;seq:number}|undefined
     const imageCopy=imageCopyHost(doc=>port.current===client&&latest.current.docId===doc&&frameRef.current?.contentWindow===target&&
       document.hasFocus()&&document.activeElement===frameRef.current,()=>latest.current.onError(imageCopyFailed))
     client.onmessage = async ({data}) => {
@@ -337,7 +338,13 @@ function IsolatedEditor(props: EditorProps) {
           let ok=false
           try{
             if(current.readOnly||current.reading||holdRef.current||!current.saveTableWidths)throw Error('当前文档不可调整列宽')
-            await current.saveTableWidths(key,widths,domain,seq);ok=true
+            // A real typing flush (or native undo) can immediately precede
+            // the width intent on this FIFO port, before React echoes its new
+            // seq. Accept only that exact, already acknowledged source revision.
+            const witness=acceptedSource
+            const actual=witness&&witness.domain===domain&&witness.revision===data.revision&&
+              witness.seq===current.getHistorySnapshot?.().seq?witness.seq:seq
+            await current.saveTableWidths(key,widths,domain,actual);ok=true
           }catch(e){if(port.current===client)current.onError(e instanceof Error?e.message:'表格列宽未保存')}
           if(port.current===client&&generation===connection.current)client.postMessage({type:'tableWidthsSaved',id,ok})
           return
@@ -403,9 +410,11 @@ function IsolatedEditor(props: EditorProps) {
             // A queued message from the previous source/lease/branch may
             // arrive before React has committed the new props. The live
             // BufferDoc checks its domain and existing edit permissions.
-            if(typeof data.domain==='string'&&current.onDomainChange(data.domain,data.value,!current.readOnly&&!current.reading))
+            if(typeof data.domain==='string'&&current.onDomainChange(data.domain,data.value,!current.readOnly&&!current.reading)){
               last.current=data.value
-            else sendAuthority()
+              const h=current.getHistorySnapshot?.()
+              acceptedSource=h&&Number.isSafeInteger(data.revision)?{domain:h.domain,revision:data.revision,seq:h.seq}:undefined
+            }else{acceptedSource=undefined;sendAuthority()}
           }else if(!current.readOnly){
             last.current=data.value
             current.onChange(data.value)

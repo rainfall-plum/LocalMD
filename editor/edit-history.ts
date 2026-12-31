@@ -310,6 +310,14 @@ export class EditHistory {
   private drop(entries:Entry[]){
     for(const e of entries){this.bytes-=e.bytes;this.rangeCount-=e.deltas.length}
   }
+  /** A successful non-source edit starts a new branch, without inventing
+   * a source delta, state ID, dirty revision or new document snapshot. */
+  discardRedo(){
+    const cur=this.current
+    if(!cur||this.cursor===this.entries.length)return
+    this.invalidatePending();this.drop(this.entries.splice(this.cursor))
+    this.publish(cur.domain,cur.segment,cur.stateId,cur.source,cur.sourceRevision,cur.barrierReason)
+  }
   /** A commit receipt is supplied only AFTER observed exact host/projection
    * success. A failed or aborted attempt consumes its plan (and receipt
    * token); it cannot be retried against a different state. */

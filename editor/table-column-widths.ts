@@ -1,5 +1,5 @@
 import {minTableColumn as min,maxTableColumn as max,maxTableColumns,tableWidthKey,validWidths,type TableWidthMap} from '../src/table-widths'
-type Witness={domain:string;seq:number}
+type Witness={domain:string;seq:number;revision:number}
 type Entry={table:HTMLTableElement;cells:HTMLTableCellElement[];key:string;signature:string}
 type Target={entry:Entry;index:number}
 const paneSelector=':is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset'
@@ -22,8 +22,24 @@ function pathFor(node:Element,root:Element){
   }
   return '#editor > '+parts.join(' > ')
 }
-type Request={id:number;key:string;previous?:number[]}
-export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefined,send:(data:object)=>void){
+export type WidthAnchor={domain:string;epoch:number;native:object|null;stateId?:number}
+type Direction='undo'|'redo'
+type Step={anchor:WidthAnchor;key:string;before:number[]|null;after:number[]|null}
+type Hooks={
+  checkpoint:()=>WidthAnchor|undefined
+  changed:(newBranch:boolean)=>void
+  dispatch:(direction:Direction)=>void
+}
+type Request={id:number;step:Step;kind:'record'|Direction;branched:boolean;invalidated?:boolean}
+const equalWidths=(a:number[]|null,b:number[]|null)=>a===b||!!a&&!!b&&a.length===b.length&&a.every((n,i)=>n===b[i])
+function at(a:WidthAnchor,b:WidthAnchor){
+  return a.domain===b.domain&&(!!a.native&&a.epoch===b.epoch&&a.native===b.native||
+    a.stateId!==undefined&&a.stateId===b.stateId)
+}
+export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefined,send:(data:object)=>void,hooks:Hooks){
+  // Only widths + opaque source-history identities. No full Markdown, DOM,
+  // content patches or fake/dummy Vditor transactions are retained.
+  let undo:Step[]=[],redo:Step[]=[],deferred:Direction[]=[]
   let supported=false,load:'new'|'loading'|'ready'|'failed'='new',widths:TableWidthMap={},entries=new Map<HTMLTableElement,Entry>()
   let frame=0,generation=0,serial=0,request:Request|undefined,hover:Target|undefined
   let gesture:{target:Target;startX:number;initial:number[];next:number[];auth:Witness;pointer:number;moved:boolean;rule?:CSSStyleDeclaration;painted?:number}|undefined
@@ -48,7 +64,7 @@ export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefi
     return ws.map((w,i)=>{
       const variable='var(--lmd-drag-column-width)',fixed=w+'px',size=i===active?variable:fixed
       return selector+' > :is(thead,tbody,tfoot) > tr > :nth-child('+(i+1)+')'+
-        '{'+(i===active?'--lmd-drag-column-width:'+fixed+';':'')+'box-sizing:border-box;width:'+size+'!important;min-width:'+size+'!important;max-width:'+size+'!important;overflow-wrap:anywhere}'
+        '{'+(i===active?'--lmd-drag-column-width:'+fixed+';':'')+'--lmd-table-header-white-space:normal;box-sizing:border-box;width:'+size+'!important;min-width:'+size+'!important;max-width:'+size+'!important;overflow-wrap:anywhere}'
     }).join('\n')
   }
   function paint(){
@@ -144,17 +160,67 @@ export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefi
     if(dragFrame){cancelAnimationFrame(dragFrame);dragFrame=0}
     if(grip?.hasPointerCapture(g.pointer))grip.releasePointerCapture(g.pointer)
     const a=authority()
-    if(commit&&g.moved&&a?.domain===g.auth.domain&&a.seq===g.auth.seq&&g.next.some((w,i)=>w!==g.initial[i])&&live(g.target))save(g.target,g.next,g.auth)
+    if(commit&&g.moved&&a?.domain===g.auth.domain&&a.revision===g.auth.revision&&g.next.some((w,i)=>w!==g.initial[i])&&live(g.target))save(g.target,g.next,a)
     else paint()
     if(hover)position(hover)
   }
+  function setWidth(key:string,ws:number[]|null){if(ws)widths[key]=ws;else delete widths[key]}
+  function write(step:Step,kind:Request['kind'],a:Witness){
+    const ws=kind==='undo'?step.before:step.after
+    request={id:++serial,step,kind,branched:false}
+    setWidth(step.key,ws);paint();hide()
+    send({type:'tableWidthsSave',id:serial,key:step.key,widths:ws,...a})
+  }
   function save(t:Target,ws:number[]|null,a:Witness){
-    if(request||!current(t)||!uniquelyCurrent(t))return
-    const key=t.entry.key
-    request={id:++serial,key,previous:widths[key]}
-    if(ws)widths[key]=ws;else delete widths[key]
-    paint();hide()
-    send({type:'tableWidthsSave',id:serial,key,widths:ws,...a})
+    if(request||!current(t)||!uniquelyCurrent(t)||equalWidths(widths[t.entry.key]??null,ws))return
+    const anchor=hooks.checkpoint(),liveAuth=authority()
+    if(!anchor||!liveAuth||a.domain!==anchor.domain||a.domain!==liveAuth.domain)return
+    // The handle is hidden after pointerup. Keep the very next real Ctrl+Z
+    // with the editor (not the browser's body, which has no Vditor keymap).
+    if(document.activeElement===grip)t.entry.table.closest<HTMLElement>(richPane)?.focus({preventScroll:true})
+    write({anchor,key:t.entry.key,before:widths[t.entry.key]??null,after:ws},'record',liveAuth)
+  }
+  function consume(direction:Direction,anchor:WidthAnchor|undefined){
+    const a=authority()
+    if(!a||!anchor)return false
+    if(request||load==='loading'||load==='new'){
+      // Keyboard repeats are ordered after the outstanding SQLite write
+      // instead of passing through to an older Markdown step.
+      if(deferred.length<50)deferred.push(direction)
+      return true
+    }
+    const step=(direction==='undo'?undo:redo).at(-1)
+    if(!step||!at(step.anchor,anchor))return false
+    if(load!=='ready')return true
+    if(!equalWidths(widths[step.key]??null,direction==='undo'?step.after:step.before)){
+      undo=[];redo=[];hooks.changed(false);return true
+    }
+    write(step,direction,a);return true
+  }
+  function ack(ok:boolean){
+    if(!request)return
+    const {step,kind,branched,invalidated}=request
+    request=undefined
+    if(invalidated){reload();return}
+    if(!ok){
+      setWidth(step.key,kind==='undo'?step.after:step.before)
+      deferred=[];paint();hooks.changed(false);reload();return
+    }
+    if(kind==='record'){
+      undo.push(step);redo=[];if(undo.length>50)undo.shift()
+    }else if(kind==='undo'){
+      undo.pop();if(!branched)redo.push(step)
+    }else{redo.pop();undo.push(step)}
+    paint();hooks.changed(kind==='record');drain()
+  }
+  function reload(){
+    // A transport error may have lost a successful response. Consult SQLite
+    // before permitting another metadata edit; never guess from Markdown.
+    load='loading';send({type:'tableWidthsLoad'})
+  }
+  function drain(){
+    while(!request&&deferred.length&&authority())hooks.dispatch(deferred.shift()!)
+    if(!authority())deferred=[]
   }
   function start(){
     if(supported||!globalThis.crypto?.subtle)return
@@ -191,10 +257,14 @@ export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefi
     },{passive:true})
     const begin=(e:PointerEvent,t:Target)=>{
       invalidateGeometry()
-      const a=authority();if(e.button!==0||!grip||!current(t)||!a)return
+      if(e.button!==0||!grip||!current(t))return
       e.preventDefault();e.stopPropagation();position(t)
       // Focus the resize control even when the editor has not yet been
       // clicked after a reopen. Escape must reach the sandbox, not the host.
+      // Pending typing can advance sourceRevision here. Capture authority
+      // *after* settlement, not before that final accepted text batch.
+      if(!hooks.checkpoint())return
+      const a=authority();if(!a||!current(t))return
       grip.focus({preventScroll:true})
       const initial=t.entry.cells.map(c=>bounded(c.getBoundingClientRect().width))
       gesture={target:t,startX:e.clientX,initial,next:[...initial],auth:a,pointer:e.pointerId,moved:false}
@@ -221,20 +291,25 @@ export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefi
     window.addEventListener('resize',()=>{invalidateGeometry();if(hover)position(hover)})
   }
   return {
+    consume,
+    hasHistory(){return !!(request||undo.length||redo.length)},
+    availability(a:WidthAnchor){
+      return {undo:!!undo.length&&at(undo.at(-1)!.anchor,a),redo:!!redo.length&&at(redo.at(-1)!.anchor,a)}
+    },
+    newText(){if(redo.length)redo=[];if(deferred.length)deferred=[];if(request)request.branched=true},
+    clearHistory(){undo=[];redo=[];deferred=[];if(request)request.invalidated=true},
     sync(){if(gesture&&!authority())end(false);if(hover&&!current(hover))hide()},
     message(data:{type:string;widths?:TableWidthMap;id?:number;ok?:boolean}){
       if(data.type==='tableWidthSupport'){start();return true}
       if(!supported)return false
       if(data.type==='tableWidthsLoaded'){
         widths=Object.fromEntries(Object.entries(data.widths??{}).filter(([k,v])=>tableWidthKey.test(k)&&validWidths(v)))
-        load='ready';paint();return true
+        load='ready';paint();drain();return true
       }
       if(data.type==='tableWidthsLoadFailed'){load='failed';return true}
       if(data.type==='tableWidthsSaved'){
-        if(request&&data.id===request.id){
-          if(!data.ok){if(request.previous)widths[request.key]=request.previous;else delete widths[request.key]}
-          request=undefined;paint()
-        }return true
+        if(request&&data.id===request.id)ack(data.ok===true)
+        return true
       }
       return false
     }
