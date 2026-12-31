@@ -8,23 +8,44 @@ const children=(n:AstJsonObject)=>Array.isArray(n.Children)?n.Children as AstJso
 const styleRx=/ <!-- localmd:ol:[1ai] -->$/
 const header=/^( *)([-+*]|\d{1,9}[.)])( {1,4})(?=\S|$)/
 const markerStyle=/<!-- localmd:ol:[1ai] -->/g
-export function mapListSource(root:AstJsonObject,raw:string):Group|undefined{
-  // Fence/HTML/reference content may contain list-looking lines. Until those
-  // source spans have independent witnesses, keep their owner intact.
-  if(/\r(?!\n)|\t|\0|(?:`{3,}|~{3,})|<(?!\!-- localmd:ol:[1ai] -->)/.test(raw))return
+export function mapListSource(root:AstJsonObject,raw:string,move=false):Group|undefined{
+  // Conversion planners retain the original narrower grammar. For a move,
+  // accept literal "<" and fenced bodies without mistaking their text for LIs.
+  // Unknown HTML remains opaque, never a proposed item owner.
+  if(/\r(?!\n)|\t|\0/.test(raw))return
+  if(!move&&/(?:`{3,}|~{3,})|<(?!\!-- localmd:ol:[1ai] -->)/.test(raw))return
+  if(move&&raw.includes('<')){
+    const work=[root]
+    while(work.length){
+      const n=work.pop()!
+      if(n.Type==='NodeHTMLBlock'||n.Type==='NodeInlineHTML'&&
+        !(typeof n.Data==='string'&&/^<!-- localmd:ol:[1ai] -->$/.test(n.Data)))return
+      work.push(...children(n))
+    }
+  }
   const rows:{start:number;end:number;indent:number;marker:string;pad:string}[]=[]
+  let fence:string|undefined
   for(let start=0;start<raw.length;){
-    const at=raw.indexOf('\n',start),end=at<0?raw.length:at
-    const m=header.exec(raw.slice(start,end))
-    if(m)rows.push({start,end,indent:m[1].length,marker:m[2],pad:m[3]})
+    const at=raw.indexOf('\n',start),end=at<0?raw.length:at,line=raw.slice(start,end).replace(/\r$/,'')
+    const m=header.exec(line)
+    if(fence){
+      const closed=/^ *(?:([`]+|~+))[ \t]*$/.exec(line)?.[1]
+      if(closed&&closed[0]===fence[0]&&closed.length>=fence.length)fence=undefined
+    }else{
+      if(m)rows.push({start,end:start+line.length,indent:m[1].length,marker:m[2],pad:m[3]})
+      if(move)fence=/^ *(`{3,}|~{3,})/.exec(m?line.slice(m[0].length):line)?.[1]
+    }
     start=end+1
   }
+  if(fence)return
   let pos=0
-  function group(n:AstJsonObject,indent?:number):Group|undefined{
+  function group(n:AstJsonObject,minimum?:number):Group|undefined{
     const items:Item[]=[]
+    let indent:number|undefined
     for(const member of children(n)){
       const r=rows[pos++]
       if(member.Type!=='NodeListItem'||!r||r.marker!==member.Data||(indent!==undefined&&r.indent!==indent))return
+      if(minimum!==undefined&&(move?r.indent!==minimum+Number((member.ListData as {MarkerOffset?:number})?.MarkerOffset??0):r.indent!==minimum))return
       indent=r.indent
       const sub:Group[]=[]
       for(const node of children(member))if(node.Type==='NodeList'){
@@ -85,10 +106,12 @@ function targeted(n:AstJsonObject,path:readonly number[]){
 export function planListItemMove(model:BlockModel,root:number,path:readonly number[],from:number,before:number,render:RenderAstJson){
   const witness=blockWitnesses(model),b=model.blocks[root],node=witness?.[root]
   if(!witness||!b||node?.Type!=='NodeList'||!b.movable||!Number.isSafeInteger(from)||!Number.isSafeInteger(before))return
-  // Reordering headings inside lists could retarget their outline aliases.
-  if(/"Type":"NodeHeading"/.test(JSON.stringify(node)))return
-  const raw=model.source.slice(b.start,b.end),tree=mapListSource(node,raw),g=tree&&select(tree,path)
+  const raw=model.source.slice(b.start,b.end),tree=mapListSource(node,raw,true),g=tree&&select(tree,path)
   if(!g||from<0||from>=g.items.length||before<0||before>g.items.length||before===from||before===from+1)return
+  // A heading elsewhere in the list is not moved by this edit. The range
+  // of changed item slots (including the dragged item) must be heading-free.
+  const lo=Math.min(from,before),hi=before>from?before:from+1
+  if(g.items.slice(lo,hi).some(item=>/"Type":"NodeHeading"/.test(JSON.stringify(item.node))))return
   const order=g.items.map((_,i)=>i);order.splice(from,1);order.splice(before>from?before-1:before,0,from)
   const first=g.items[0],last=g.items.at(-1)!,ordered=/^\d/.test(first.marker)
   if(g.items.some(i=>i.indent!==first.indent||i.marker.at(-1)!==first.marker.at(-1)))return
@@ -150,7 +173,7 @@ export function planListItemMove(model:BlockModel,root:number,path:readonly numb
  */
 export function proveListMarkerProjection(raw:string,view:string,old:AstJsonObject,next:AstJsonObject):boolean{
   if(old.Type!=='NodeList'||next.Type!=='NodeList')return false
-  const a=mapListSource(old,raw),b=mapListSource(next,view)
+  const a=mapListSource(old,raw,true),b=mapListSource(next,view,true)
   if(!a||!b)return false
   const lines=(s:string)=>s.split('\n').map(line=>{
     if(!line.trim())return {blank:line}
@@ -192,4 +215,74 @@ export function proveListMarkerProjection(raw:string,view:string,old:AstJsonObje
   const oldNode=clone(old),newNode=clone(next)
   normalize(oldNode);normalize(newNode)
   return sameBlockAst(oldNode,newNode)
+}
+
+/** Cheap visual eligibility from the revision-local witness. This never
+ * parses or serializes Markdown, nor grants authority to write. */
+export function canPreviewListItemTransfer(model:BlockModel,fromRoot:number,from:number,toRoot:number){
+  const original=blockWitnesses(model)
+  if(!original||![fromRoot,from,toRoot].every(Number.isSafeInteger)||fromRoot===toRoot)return false
+  const s=model.blocks[fromRoot],d=model.blocks[toRoot]
+  if(!s?.movable||!d?.movable||s.protected||d.protected||s.type!=='NodeList'||d.type!=='NodeList')return false
+  // Crossing managed regions, identity-bearing source or unknown blocks is
+  // not a move between independent ordinary lists.
+  for(let i=Math.min(fromRoot,toRoot);i<=Math.max(fromRoot,toRoot);i++)if(!model.blocks[i].movable)return false
+  const sn=original[fromRoot],dn=original[toRoot],members=children(sn),targets=children(dn)
+  if(members.length<2||!members[from]||!targets.length||(data(sn)?.Typ??0)!==(data(dn)?.Typ??0)||
+    data(sn)?.Tight!==data(dn)?.Tight)return false
+  const own=members[from].Data,dest=targets[0].Data
+  return typeof own==='string'&&typeof dest==='string'&&own.at(-1)===dest.at(-1)
+}
+
+/** Transfer a complete direct item across two independent root lists. The
+ * original lists must survive. Every other root, child and heading remains
+ * witnessed; no conversion, speculative nesting or DOM-to-source lookup. */
+export function planListItemTransfer(model:BlockModel,fromRoot:number,from:number,toRoot:number,before:number,render:RenderAstJson){
+  if(!Number.isSafeInteger(before)||!canPreviewListItemTransfer(model,fromRoot,from,toRoot))return
+  const original=blockWitnesses(model)!,s=model.blocks[fromRoot],d=model.blocks[toRoot]
+  const sn=original[fromRoot],dn=original[toRoot],sr=model.source.slice(s.start,s.end),dr=model.source.slice(d.start,d.end)
+  const a=mapListSource(sn,sr,true),b=mapListSource(dn,dr,true)
+  if(!a||!b||a.items.length<2||from<0||from>=a.items.length||before<0||before>b.items.length)return
+  const item=a.items[from],target=b.items[0]
+  if(/"Type":"NodeHeading"/.test(JSON.stringify(item.node))||item.indent!==target.indent||
+    item.marker.at(-1)!==target.marker.at(-1)||item.pad!==target.pad)return
+  const refs=(g:Group,raw:string)=>g.items.map((x,i)=>({x,raw,origin:i}))
+  const aa=refs(a,sr),bb=refs(b,dr),[moved]=aa.splice(from,1);bb.splice(before,0,moved)
+  function assemble(g:Group,raw:string,rows:typeof aa,gaps:string[]){
+    const first=g.items[0],ordered=/^\d/.test(first.marker),start=Number.parseInt(first.marker,10)
+    // Preserve authored repeated numbering; sequential numbering is adjusted
+    // only if it was already sequential. Custom numbering stays untouched.
+    const repeated=g.items.length>1&&g.items.every(x=>x.marker===first.marker)
+    if(ordered&&(!/^(?:0|[1-9]\d*)[.)]$/.test(first.marker)||
+        !repeated&&!g.items.every((x,i)=>x.marker===String(start+i)+first.marker.at(-1))))return
+    const out:string[]=[]
+    for(const [i,r] of rows.entries()){
+      const v=r.x,mark=ordered?(repeated?first.marker:String(start+i)+first.marker.at(-1)):first.marker
+      if(v.indent!==first.indent||v.pad!==first.pad||v.marker.at(-1)!==first.marker.at(-1)||mark.length!==v.marker.length)return
+      const body=r.raw.slice(v.start,v.end),off=v.indent
+      if(i)out.push(gaps[i-1])
+      out.push(body.slice(0,off)+mark+body.slice(off+v.marker.length))
+    }
+    return raw.slice(0,first.start)+out.join('')+raw.slice(g.items.at(-1)!.end)
+  }
+  const gaps=(g:Group,raw:string)=>g.items.slice(1).map((x,i)=>raw.slice(g.items[i].end,x.start))
+  const sg=gaps(a,sr),dg=gaps(b,dr)
+  const validGap=(x:string)=>/^(?:\r?\n[ \t]*)*\r?\n$/.test(x)
+  if(!sg.every(validGap)||!dg.every(validGap))return
+  sg.splice(Math.min(from,sg.length-1),1)
+  dg.splice(Math.min(before,dg.length),0,dg[Math.max(0,Math.min(before-1,dg.length-1))]??dr.match(/\r?\n/)?.[0]??model.source.match(/\r?\n/)?.[0]??'\n')
+  const src=assemble(a,sr,aa,sg),dst=assemble(b,dr,bb,dg);if(src===undefined||dst===undefined)return
+  const earlier=s.start<d.start?s:d,later=earlier===s?d:s,start=earlier.start,end=later.end
+  const replacement=(earlier===s?src:dst)+model.source.slice(earlier.end,later.start)+(later===s?src:dst)
+  const next=model.source.slice(0,start)+replacement+model.source.slice(end),actual=readBlockNodes(next,model.revision,render)
+  if(!actual||actual.length!==original.length)return
+  for(let i=0;i<actual.length;i++){
+    if(i!==fromRoot&&i!==toRoot){if(!sameBlockAst(actual[i],original[i]))return;continue}
+    const wanted=clone(original[i]),seen=clone(actual[i])
+    if(wanted.Type!==seen.Type||data(wanted)?.Tight!==data(seen)?.Tight)return
+    ;(wanted as {Children:AstJsonObject[]}).Children=(i===fromRoot?aa:bb).map(r=>clone(r.x.node))
+    if(!neutral(wanted,undefined)||!neutral(seen,undefined)||!sameBlockAst(wanted,seen))return
+  }
+  return {ok:true as const,kind:'edit' as const,operation:'move' as const,baseText:model.source,baseRevision:model.revision,
+    expectedText:next,start,end,replacement,selection:{first:toRoot,last:toRoot}}
 }

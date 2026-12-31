@@ -852,7 +852,9 @@ const blockHost:BlockControlsOwner={
     if(parsed===undefined)return
     const strip=(s:string)=>s.replace(/\n+$/,''),raw=strip(source.slice(b.start,b.end))
     if(strip(parsed)===raw)return i
-    if(allowMarkdownConversion&&(b.type==='NodeHeading'&&!b.protected||b.type==='NodeList'&&b.movable)&&blockProjection(()=>{
+    // Benign serializer normalization is not evidence of a different block.
+    // The projection must prove this exact sibling's source and full AST.
+    if(allowMarkdownConversion&&b.movable&&b.type!=='NodeTable'&&blockProjection(()=>{
       const normalized=strip(parsed),render=(s:string)=>v.lute.RenderJSON(s)
       return proveBlockMoveProjection(raw,normalized,model.revision,render)
     }))return i
@@ -915,11 +917,15 @@ const blockHost:BlockControlsOwner={
       const folds=foldSpacing(md,aligned)
       const restored=restoreFoldSpacing(aligned,folds)
       if(restored!==aligned&&v.lute.Md2HTML(restored)!==v.lute.Md2HTML(aligned))return
-      if(restored!==md&&(scope!=='selected-fold'||md!==next||!proveSelectionFoldProjection(plan,restored,owner.render)))return
+      if(restored!==md&&!(scope==='selected-fold'&&md===next&&proveSelectionFoldProjection(plan,restored,owner.render))&&
+        !(plan.operation==='move'&&allowMarkdownConversion&&proveBlockMoveProjection(md,restored,owner.revision,owner.render)))return
       return {tables,folds,view:restored}
     }
     if(mode!=='sv'){
-      if(formattedMove&&((plan.operation!=='move'&&scope!=='selected-content'&&scope!=='selected-fold')||seen!==prior||tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
+      if(formattedMove&&((plan.operation!=='move'&&scope!=='selected-content'&&scope!=='selected-fold')||
+        seen!==prior&&!(plan.operation==='move'&&allowMarkdownConversion&&resolve(seen)===prior&&
+          blockProjection(()=>proveBlockMoveProjection(prior,seen,owner.revision,owner.render)))||
+        tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
       const projected=blockProjection(()=>{
         const html=mode==='ir'?v.lute.Md2VditorIRDOM(next):v.lute.Md2VditorDOM(next)
         const md=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
@@ -957,7 +963,7 @@ const blockHost:BlockControlsOwner={
           // Preserve all raw bytes via the existing native-history alias
           // mechanism, provided BOTH projected endpoints have the same
           // complete AST and only benign whitespace differs.
-          if((plan.operation!=='move'&&scope!=='selected-fold')||formattedMove||
+          if((plan.operation!=='move'&&scope!=='selected-fold')||formattedMove&&plan.operation!=='move'||
              !proveBlockMoveProjection(prior,seen,owner.revision,owner.render)||
              !proveBlockMoveProjection(next,projected,owner.revision,owner.render))return false
           try{moveAlias=headingSourceAliases(seen,prior,projected,next)}catch{return false}

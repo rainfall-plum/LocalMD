@@ -64,5 +64,29 @@ try{
     assert.equal(await value(),src);assert.equal((await snapshot()).events.filter(t=>t==='change').length,0)
     console.log('PASS',mode,'ambiguous same-neighbor twin tables refused before any write')
   }
+  // A rendered normalization elsewhere must not prevent a real grip drag;
+  // unlike a visual match alone, both exact Markdown history endpoints are checked.
+  const grip=frame.locator('.lmd-block-grip')
+  for(const mode of ['wysiwyg','ir'])for(const [label,moved,extra] of [
+    ['quote marker spacing','>Quoted text',[]],
+    ['heading spacing with table and fold','##    Heading ####',[table,fold]],
+  ]){
+    const initial=[moved,'Bravo',...extra,'Tail'].join('\n\n')
+    const expected=['Bravo',moved,...extra,'Tail'].join('\n\n')
+    await mount(mode,initial,true);await send({type:'blockOptions',enabled:true})
+    const pane=frame.locator('.vditor-'+mode+' > .vditor-reset:visible'),nodes=pane.locator(':scope > *')
+    await nodes.nth(1).waitFor()
+    try{
+      const a=await nodes.first().boundingBox(),b=await nodes.nth(1).boundingBox();assert.ok(a&&b)
+      await page.mouse.move(a.x+Math.min(35,a.width/2),a.y+Math.min(10,a.height/2))
+      await grip.waitFor({state:'visible'});const g=await grip.boundingBox();assert.ok(g)
+      const x=g.x+g.width/2,y=g.y+g.height/2,tx=b.x+35,ty=b.y+b.height-2
+      await page.mouse.move(x,y,{steps:8});await page.mouse.down()
+      await page.mouse.move(x+8,y+2,{steps:4});await page.mouse.move(tx,ty,{steps:12});await page.mouse.move(tx+1,ty);await page.mouse.up()
+      await match(expected);await page.keyboard.press('Control+z');await match(initial)
+      await page.keyboard.press('Control+y');await match(expected)
+      console.log('PASS',mode,label,'grip move, source exact, single undo/redo')
+    }catch(e){console.error('FAIL',mode,label,JSON.stringify(await snapshot()),await frame.locator('#guard').innerText(),await frame.locator('.vditor-tip').allTextContents());throw e}
+  }
   assert.deepEqual(errors,[])
 }finally{await browser.close()}

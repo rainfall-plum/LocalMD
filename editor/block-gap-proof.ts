@@ -84,6 +84,45 @@ export function proveParagraphGapProjection(raw:string,view:string,scope:GapScop
   }})
 }
 
+// Compare only spelling that a rich renderer is known to canonicalize. This
+// proof is for the reversible move alias; it is not a generic edit permission.
+function emphasisProjection(a:string,b:string,x:unknown,y:unknown){
+  if(a===b||a.replace(/_/g,'*')!==b.replace(/_/g,'*'))return false
+  const markers=(value:unknown)=>JSON.stringify(value,(_key,v)=>{
+    if(!v||typeof v!=='object'||typeof v.Type!=='string')return v
+    const m=/^Node(Em|Strong)(?:A6k|U8e)(Open|Close)Marker$/.exec(v.Type)
+    if(!m||v.Data!==(v.Type.includes('U8e')?'_':'*').repeat(m[1]==='Em'?1:2))return v
+    return {...v,Type:'Node'+m[1]+m[2]+'Marker',Data:'*'.repeat(m[1]==='Em'?1:2)}
+  })
+  return markers(x)===markers(y)
+}
+function quoteProjection(a:string,b:string,x:unknown,y:unknown){
+  if(a===b||a.replace(/^> ?/gm,'>')!==b.replace(/^> ?/gm,'>'))return false
+  const marker=(v:unknown)=>JSON.stringify(v,(_k,n)=>
+    n?.Type==='NodeBlockquoteMarker'&&(n.Data==='>'||n.Data==='> ')?{...n,Data:'>'}:n)
+  return marker(x)===marker(y)
+}
+function fenceProjection(a:string,b:string,x:unknown,y:unknown){
+  const parts=(s:string)=>{
+    const rows=s.split('\n');if(rows.length<2)return
+    const open=/^(\x60{3,}|~{3,})(.*)$/.exec(rows[0]),end=/^(\x60{3,}|~{3,})$/.exec(rows.at(-1)!)
+    if(!open||!end||open[1][0]!==end[1][0]||end[1].length<open[1].length)return
+    return [open[2],rows.slice(1,-1)]
+  }
+  const lhs=parts(a),rhs=parts(b);if(!lhs||!rhs||!sameBlockAst(lhs,rhs))return false
+  const markers=(value:unknown)=>JSON.stringify(value,(_key,v)=>{
+    if(!v||typeof v!=='object')return v
+    if(v.Type==='NodeCodeBlock'&&v.IsFencedCodeBlock===true){
+      const {CodeBlockFenceChar,CodeBlockFenceLen,CodeBlockOpenFence,CodeBlockCloseFence,...keep}=v
+      return keep
+    }
+    if(v.Type==='NodeCodeBlockFenceOpenMarker'||v.Type==='NodeCodeBlockFenceCloseMarker'){
+      const {Data,CodeBlockFenceLen,...keep}=v;return keep
+    }
+    return v
+  })
+  return markers(x)===markers(y)
+}
 /**
  * A drag can render a noncanonical document without changing its source.
  * Admit only equal complete Lute subtrees, identical non-heading source
@@ -94,19 +133,24 @@ export function proveBlockMoveProjection(raw:string,view:string,revision:number,
   if(raw===view)return true
   const a=buildBlockModel(raw,revision,render),b=buildBlockModel(view,revision,render)
   if(!a.ok||!b.ok||a.model.blocks.length!==b.model.blocks.length)return false
+  const lf=(s:string)=>s.includes('\r')?s.replace(/\r\n/g,'\n'):s
   const an=blockWitnesses(a.model)!,bn=blockWitnesses(b.model)!
   const normalizeHeading=(s:string)=>s.replace(/^ {0,3}(#{1,6})[ \t]+/,'$1 ').replace(/[ \t]+#+[ \t]*$/,'').replace(/[ \t]+$/,'')
   let ai=0,bi=0
   for(let i=0;i<an.length;i++){
     const x=a.model.blocks[i],y=b.model.blocks[i]
-    const old=raw.slice(x.start,x.end),next=view.slice(y.start,y.end)
+    const old=lf(raw.slice(x.start,x.end)),next=lf(view.slice(y.start,y.end))
     const listProof=old!==next&&x.movable&&y.movable&&x.type==='NodeList'&&proveListMarkerProjection(old,next,an[i],bn[i])
-    if(!sameBlockAst(an[i],bn[i])&&!listProof)return false
-    const gapA=raw.slice(ai,x.start),gapB=view.slice(bi,y.start)
+    const common=!x.protected&&!y.protected&&x.type===y.type
+    const inlineProof=common&&['NodeParagraph','NodeHeading','NodeBlockquote','NodeList'].includes(x.type)&&emphasisProjection(old,next,an[i],bn[i])
+    const fenceProof=common&&x.type==='NodeCodeBlock'&&old!==next&&fenceProjection(old,next,an[i],bn[i])
+    const quoteProof=common&&x.type==='NodeBlockquote'&&quoteProjection(old,next,an[i],bn[i])
+    if(!sameBlockAst(an[i],bn[i])&&!listProof&&!inlineProof&&!fenceProof&&!quoteProof)return false
+    const gapA=lf(raw.slice(ai,x.start)),gapB=lf(view.slice(bi,y.start))
     if(gapA!==gapB&&(!/^[ \t\n]*$/.test(gapA)||!/^\n*$/.test(gapB)))return false
-    if(old!==next&&!listProof&&(x.protected||y.protected||x.type!=='NodeHeading'||/\r|\n/.test(old+next)||
+    if(old!==next&&!listProof&&!inlineProof&&!fenceProof&&!quoteProof&&(x.protected||y.protected||x.type!=='NodeHeading'||/\r|\n/.test(old+next)||
        !/^ {0,3}#{1,6}[ \t]+/.test(old)||!/^#{1,6} /.test(next)||normalizeHeading(old)!==normalizeHeading(next)))return false
     ai=x.end;bi=y.end
   }
-  return raw.slice(ai)===view.slice(bi)
+  return lf(raw.slice(ai))===lf(view.slice(bi))
 }

@@ -1,7 +1,7 @@
 import {it,expect,beforeAll} from 'vitest'
 import {createRequire} from 'node:module'
 import {buildBlockModel} from '../editor/block-model'
-import {planListItemMove} from '../editor/list-item-move'
+import {planListItemMove,planListItemTransfer} from '../editor/list-item-move'
 import {proveBlockMoveProjection} from '../editor/block-gap-proof'
 const require=createRequire(import.meta.url)
 let render
@@ -19,6 +19,18 @@ it('preserves content outside the list, and rejects protected headings and unkno
  const md='- A\n- B\n\nTail';expect(move(md,[],1,0)).toBe('- B\n- A\n\nTail')
  expect(move('- # Heading\n- B',[],1,0)).toBeUndefined()
  expect(move('- A\n- B <!-- localmd:unknown -->',[],1,0)).toBeUndefined()
+})
+it('permits ordinary sibling moves outside a nested heading but never moves a heading past a sibling',()=>{
+ const md='- # Heading\n- left\n- right'
+ expect(move(md,[],2,1)).toBe('- # Heading\n- right\n- left')
+ expect(move(md,[],2,0)).toBeUndefined()
+ expect(move(md,[],0,3)).toBeUndefined()
+})
+it('retains CRLF separators moving a first, last or middle sibling',()=>{
+ const md='- A\r\n- B\r\n- C'
+ expect(move(md,[],0,3)).toBe('- B\r\n- C\r\n- A')
+ expect(move(md,[],2,0)).toBe('- C\r\n- A\r\n- B')
+ expect(move(md,[],1,0)).toBe('- B\r\n- A\r\n- C')
 })
 it('proves only benign heading and root whitespace normalization',()=>{
  expect(proveBlockMoveProjection('##     Title ####\n\n\nBody','## Title\n\nBody',1,render)).toBe(true)
@@ -63,3 +75,43 @@ it('normalizes only the case of an actual checked task marker when proving a blo
  expect(proveBlockMoveProjection('- prose [x] literal','- prose [X] literal',1,render)).toBe(false)
  expect(proveBlockMoveProjection('- [x] text [x]','- [X] text [X]',1,render)).toBe(false)
 })
+it.each([
+ ['- first\n- compare \x60a < b\x60 and **bold**',[],1,0,'- compare \x60a < b\x60 and **bold**\n- first'],
+ ['- head\n    - left\n    - [link](./b.md)\n- end',[0,0],1,0,'- head\n    - [link](./b.md)\n    - left\n- end'],
+ ['- always\n- script\n  ~~~bash\n  - not a Markdown item\n  ~~~\n- last',[],1,0,'- script\n  ~~~bash\n  - not a Markdown item\n  ~~~\n- always\n- last'],
+])('rich sibling moves retain every descendant and source byte: %s',(md,path,from,before,want)=>expect(move(md,path,from,before)).toBe(want))
+
+it.each([
+ ['>Quoted text\n\nBravo','> Quoted text\n\nBravo',true],
+ ['Text __bold__ then _italics_','Text **bold** then *italics*',true],
+ ['### Header\r\n\r\nBody\r\n','### Header\n\nBody\n',true],
+ ['~~~js\nlet x = "_";\n~~~','\x60\x60\x60js\nlet x = "_";\n\x60\x60\x60',true],
+ ['~~struck~~','**struck**',false],
+ ['__a__ \x60x_y\x60','**a** \x60x*y\x60',false],
+ ['>a\n>  b','>a\n> c',false],
+ ['~~~js\nlet x = "_";\n~~~','\x60\x60\x60js\nlet x = "*";\n\x60\x60\x60',false],
+ ['~~~js\nx\n~~~','\x60\x60\x60txt\nx\n\x60\x60\x60',false],
+ ['a  \r\nb','a\nb',false],
+])('only admits proven renderer spelling, never changed text %s',(raw,view,want)=>expect(proveBlockMoveProjection(raw,view,1,render)).toBe(want))
+
+const transfer=(md,fromRoot,from,toRoot,before)=>{
+ const m=buildBlockModel(md,8,render);expect(m.ok,m.reason).toBe(true)
+ const p=planListItemTransfer(m.model,fromRoot,from,toRoot,before,render)
+ if(p)expect(md.slice(0,p.start)+p.replacement+md.slice(p.end)).toBe(p.expectedText)
+ return p?.expectedText
+}
+it.each([
+ ['- A\n- **B**\n  - nested\n\nMiddle\n\n- C\n- D',0,1,2,1,'- A\n\nMiddle\n\n- C\n- **B**\n  - nested\n- D'],
+ ['1. First\n2. Next\n\nMiddle\n\n7. Seven\n8. Eight',2,0,0,0,'1. Seven\n2. First\n3. Next\n\nMiddle\n\n7. Eight'],
+ ['- [x] A\n- [ ] B\n\nMiddle\n\n- [ ] C\n- [x] D',0,0,2,0,'- [ ] B\n\nMiddle\n\n- [x] A\n- [ ] C\n- [x] D'],
+ ['- A\r\n- B\r\n\r\nBetween\r\n\r\n- C\r\n',0,1,2,1,'- A\r\n\r\nBetween\r\n\r\n- C\r\n- B\r\n'],
+])('transfers complete items between independently proved lists: %s',(md,a,i,b,j,want)=>expect(transfer(md,a,i,b,j)).toBe(want))
+it.each([
+ ['- A\n\nMiddle\n\n- B',0,0,2,0], // do not destroy a root
+ ['- A\n- B\n\nMiddle\n\n1. C',0,0,2,0],
+ ['- A\n- B\n\nMiddle\n\n- [ ] C',0,0,2,0],
+ ['- A\n- B\n\nMiddle\n\n* C',0,0,2,0],
+ ['- # A\n- B\n\nMiddle\n\n- C',0,0,2,0],
+ ['- A\n- B\n\n<!-- localmd:toc:start -->\n\n- [h](#h)\n\n<!-- localmd:toc:end -->\n\n- C',0,0,4,0],
+ ['9. A\n10. B\n\nMiddle\n\n1. C',0,1,2,1],
+])('refuses invalid or ambiguous transfers: %s',(md,a,i,b,j)=>expect(transfer(md,a,i,b,j)).toBeUndefined())

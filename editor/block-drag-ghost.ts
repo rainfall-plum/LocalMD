@@ -56,13 +56,14 @@ export function createBlockDragGhost(){
   const ghost=document.createElement('div'),scene=document.createElement('div'),canvas=document.createElement('canvas')
   ghost.className='lmd-block-drag-ghost';ghost.hidden=true
   scene.className='lmd-block-drag-scene'
+  ghost.style.top=ghost.style.left=scene.style.top='0px'
   ghost.setAttribute('aria-hidden','true');ghost.inert=true
   canvas.width=canvas.height=1
   ghost.append(scene);document.body.append(ghost)
   let shown=false,originalWidth=0,originalHeight=0,grabOffsetY=0,lastX=0,lastY=0,lastW=0
   function clear(){
     shown=false;ghost.hidden=true;scene.replaceChildren()
-    originalWidth=originalHeight=grabOffsetY=lastW=0;scene.style.removeProperty('top');ghost.removeAttribute('data-lmd-clipped')
+    originalWidth=originalHeight=grabOffsetY=lastW=0;ghost.removeAttribute('data-lmd-clipped')
   }
   function show(roots:readonly Element[],fallback:string,data:DataTransfer,gripY?:number){
     clear()
@@ -194,7 +195,7 @@ export function createBlockDragGhost(){
     if(!shown)return
     lastX=x;lastY=y
     if(x<0||x>=innerWidth||y<0||y>=innerHeight){ghost.hidden=true;return}
-    ghost.hidden=false
+    if(ghost.hidden)ghost.hidden=false
     // A crop window, not a responsive layout. The absolute child scene
     // always has its original width and height, including after resize.
     if(lastW!==innerWidth){
@@ -209,10 +210,14 @@ export function createBlockDragGhost(){
     const cropTop=Math.max(0,sceneY-5)
     const cropBottom=Math.min(innerHeight,sceneY+originalHeight+5)
     if(cropBottom<=cropTop){ghost.hidden=true;return}
-    ghost.style.left=Math.max(4,Math.min(x+16,innerWidth-w-4))+'px'
-    ghost.style.top=cropTop+'px'
-    ghost.style.height=(cropBottom-cropTop)+'px'
-    scene.style.top=(sceneY-cropTop)+'px'
+    // Translate the already laid out replica. In the middle of the viewport
+    // neither crop height nor the child's offset changes between movements.
+    // Read/write inline values only; do not force style/layout in this path.
+    const left=Math.max(4,Math.min(x+16,innerWidth-w-4))
+    ghost.style.transform='translate3d('+left+'px,'+cropTop+'px,0)'
+    const height=(cropBottom-cropTop)+'px',offset='translateY('+(sceneY-cropTop)+'px)'
+    if(ghost.style.height!==height)ghost.style.height=height
+    if(scene.style.transform!==offset)scene.style.transform=offset
   }
   function leave(){ghost.hidden=true}
   function resize(){if(shown)move(lastX,lastY)}

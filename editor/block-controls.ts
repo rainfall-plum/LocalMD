@@ -2,7 +2,7 @@
 // source/permission snapshot, never a permanent document or DOM node ID.
 import {buildBlockModel,type BlockModel} from './block-model'
 import {createBlockDragGhost} from './block-drag-ghost'
-import {planListItemMove} from './list-item-move'
+import {canPreviewListItemTransfer,planListItemMove,planListItemTransfer} from './list-item-move'
 import {planBlockTransaction} from './block-transaction'
 import {exportPortableMarkdown,portableWarningText} from '../shared/portableMarkdown'
 type Command=Parameters<typeof planBlockTransaction>[2]
@@ -35,14 +35,15 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   let enabled=false,listeners:AbortController|undefined,owner:Owner|undefined,model:BlockModel|undefined
   let anchor=0,focus=0,hover:Element|undefined,drag=false,before:number|undefined
   type ItemHit={root:Element;list:Element;item:Element;path:number[];index:number}
-  let hoverItem:ItemHit|undefined,dragItem:ItemHit|undefined
+  let hoverItem:ItemHit|undefined,dragItem:ItemHit|undefined,dropList:Element|undefined
+  let dragSourceIndex=-1,previewRoot:Element|undefined,previewAllowed=false
   let opener:HTMLElement|undefined,rangePress:Element|undefined
   let resumeHover=false
   const same=(a:Owner,b:Owner)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
   const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
   const active=()=>enabled&&host.current()
   const visible=()=>enabled&&host.visible()
-  function stopDrag(){drag=false;dragItem=undefined;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
+  function stopDrag(){drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
   function reset(restore=false){
     resumeHover=false
     if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
@@ -126,10 +127,15 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     panel.style.left=Math.max(8,innerWidth-panel.offsetWidth-8)+'px'
     panel.style.top=Math.max(8,innerWidth<560?innerHeight-panel.offsetHeight-8:Math.min(innerHeight-panel.offsetHeight-8,r.bottom+4))+'px'
   }
-  function runItem(item:ItemHit,dest:number){
+  function runItem(item:ItemHit,dest:number,target?:Element){
     if(!model||!owner||!fresh())return
-    const index=nodeIndex(item.root)
-    const plan=index===undefined?undefined:planListItemMove(model,index,item.path,item.index,dest,owner.render)
+    // Settling input in fresh() may rebuild the rich DOM. Never treat old
+    // detached rows or indexes as permission to operate on new siblings.
+    if(item.list.children[item.index]!==item.item||!item.root.contains(item.list))return
+    const index=nodeIndex(item.root),to=target?nodeIndex(target):undefined
+    const plan=index===undefined?undefined:target
+      ?to===undefined?undefined:planListItemTransfer(model,index,item.index,to,dest,owner.render)
+      :planListItemMove(model,index,item.path,item.index,dest,owner.render)
     if(!plan){host.notice('此列表项的原文边界不能安全调整，未修改内容。');return}
     let ok=false
     try{ok=host.apply(owner,plan)}catch{}
@@ -371,50 +377,101 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(!row||i<first||i>last)select(i,false,false)
     if(model.blocks.slice(bounds().first,bounds().last+1).some(b=>!b.movable)){e.preventDefault();return}
     drag=true;dragItem=!row&&item?.root===hit?item:undefined;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
+    dragSourceIndex=i
     const selection=bounds(),chosen=model.blocks.slice(selection.first,selection.last+1)
     const roots=dragItem?[dragItem.item]:!row&&hit?[hit]:owner&&owner.mode!=='sv'&&owner.pane.children.length===model.blocks.length?Array.from(owner.pane.children).slice(selection.first,selection.last+1):[]
     ghost.show(roots,model.source.slice(chosen[0].start,chosen[chosen.length-1].end),e.dataTransfer,row?undefined:e.clientY)
     ghost.move(e.clientX,e.clientY)
   }
-  function dragOver(e:DragEvent,verify=false){
-    if(!drag||!active()||!model)return
-    ghost.move(e.clientX,e.clientY)
-    const row=rowOf(e.target)
-    if(dragItem){
-      let item:Element|null=e.target instanceof Element?e.target.closest('li'):null
-      while(item&&item.parentElement!==dragItem.list)item=item.parentElement?.closest('li')??null
-      // Extend the hit target over blank inter-item space, but not across
-      // the parent list or into another nested branch.
-      if(!item&&e.target===dragItem.list){
-        let distance=Infinity
-        for(const sibling of Array.from(dragItem.list.children)){
-          const r=sibling.getBoundingClientRect(),d=Math.max(r.top-e.clientY,e.clientY-r.bottom,0)
-          if(d<distance){distance=d;item=sibling}
-        }
-      }
-      if(!item||item.parentElement!==dragItem.list||verify&&nodeIndex(dragItem.root)===undefined){before=undefined;marker.hidden=true;return}
-      const rect=item.getBoundingClientRect(),i=Array.from(dragItem.list.children).indexOf(item),after=e.clientY>rect.top+rect.height/2
-      before=i+(after?1:0)
-      const view=verticalWindow(host.pane()!),edge=after?rect.bottom:rect.top
-      marker.hidden=edge<view.top||edge>view.bottom
-      if(!marker.hidden)marker.style.cssText='left:'+rect.left+'px;top:'+Math.min(edge,view.bottom-2)+'px;width:'+rect.width+'px'
-      e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
-      return
+  // Direct list rows flow in source order. In a long list, blank space
+  // (including the marker gutter) needs only its two nearest neighbours,
+  // not a layout read for every sibling on every native dragover.
+  function gapItem(list:Element,y:number){
+    const items=list.children
+    let lo=0,hi=items.length
+    while(lo<hi){
+      const mid=(lo+hi)>>>1
+      if(items[mid]!.getBoundingClientRect().bottom<y)lo=mid+1;else hi=mid
     }
-    const el=row??fromSurface(e.target,e.clientX,e.clientY,true)
-    if(!el){before=undefined;marker.hidden=true;return}
-    const i=row?Number(row.dataset.index):verify?nodeIndex(el):Array.prototype.indexOf.call(host.pane()?.children??[],el) as number
-    if(i===undefined||i<0||i>=model.blocks.length){before=undefined;marker.hidden=true;return}
-    const rect=el.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
-    before=i+(after?1:0)
-    const surface=row?rows:host.pane(),edge=after?rect.bottom:rect.top
+    let best:Element|null=null,distance=Infinity
+    for(const item of [lo>0?items[lo-1]:undefined,items[lo]]){
+      if(!item?.matches('li'))continue
+      const r=item.getBoundingClientRect(),d=Math.max(r.top-y,y-r.bottom,0)
+      if(r.height&&d<distance){best=item;distance=d}
+    }
+    return best
+  }
+  function paintDrop(rect:DOMRect,after:boolean,surface:Element|undefined){
+    const edge=after?rect.bottom:rect.top,view=surface?verticalWindow(surface):undefined
     // Never paint a drop line through the toolbar or a scrolled list's
     // header/footer. An off-screen insertion edge still has its verified
     // destination index; its marker reappears when the boundary is visible.
-    const view=surface?verticalWindow(surface):undefined
-    marker.hidden=!view||edge<view.top||edge>view.bottom||view.bottom-view.top<2
-    if(view&&!marker.hidden)marker.style.cssText='left:'+rect.left+'px;top:'+Math.min(edge,view.bottom-2)+'px;width:'+rect.width+'px'
-    e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
+    const hide=!view||edge<view.top||edge>view.bottom||view.bottom-view.top<2
+    if(marker.hidden!==hide)marker.hidden=hide
+    if(!view||hide)return
+    const left=rect.left+'px',top=Math.min(edge,view.bottom-2)+'px',width=rect.width+'px'
+    if(marker.style.left!==left)marker.style.left=left
+    if(marker.style.top!==top)marker.style.top=top
+    if(marker.style.width!==width)marker.style.width=width
+  }
+  // This inexpensive preview is not a source proof. Cache the last hovered
+  // root only during this gesture; runItem verifies both DOM/source indexes
+  // after fresh() before a transaction can be applied.
+  function transferPreview(from:ItemHit,to:Element){
+    if(!model||!owner||from.path.length||from.root!==from.list||from.list.children.length<2||
+       to===from.root||to.parentElement!==owner.pane||to.tagName!==from.root.tagName||
+       owner.pane.children.length!==model.blocks.length)return false
+    if(previewRoot===to)return previewAllowed
+    previewRoot=to;previewAllowed=false
+    const dst=Array.prototype.indexOf.call(owner.pane.children,to) as number
+    return previewAllowed=canPreviewListItemTransfer(model,dragSourceIndex,from.index,dst)
+  }
+  function locateDrop(e:DragEvent,verify:boolean){
+    const row=rowOf(e.target)
+    if(dragItem){
+      const hit=e.target instanceof Element?e.target:null,nearest=hit?.closest('li')??null
+      let list=dragItem.list,item:Element|null=nearest,other:Element|undefined
+      while(item&&item.parentElement!==list)item=item.parentElement?.closest('li')??null
+      if(!item&&hit===list)item=gapItem(list,e.clientY)
+      if(!item){
+        const candidate=direct(hit)
+        if(!candidate||!transferPreview(dragItem,candidate))return false
+        list=candidate;other=candidate
+        // Cross-list transfer currently accepts immediate root rows only.
+        // Never turn a pointer on a deeper child into a move on its ancestor.
+        item=nearest?.parentElement===list?nearest:hit===list?gapItem(list,e.clientY):null
+      }
+      if(!item||item.parentElement!==list)return false
+      const rect=item.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
+      if(verify){
+        const i=Array.prototype.indexOf.call(list.children,item) as number
+        if(i<0)return false
+        before=i+(after?1:0);dropList=other
+      }
+      paintDrop(rect,after,host.pane())
+      return true
+    }
+    const el=row??fromSurface(e.target,e.clientX,e.clientY,true)
+    if(!el||!model||row&&(!rows.contains(row)||panel.hidden))return false
+    const rect=el.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
+    // A preview paints a geometric edge only. Resolve the DOM/source index
+    // from scratch on actual drop; never commit a cached hover index.
+    if(verify){
+      const i=row?Number(row.dataset.index):nodeIndex(el)
+      if(i===undefined||i<0||i>=model.blocks.length)return false
+      before=i+(after?1:0)
+    }
+    paintDrop(rect,after,row?rows:host.pane())
+    return true
+  }
+  function dragOver(e:DragEvent,verify=false){
+    if(!drag||!active()||!model)return
+    // Read target geometry before moving the preview: changing its crop
+    // can affect layout. Native drop acceptance stays synchronous.
+    if(locateDrop(e,verify)){
+      e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
+    }else {before=undefined;if(!marker.hidden)marker.hidden=true}
+    ghost.move(e.clientX,e.clientY)
   }
   function hook(on:boolean){
     listeners?.abort();listeners=undefined;cancelAnimationFrame(hoverFrame);hoverFrame=0
@@ -477,8 +534,8 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(!drag&&!e.dataTransfer?.types.includes('application/x-localmd-block'))return false
     e.preventDefault();e.stopImmediatePropagation()
     try{
-      before=undefined;dragOver(e,true)
-      const dest=before,item=dragItem;if(dest!==undefined){if(item)runItem(item,dest);else run({type:'move',before:dest})}
+      before=undefined;dropList=undefined;dragOver(e,true)
+      const dest=before,item=dragItem;if(dest!==undefined){if(item)runItem(item,dest,dropList);else run({type:'move',before:dest})}
     }finally{stopDrag();refreshHover()}
     return true
   }
