@@ -14,7 +14,8 @@ import {
 } from 'lucide-react'
 import Editor from '../editor/Editor'
 import { isSaveShortcut } from '../shared/saveShortcut'
-import { clock, diagram, image, nameOf, type Entry } from './api'
+import type {TableWidthMap} from '../src/table-widths'
+import { api,docPath,clock, diagram, image, nameOf, type Entry } from './api'
 import { workspace as ws, type BufferDoc } from './workspace'
 import { useReorder } from './useReorder'
 import Sidebar from './Sidebar'
@@ -195,6 +196,12 @@ function DocumentView({doc,view}:{doc:BufferDoc;view:Presentation}) {
           onHistoryChange={(request,allowed)=>doc.acceptHistoryChange(request,allowed&&!view.reading)}
           onHistorySync={(domain,id,allowed)=>doc.syncHistoryState(domain,id,allowed&&!view.reading)}
           onDomainChange={(domain,text,allowed)=>doc.acceptEditorChange(domain,text,allowed&&!view.reading)}
+          loadTableWidths={()=>api<TableWidthMap>(docPath(doc.id)+'/table-widths')}
+          saveTableWidths={(key,widths,domain,seq)=>{
+            const h=doc.historySnapshot(!view.reading),lease=doc.lease
+            if(!h.editable||h.domain!==domain||h.seq!==seq||!lease)throw Error('编辑状态已变化，未修改表格列宽')
+            return api(docPath(doc.id)+'/table-widths','PUT',{tableKey:key,widths,token:lease.token,epoch:lease.epoch})
+          }}
           onChange={text => doc.edit(text)} onSave={() => void doc.save()} onUpload={file => doc.putImage(file)}
           resolveImage={path => image(doc.id, path)} renderPlantUML={source => diagram(doc.id, source)}
           onComposing={active => doc.setComposing(active)}

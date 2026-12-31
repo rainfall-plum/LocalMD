@@ -1,3 +1,4 @@
+import {installTableWidths} from './table-column-widths'
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
 import {installSelectionToolbar} from './selection-context-menu'
 import {selectionIcon,type SelectionIcon} from './selection-icons'
@@ -37,6 +38,7 @@ import {serializeTablePipes} from './table-pipes'
 import {rememberTables,restoreTableStyles,snapshotTableHistory,restoreTableHistory,type TableStyles} from './table-source'
 import Vditor from 'vditor'
 import { commitCodeLanguageDraft, grammarFor } from './code-languages'
+import {planFenceLanguage} from './code-header-language'
 import { editableCodeColors, tokenFragment } from './code-colors'
 import DOMPurify from 'dompurify'
 import { annotateContextPanel, fitSuggestion, installNativePopovers } from './native-popovers'
@@ -152,7 +154,22 @@ const outlineDocument=Object.freeze({})
 const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(data),text=>editor?.vditor.lute.RenderJSON(text),()=>({
   document:outlineDocument,epoch,revision:sourceRevision,dialect:'vditor4-lute1.7.6/'+mode+'/'+allowMarkdownConversion,
   authority:historyAuthority?.domain,eligible:!!editor&&mode!=='sv'&&!reading&&!loading&&!composing&&!blocked&&!readOnly&&(historyAuthority?.editable===true||outlineDuringRoutineCheck)
-}))
+}),{
+  available:()=>mode!=='sv'&&!navigationHold&&historyEditable()&&historyAuthority?.editable===true,
+  change:(owner,from,to)=>{
+    if(!editor||mode==='sv'||navigationHold||!historyEditable()||historyAuthority?.editable!==true)return false
+    const current=editor,v=current.vditor,pane=v[mode]!.element
+    const apply=planFenceLanguage(owner,pane,mode==='ir',from,to)
+    if(!apply)return false
+    captureHistory(pane)
+    const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
+    if(undo.takePending?.(mode))undo.addToUndoStack(v)
+    apply();bridge.localHighlight?.(owner)
+    ;(current as Vditor & {localCommitHeadingChange():void}).localCommitHeadingChange()
+    undo.addToUndoStack(v);flush()
+    return true
+  },
+})
 const folds=installFolds(root,()=>mode,{
   hint:message=>editor?.tip(message,3200),
   enabled:()=>!!editor&&mode!=='sv'&&!readOnly&&!reading&&!blocked&&!loading&&!composing,
@@ -567,6 +584,8 @@ bridge.localDiagram = pane => {
   }
 }
 
+const tableColumns=installTableWidths(root,()=>editor&&!blocked&&!readOnly&&!reading&&!loading&&!composing&&!historyReplay&&!navigationHold&&mode!=='sv'&&historyAuthority?.editable
+  ?{domain:historyAuthority.domain,seq:historyAuthority.seq}:undefined,data=>channel.postMessage(data))
 function tableNodes(){return mode==='sv'||!editor?[]:Array.from(editor.vditor[mode]!.element.querySelectorAll('table'))}
 function restoreFormatting(serialized:string){
   const result=tableLayout?.records.length?restoreTableStyles(serialized,tableLayout,tableNodes()):{text:serialized,ambiguous:false}
@@ -1038,6 +1057,7 @@ for(const name of ['copy','cut'] as const)window.addEventListener(name,e=>{
 },true)
 window.addEventListener('copy',e=>blockControls.copyTo(e),true)
 function permissions() {
+  tableColumns.sync()
   if (!editor) return
   blockControls.sync()
   selectionContext.invalidate()
@@ -1462,6 +1482,7 @@ window.addEventListener('message', e => {
   if (channel || e.source !== parent || e.origin !== location.origin || e.data?.type !== 'connect' || !e.ports[0]) return
   channel = e.ports[0]
   channel.onmessage = ({data}) => {
+    if(tableColumns.message(data))return
     if(data.type==='enableImageCopy'){imageCopyEnabled=true}
     else if(data.type==='writing'){
       root.classList.toggle('highlight-line',data.highlight)

@@ -211,6 +211,13 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
  min-height:28px;padding:4px 7px;background:var(--bg-code);border:1px solid transparent;font-size:12px;font-weight:500}
 #lmd-code-tools button:is(:hover,:focus-visible){background:var(--bg-hover);border-color:var(--border-divider)}
 #lmd-code-tools svg{width:14px;height:14px;flex:none}
+/* An actual control only for an editable live fence. The pseudo label remains
+   the portable read-only/preview fallback and reserves the original header. */
+#lmd-fence-language{position:fixed;z-index:16;display:inline-flex;align-items:center;height:24px;font:500 12px/20px var(--sans)}
+#lmd-fence-language>.lmd-code-rule{width:auto;height:24px;min-height:24px;padding:0 4px;
+ max-width:100%;background:var(--bg-code);color:var(--text-muted);border:1px solid transparent;text-align:left;font:inherit}
+#lmd-fence-language>.lmd-code-rule:is(:hover,[aria-expanded=true]){background:var(--bg-hover);color:var(--text-primary);border-color:var(--border-divider)}
+#lmd-fence-language>.lmd-code-custom{min-height:24px;height:24px;max-width:100%}
 .lmd-copy-buffer{position:fixed;top:0;left:-10000px}
 #lmd-zoom{width:min(92vw,1150px);max-height:90vh;padding:0;color:var(--text-primary);background:var(--bg-primary);border:1px solid var(--border-divider);border-radius:8px;overflow:hidden}
 #lmd-zoom::backdrop{background:#171715a6}#lmd-zoom header{display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--border-subtle);padding:8px 12px}

@@ -20,7 +20,7 @@ export function commitCodeLanguageDraft(){
   const field=document.activeElement
   if(field)pendingManual.get(field)?.()
 }
-function catalog(current:string){
+export function codeLanguageCatalog(current:string){
   const entries:Language[]=[],known=new Set<string>()
   function add(tag:string,label:string,group:string){
     if(!known.has(tag)){
@@ -45,15 +45,27 @@ function catalog(current:string){
   return entries
 }
 
-export function languagePicker(input:HTMLInputElement,target:HTMLElement){
+// Vditor replaces the property panel on navigation. Do not retain its detached
+// controls/catalog for the lifetime of every previously visited code block.
+const activeInputs=new WeakMap<HTMLElement,WeakRef<HTMLInputElement>>()
+export function syncNativeLanguagePicker(target:HTMLElement){
+  const input=activeInputs.get(target)?.deref()
+  if(input?.isConnected)input.dispatchEvent(new Event('localmd:language-label'))
+}
+type ExternalLanguagePicker={
+  choose:(tag:string)=>boolean
+  restore:()=>void
+  allowed:(tag:string)=>boolean
+}
+export function languagePicker(input:HTMLInputElement,target?:HTMLElement,external?:ExternalLanguagePicker){
   const wrap=input.parentElement!
   if(wrap.querySelector('button.lmd-code-rule'))return
-  input.value=[...target.querySelector(':scope > pre > code')?.classList??[]].find(x=>x.startsWith('language-'))?.slice(9)??input.value
+  input.value=[...target?.querySelector(':scope > pre > code')?.classList??[]].find(x=>x.startsWith('language-'))?.slice(9)??input.value
   wrap.dataset.lmdLanguagePicker='yes'
   const trigger=document.createElement('button')
   trigger.type='button';trigger.className='lmd-code-rule';trigger.setAttribute('aria-haspopup','listbox')
-  trigger.setAttribute('aria-expanded','false');trigger.setAttribute('aria-label','代码语言')
-  trigger.title='选择代码语言（Alt+Enter）'
+  trigger.setAttribute('aria-expanded','false');trigger.setAttribute('aria-label',external?'更改此代码块的语言':'代码语言')
+  trigger.title=external?'更改代码块语言':'选择代码语言（Alt+Enter）'
   const instance=++serial
   const name=document.createElement('span');name.id='lmd-code-language-value-'+instance
   trigger.setAttribute('aria-describedby',name.id);trigger.append(name)
@@ -81,11 +93,14 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
   let scope:AbortController|undefined
   let watch:MutationObserver|undefined
   function display(){
-    const now=input.value,all=catalog('')
+    const now=input.value
+    if(external){name.textContent=now||'纯文本';return}
+    const all=codeLanguageCatalog('')
     const best=all.find(x=>x.tag===now)??all.find(x=>x.tag===grammarFor(now.toLowerCase()))
     name.textContent=best?.label??now
     if(now)name.title=now;else name.removeAttribute('title')
   }
+  function restoreFocus(){if(external)external.restore();else if(trigger.isConnected)trigger.focus({preventScroll:true})}
   function close(restore=false){
     if(flyout.hidden)return
     flyout.hidden=true
@@ -93,7 +108,7 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
     search.removeAttribute('aria-activedescendant')
     scope?.abort();scope=undefined;watch?.disconnect();watch=undefined
     if(dismissOpen===close)dismissOpen=undefined
-    if(restore&&trigger.isConnected)trigger.focus({preventScroll:true})
+    if(restore)restoreFocus()
   }
   function place(){
     const box=trigger.getBoundingClientRect()
@@ -122,6 +137,11 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
     }
   }
   function choose(tag:string){
+    if(external){
+      close();input.hidden=true;restoreFocus()
+      if(tag!==input.value&&external.allowed(tag)&&external.choose(tag))input.value=tag
+      display();return
+    }
     close(true);input.hidden=true
     if(tag!==input.value){
       input.value=tag
@@ -131,7 +151,7 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
   }
   function render(){
     const query=search.value.trim().toLowerCase()
-    items=catalog(input.value).filter(x=>!query||x.keywords.includes(query))
+    items=codeLanguageCatalog(input.value).filter(x=>(!external||external.allowed(x.tag))&&(!query||x.keywords.includes(query)))
     if(query){
       const score=(x:Language)=>x.tag.toLowerCase()===query||x.label.toLowerCase()===query?0:
         x.tag.startsWith(query)||x.label.toLowerCase().startsWith(query)?1:2
@@ -172,9 +192,11 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
     for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
       if(!wrap.contains(e.target as Node))close()
     },{capture:true,signal:scope.signal})
-    const panel=wrap.parentElement!
-    watch=new MutationObserver(()=>{if(!wrap.isConnected||panel.style.display==='none')close()})
-    watch.observe(panel,{childList:true,attributes:true,attributeFilter:['style']})
+    if(!external){
+      const panel=wrap.parentElement!
+      watch=new MutationObserver(()=>{if(!wrap.isConnected||panel.style.display==='none')close()})
+      watch.observe(panel,{childList:true,attributes:true,attributeFilter:['style']})
+    }
   }
   trigger.addEventListener('click',()=>flyout.hidden?open():close(true))
   trigger.addEventListener('keydown',ev=>{
@@ -204,7 +226,7 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
     const tag=draft.value.trim()
     trigger.hidden=false;draft.hidden=true
     if(apply)choose(tag)
-    if(restore&&trigger.isConnected)trigger.focus({preventScroll:true})
+    if(restore)restoreFocus()
   }
   manual.addEventListener('click',()=>{
     close();draft.value=input.value;trigger.hidden=true;draft.hidden=false
@@ -219,6 +241,17 @@ export function languagePicker(input:HTMLInputElement,target:HTMLElement){
     finishManual(ev.key==='Enter',true)
     if(ev.altKey&&ev.key==='Enter')input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',altKey:true,cancelable:true}))
   })
+  if(target)activeInputs.set(target,new WeakRef(input))
+  input.addEventListener('localmd:language-label',()=>{
+    if(!target||!input.isConnected)return
+    input.value=[...target.querySelector(':scope > pre > code')?.classList??[]].find(x=>x.startsWith('language-'))?.slice(9)??''
+    display()
+  })
   input.addEventListener('input',display)
   display()
+  return {
+    setValue(tag:string){input.value=tag;display()},
+    reset(){close();draft.hidden=true;trigger.hidden=false},
+    reposition(){if(!flyout.hidden)place()},
+  }
 }

@@ -2,14 +2,15 @@ import {documentColumnLimit} from '../shared/documentWidth'
 import {updateStandaloneImages} from './standalone-images'
 import {documentHeadings,headingTitle,explicitHeadingId,installDocumentAnchors,revealHeading} from './document-anchors'
 import {bindCodeTools} from './code-tools'
+import type {HeaderLanguageWriter} from './code-header-language'
 import {OutlineDescriptorCache,type OutlineProjectionStamp,type OutlineDescriptor} from './outline-descriptor-cache'
 // All reader controls live outside Vditor's editable DOM. Neither toggling a
 // preference nor copying a code block is permitted to rewrite Markdown.
 import type {Mode} from './Editor'
 type Appearance = {legacyOrderedMarkers?:unknown;nestedOrderedMarkers?:unknown;reading?:boolean; theme?:string; fullWidth?:boolean; documentWidthPercent?:unknown; toolbar?:string; outlineOpen?:boolean; canSearch?:boolean;canExitMode?:boolean;accessNote?:string;canAccessCopy?:boolean;canTakeover?:boolean}
-export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined, projectionStamp:()=>OutlineProjectionStamp) {
+export function createPresentation(root:HTMLElement, getMode:()=>Mode, emit:(data:object)=>void, renderSource:(source:string)=>string|undefined, projectionStamp:()=>OutlineProjectionStamp, languageWriter?:HeaderLanguageWriter) {
   const html=document.documentElement
-  const codeTools=bindCodeTools(root)
+  const codeTools=bindCodeTools(root,languageWriter)
   const button=(label:string,fn:()=>void) => {
     const b=document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',fn); return b
   }

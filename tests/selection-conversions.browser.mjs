@@ -78,6 +78,8 @@ try{
   await match(after);await page.keyboard.press('Control+z');await match(before);await page.keyboard.press('Control+y');await match(after)
  }
  let count=0
+ const rowsOnly=process.argv.includes('--rows-only'),geometryOnly=process.argv.includes('--geometry-only')
+ if(!rowsOnly&&!geometryOnly){
  // All ten actions fit exactly two rows; the four direct conversion shortcuts
  // use the same revision-checked editing transaction (and one undo step).
  for(const mode of ['wysiwyg','ir','sv']){
@@ -317,6 +319,74 @@ try{
   assert.equal(await value(),md)
   console.log('PASS',++count,mode,'unsafe cross-block inline-code and link are disabled, basic toolbar still available')
  }
+
+ }
+ // A whole-row gesture may terminate on the list container or at the start
+ // of the next item. The inline command must target visible labels only.
+ if(!geometryOnly)for(const mode of ['wysiwyg','ir','sv']){
+  const pane=getPane(mode)
+  for(const family of ['bullet','ordered']){
+   console.log('RUN row actions',mode,family)
+   const tokens=family==='ordered'?['1. ','2. ','3. ']:['- ','- ','- ']
+   const make=rows=>rows.map((r,i)=>tokens[i]+r).join('\n')
+   const selectRows=async(first,last,md,from=0,to)=>{
+    if(mode==='sv'){
+     await pane.focus();await page.keyboard.press('Control+Home')
+     for(let i=0;i<first;i++)await page.keyboard.press('ArrowDown')
+     await page.keyboard.press('Home')
+     for(let i=0;i<tokens[first].length+from;i++)await page.keyboard.press('ArrowRight')
+     for(let i=first;i<last;i++)await page.keyboard.press('Shift+ArrowDown')
+     if(to===undefined)await page.keyboard.press('Shift+End')
+     else {const end=md.split('\n').slice(0,last).reduce((v,r)=>v+r.length+1,0)+tokens[last].length+to
+      for(let k=0;k<md.length&&await pane.evaluate(p=>p.selectionEnd)<end;k++)await page.keyboard.press('Shift+ArrowRight')
+      assert.equal(await pane.evaluate(p=>p.selectionEnd),end)}
+    }else{
+     await openSelection(pane.locator('li').nth(first),pane.locator('li').nth(last),from,to)
+    }
+    await toolbar.waitFor({state:'visible'})
+   }
+   for(const [name,marker] of [['bold','**'],['italic','*'],['strike','~~']]){
+    const md=make(['Alpha','Beta','Tail']);await mount(mode,md)
+    await selectRows(0,1,md,1,3)
+    const button=toolbar.locator('[data-format="'+name+'"]');assert.ok(await button.isEnabled(),mode+' '+family+' '+name)
+    await button.click();await checkUndo(md,make(['A'+marker+'lpha'+marker,marker+'Bet'+marker+'a','Tail']))
+    count++
+   }
+   const marked=make(['Before','**Marked**','After'])
+   await mount(mode,marked)
+   if(mode==='ir'){
+    // Entering an IR emphasis node reveals its source markers and changes the
+    // old coordinate. Select the now-settled rendered line using real keys.
+    await pane.locator('li').nth(1).click();await page.keyboard.press('Home');await page.keyboard.press('Shift+End')
+    await toolbar.waitFor({state:'visible'})
+   }else await selectRows(1,1,marked)
+   const clear=toolbar.locator('[data-quick-convert="clear"]');assert.ok(await clear.isEnabled(),mode+' '+family+' marked row clear')
+   await clear.click();await checkUndo(marked,make(['Before','Marked','After']));count++
+   const plain=make(['Before','Middle','After'])
+   await mount(mode,plain)
+   if(mode==='sv'){
+    await pane.focus();await page.keyboard.press('Control+Home');await page.keyboard.press('ArrowDown');await page.keyboard.press('Home')
+    await page.keyboard.press('Shift+ArrowDown');await toolbar.waitFor({state:'visible'})
+    assert.equal(await pane.evaluate(p=>p.value.slice(p.selectionStart,p.selectionEnd)),tokens[1]+'Middle\n')
+   }else{
+    const point=await textPoint(pane.locator('li').nth(1),false,2)
+    await page.mouse.click(point.x,point.y,{clickCount:3})
+    await toolbar.waitFor({state:'visible'})
+    assert.equal((await pane.evaluate(()=>getSelection().toString())).trim(),'Middle','native full-row selection')
+   }
+   assert.ok(await toolbar.locator('[data-format="link"]').isEnabled(),mode+' '+family+' row link')
+   await toolbar.locator('[data-format="link"]').click()
+   if(mode==='wysiwyg'){const dest=frame.getByRole('textbox',{name:'\u94fe\u63a5\u5730\u5740'});await dest.waitFor();await dest.fill('https://example.invalid/row');await dest.press('Enter')}
+   else if(mode==='ir')await page.keyboard.insertText('example.invalid/row')
+   else{await page.keyboard.press('End');await page.keyboard.press('ArrowLeft');await page.keyboard.insertText('example.invalid/row')}
+   await match(make(['Before','[Middle](https://example.invalid/row)','After']));count++
+   await mount(mode,plain);await selectRows(1,1,plain)
+   assert.ok(await clear.isEnabled(),mode+' '+family+' plain full row can exit the list')
+   await clear.click();await checkUndo(plain,tokens[0]+'Before\n\nMiddle\n\n'+tokens[2]+'After');count++
+  }
+  console.log('PASS',mode,'ordered/unordered row links, per-item marks and scoped clearing')
+ }
+ if(!rowsOnly&&!geometryOnly){
  // Pointer selection opens only upon completion, settings take effect
  // immediately, keyboard commands preserve selection, and viewport fits.
  for(const mode of ['wysiwyg','ir','sv']){
@@ -408,6 +478,8 @@ try{
   assert.equal(await value(),md)
   console.log('PASS',++count,mode,'vertical type row + two compact icon rows, right-adjacent menu, narrow vertical fallback')
  }
+ }
+ if(!rowsOnly){
  // Compare geometric anchors for real forward/reverse short selection and
  // a full multiline selection, without editing the document.
  for(const mode of ['wysiwyg','ir']){
@@ -428,7 +500,7 @@ try{
   await page.keyboard.press('Escape');await page.mouse.click(...Object.values(await textPoint(last,false,0)))
   await openSelection(first,last,0,20);await toolbar.waitFor({state:'visible'})
   const multi=await measure()
-  assert.equal(multi.side,'right');assert.ok(multi.dx>=15&&multi.topDelta<=1)
+  assert.equal(multi.side,'right');assert.ok(multi.dx>=15&&multi.topDelta<=1,mode+' '+JSON.stringify(multi))
   assert.equal(await value(),md)
   console.log('PASS',++count,mode,'short right-bottom, reversed selection and multi-line side anchor')
  }
@@ -454,5 +526,7 @@ try{
  await page.keyboard.press('Escape');assert.equal(await toolbar.isVisible(),false)
  assert.equal(await value(),'Alpha **Beta** Gamma')
  console.log('PASS',++count,'dark palette, real bold state, blue active icon, unchanged source')
+ }
  assert.deepEqual(errors,[])
+ console.log('PASS',count,'selection groups')
 }finally{await browser.close()}

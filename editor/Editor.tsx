@@ -1,3 +1,4 @@
+import {tableWidthKey,validWidths,type TableWidthMap} from '../src/table-widths'
 import {websiteAddress} from '../shared/websiteAddress'
 import {imageCopyHost,imageCopyFailed} from './image-copy'
 import type {NestedOrderedMarkers} from '../shared/listMarkerStyle'
@@ -22,6 +23,8 @@ export interface EditorAppearance {
   outlineOpen?: boolean
 }
 export interface EditorProps extends EditorAppearance {
+  loadTableWidths?:()=>Promise<TableWidthMap>
+  saveTableWidths?:(key:string,widths:number[]|null,domain:string,seq:number)=>Promise<unknown>
   onCopyIntent?:()=>void
   onOutlineToggle?: (open: boolean) => void
   onSearch?: () => void
@@ -305,6 +308,7 @@ function IsolatedEditor(props: EditorProps) {
       if (data?.type === 'hello' && data.challenge === challenge) {
         port.current = client
         client.postMessage({type:'enableImageCopy'})
+        if(current.loadTableWidths)client.postMessage({type:'tableWidthSupport'})
         writingOptions()
         client.postMessage(appearance(current))
         client.postMessage({type:'headingBaseline',...current.headingBaseline})
@@ -319,6 +323,25 @@ function IsolatedEditor(props: EditorProps) {
       if (port.current !== client) return
       if(imageCopy.command(data,current.docId))return
       switch (data?.type) {
+        case 'tableWidthsLoad': {
+          if(!current.loadTableWidths)return
+          try{
+            const widths=await current.loadTableWidths()
+            if(port.current===client&&generation===connection.current)client.postMessage({type:'tableWidthsLoaded',widths})
+          }catch{if(port.current===client)client.postMessage({type:'tableWidthsLoadFailed'})}
+          return
+        }
+        case 'tableWidthsSave': {
+          const {key,widths,domain,seq,id}=data
+          if(!Number.isSafeInteger(id)||typeof key!=='string'||!tableWidthKey.test(key)||!(widths===null||validWidths(widths)))return
+          let ok=false
+          try{
+            if(current.readOnly||current.reading||holdRef.current||!current.saveTableWidths)throw Error('当前文档不可调整列宽')
+            await current.saveTableWidths(key,widths,domain,seq);ok=true
+          }catch(e){if(port.current===client)current.onError(e instanceof Error?e.message:'表格列宽未保存')}
+          if(port.current===client&&generation===connection.current)client.postMessage({type:'tableWidthsSaved',id,ok})
+          return
+        }
         case 'copyIntent': {
           const domain=current.getHistorySnapshot?.().domain??current.history?.domain
           if(frameRef.current?.contentWindow===target&&typeof data.domain==='string'&&data.domain===domain)

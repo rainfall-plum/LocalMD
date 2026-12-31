@@ -8,6 +8,7 @@ import type {ServerResponse} from 'node:http'
 import {readFileSync} from 'node:fs'
 import path from 'node:path'
 import {z} from 'zod'
+import {tableWidthKey,validWidths} from './table-widths.js'
 import {Storage} from './storage.js'
 import {Leases,fail,secret} from './leases.js'
 import {Diagrams,archiveImage,inspectImageForArchive} from './media.js'
@@ -156,6 +157,14 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
       if(data.action!=='release')await files.editablePathFor(id)
       return locks.update(id,req.cookies[cookieName]!,data)
     })
+  })
+  app.get<Doc>(doc+'/table-widths',async req=>files.tableWidths(req.params.id))
+  app.put<Doc>(doc+'/table-widths',{bodyLimit:2048},async req=>{
+    const id=req.params.id,session=req.cookies[cookieName]!
+    const data=z.strictObject({tableKey:z.string().regex(tableWidthKey),widths:z.custom<number[]>(validWidths).nullable(),
+      token:key,epoch:z.number().int().positive()}).parse(req.body)
+    const valid=()=>{locks.check(id,session,data.token,data.epoch)}
+    return locks.run(id,async()=>{valid();await files.setTableWidths(id,data.tableKey,data.widths,valid);return {ok:true}})
   })
   app.put<Doc>(doc+'/edit-protection',async req=>{
     const id=req.params.id,session=req.cookies[cookieName]!

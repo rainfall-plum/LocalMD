@@ -2,7 +2,7 @@
 import {createRequire} from 'node:module'
 import {describe,it,expect} from 'vitest'
 import {buildBlockModel} from '../editor/block-model'
-import {selectionConversions,selectionBlockTypes,proveSelectionFoldProjection,selectionClearFormat} from '../editor/selection-conversion'
+import {selectionConversions,selectionBlockTypes,proveSelectionFoldProjection,selectionClearFormat,prepareInlineRows,planRowFormatting,planPlainListExit,type RowAction} from '../editor/selection-conversion'
 const req=createRequire(import.meta.url);req('vditor/dist/js/lute/lute.min.js')
 const lute=(globalThis as unknown as {Lute:{New:()=>{RenderJSON:(s:string)=>string}}}).Lute.New()
 const render=(s:string)=>lute.RenderJSON(s)
@@ -149,5 +149,72 @@ describe('lazy selection proof contract',()=>{
   expect(extra.every(c=>c.id==='heading'||c.id==='fence')).toBe(true)
   expect(byId([...quick,...extra])).toEqual(byId(all))
   expect(selectionBlockTypes(parsed.model,pick,render,[...quick,...extra])).toEqual(selectionBlockTypes(parsed.model,pick,render,all))
+ })
+})
+
+describe('list row formatting preserves Markdown structure',()=>{
+ const run=(src:string,a:number,b:number,cmd:RowAction,exit=false)=>{
+  const m=buildBlockModel(src,5,render);if(!m.ok)return
+  const rows=prepareInlineRows(m.model,{start:a,end:b});if(!rows)return
+  return (exit?planPlainListExit(m.model,rows,render):planRowFormatting(m.model,rows,cmd,render))?.expectedText
+ }
+ it.each([['bold','**'],['italic','*'],['strike','~~']] as const)('formats multiple selected labels once: %s',(cmd,mark)=>{
+  const src='1. Before\n2. First\n3. Second\n4. After'
+  expect(run(src,src.indexOf('First')+1,src.indexOf('Second')+3,cmd)).toBe(
+   '1. Before\n2. F'+mark+'irst'+mark+'\n3. '+mark+'Sec'+mark+'ond\n4. After')
+ })
+ it('removes only the selected format, preserving other formats and parentage',()=>{
+  const src='- **One**\n  - **Two**\n- preserve'
+  expect(run(src,0,src.indexOf('\n- preserve'),'bold')).toBe('- One\n  - Two\n- preserve')
+ })
+ it('preserves existing inline marks when marking multiple list labels',()=>{
+  const src='- *Hot* tip\n- next'
+  expect(run(src,0,src.length,'bold')).toBe('- ***Hot* tip**\n- **next**')
+ })
+ it('clears an entire formatted OL item, leaving numbers and descendants alone',()=>{
+  const src='3. Before\n4. **Item**\n   - Kid\n5. Tail'
+  expect(run(src,src.indexOf('4. '),src.indexOf('\n   -'),'clear')).toBe(src.replace('**Item**','Item'))
+ })
+ it('can exit a single completely selected unformatted root LI without renumbering neighbours',()=>{
+  const src='1. A\n2. B\n3. C'
+  expect(run(src,src.indexOf('B'),src.indexOf('B')+1,'clear',true)).toBe('1. A\n\nB\n\n3. C')
+  expect(run('- Parent\n  - Child\n- Tail',2,8,'clear',true)).toBeUndefined()
+  expect(run('- plain',2,4,'clear',true)).toBeUndefined()
+ })
+ it('retains check states and avoids placing formatting before the mandatory checkbox gap',()=>{
+  const src='- [x] first\n- [ ] next'
+  expect(run(src,0,src.length,'italic')).toBe('- [x] *first*\n- [ ] *next*')
+ })
+ it('rejects a selection that silently omits unrelated unsupported contents',()=>{
+  const src='- Alpha\n- ![picture](x)\n- Gamma'
+  expect(run(src,0,src.length,'italic')).toBeUndefined()
+ })
+})
+
+// Validate the lightweight menu pass against the authoritative click and
+// instrument the actual Lute entry. A long unrelated page must never be
+// reparsed just to decide the three mark buttons for two adjacent items.
+describe('inline row picker performance contract',()=>{
+ it('proves only the selected labels for menu previews and the entire source on execution',()=>{
+  const src='PERF_START\n\n'+Array.from({length:160},(_,i)=>'- sample '+i).join('\n')+'\n\nPERF_END'
+  const model=buildBlockModel(src,8,render);if(!model.ok)throw Error(model.reason)
+  const from=src.indexOf('sample 75'),end=src.indexOf('sample 76')+9
+  const rows=prepareInlineRows(model.model,{start:from,end});if(!rows)throw Error('missing labels')
+  for(const cmd of ['bold','italic','strike'] as const){
+   const parsed:string[]=[],probe=(s:string)=>{parsed.push(s);return render(s)}
+   const local=planRowFormatting(model.model,rows,cmd,probe,true)
+   expect(local?.expectedText).toBeTruthy()
+   expect(parsed.length).toBe(1);expect(parsed[0].length).toBeLessThan(64)
+   expect(parsed[0]).not.toContain('PERF_')
+   const full=planRowFormatting(model.model,rows,cmd,probe)
+   expect(full?.expectedText).toBe(local?.expectedText)
+   expect(parsed[1]).toContain('PERF_START');expect(parsed[1]).toContain('PERF_END')
+  }
+ })
+ it.each(['- [x] first\n- [ ] next','- *Hot* tip\n- next','1. **One**\n2. **Two**'])('matches full AST for each offered verified label operation: %s',src=>{
+  const m=buildBlockModel(src,4,render);if(!m.ok)throw Error(m.reason)
+  const rows=prepareInlineRows(m.model,{start:0,end:src.length});if(!rows)throw Error('bad rows')
+  for(const action of ['bold','italic','strike','clear'] as const)
+   expect(planRowFormatting(m.model,rows,action,render,true)?.expectedText).toBe(planRowFormatting(m.model,rows,action,render)?.expectedText)
  })
 })

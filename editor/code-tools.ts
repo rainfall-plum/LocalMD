@@ -1,3 +1,4 @@
+import {headerLanguageControl,type HeaderLanguageWriter} from './code-header-language'
 // The copy action belongs to a logical fence, not to the transient highlighted
 // PRE. Keep all control DOM outside Vditor's source/projection/undo trees.
 const sourceSelector=':scope > :is(.vditor-wysiwyg__pre,.vditor-ir__marker--pre) > code'
@@ -12,7 +13,7 @@ const visible=(el:HTMLElement|null):el is HTMLElement=>{
 }
 const elementOf=(node:Node|null|undefined)=>node instanceof Element?node:node?.parentElement
 
-export function bindCodeTools(root:HTMLElement){
+export function bindCodeTools(root:HTMLElement,languageWriter?:HeaderLanguageWriter){
   const tools=document.createElement('div');tools.id='lmd-code-tools';tools.hidden=true
   const copy=document.createElement('button');copy.type='button';copy.title='复制代码'
   const icon=document.createElementNS('http://www.w3.org/2000/svg','svg')
@@ -22,6 +23,7 @@ export function bindCodeTools(root:HTMLElement){
   icon.append(path)
   const caption=document.createElement('span');caption.textContent='复制'
   copy.append(icon,caption);tools.append(copy);document.body.append(tools)
+  const language=headerLanguageControl(languageWriter,excludedLanguages,refresh)
   let current:HTMLElement|undefined
   let pointer:{x:number;y:number}|undefined
   let frame=0,feedback=0,copying=false
@@ -60,13 +62,13 @@ export function bindCodeTools(root:HTMLElement){
     return owner
   }
   function clearFeedback(){clearTimeout(feedback);feedback=0;caption.textContent='复制'}
-  function hide(){if(current)clearFeedback();current=undefined;tools.hidden=true}
+  function hide(){if(current)clearFeedback();current=undefined;tools.hidden=true;language.hide()}
   function update(){
     frame=0
     if(copying)return
     const hit=pointer&&document.elementFromPoint(pointer.x,pointer.y)
-    const hovered=hit&&tools.contains(hit)?current:fence(hit)
-    const owner=hovered||(tools.contains(document.activeElement)?current:undefined)||focused()
+    const hovered=hit&&(tools.contains(hit)||language.label.contains(hit))?current:fence(hit)
+    const owner=(language.focused()?current:undefined)||hovered||(tools.contains(document.activeElement)?current:undefined)||focused()
     const active=owner&&surfaces(owner)
     if(!owner||!active)return hide()
     const box=active.body.getBoundingClientRect()
@@ -83,6 +85,7 @@ export function bindCodeTools(root:HTMLElement){
     tools.hidden=false
     tools.style.left=Math.max(left+4,right-tools.offsetWidth-8)+'px'
     tools.style.top=top+'px'
+    language.show(owner,active.body,box,left,right)
   }
   function refresh(){if(!frame)frame=requestAnimationFrame(update)}
   function reset(){pointer=undefined;cancelAnimationFrame(frame);frame=0;hide()}

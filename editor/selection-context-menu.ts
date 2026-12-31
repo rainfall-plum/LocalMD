@@ -3,10 +3,11 @@
 // Browser context menus and native ClipboardEvent handling are untouched.
 import {buildBlockModel,blockWitnesses,type BlockModel} from './block-model'
 import {mapListSource} from './list-item-move'
-import {selectionBlockTypes,selectionConversions,selectionClearFormat,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,selectionClearFormat,prepareInlineRows,planRowFormatting,planPlainListExit,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
 import type {BlockControlsOwner} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
+import {avoidSelectionObstacle,type SelectionObstacle} from './selection-obstacle'
 type Host=BlockControlsOwner&{canNativeFormat:(name:string)=>boolean}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
@@ -207,6 +208,75 @@ function nativeSafe(s:Selected,name:NativeFormat,mode:Owner['mode']){
  return topBlock(s,s.startNode)!==topBlock(s,s.endNode)||s.startNode===s.endNode||
   !frag.querySelector('.vditor-ir__node,strong,b,em,i,s,strike,del,a,code,.vditor-ir__marker,br')
 }
+
+// Chromium may leave an endpoint on LI/UL, the next line at offset zero,
+// or an IR marker. For inline commands compare the actual selected visible
+// text nodes; never mistake those structural endpoints for a second label.
+function inlineRange(s:Extract<Selected,{range:Range}>){
+ const range=s.range,doc=s.pane.ownerDocument,common=range.commonAncestorContainer
+ const ignored='.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable=false]'
+ const denied='pre,[data-type="code-block"],img,textarea,br,[contenteditable=false]:not(input)'
+ const inProtectedChild=(node:Node)=>{const el=parent(node)?.closest(denied);return !!el&&el!==s.pane&&s.pane.contains(el)}
+ if(inProtectedChild(s.startNode)||inProtectedChild(s.endNode))return
+ if(common instanceof Element&&range.cloneContents().querySelector(denied))return
+ const walker=doc.createTreeWalker(common,NodeFilter.SHOW_TEXT)
+ walker.currentNode=range.startContainer
+ let n:Node|null=range.startContainer
+ const leaves:{node:Text;a:number;b:number}[]=[]
+ for(let steps=0;n&&steps++<2048;n=walker.nextNode()){
+  if(n instanceof Text){
+   if(range.comparePoint(n,0)>0)break
+   if(!range.intersectsNode(n)||n.parentElement?.closest(ignored))continue
+   let a=n===s.startNode?s.startOffset:0,b=n===s.endNode?s.endOffset:n.length
+   while(a<b&&/[\u200b\r\n]/.test(n.data[a]))a++
+   while(b>a&&/[\u200b\r\n]/.test(n.data[b-1]))b--
+   if(b>a)leaves.push({node:n,a,b})
+  }
+  if(n===range.endContainer&&n instanceof Text)break
+ }
+ const first=leaves[0],last=leaves.at(-1)
+ if(!first||!last)return
+ const r=range.cloneRange();r.setStart(first.node,first.a);r.setEnd(last.node,last.b)
+ // If the traversal budget ended early or a meaningful boundary was omitted,
+ // reject instead of silently applying the format to a shorter selection.
+ const visible=leaves.map(v=>v.node.data.slice(v.a,v.b)).join('').replace(/[\u200b\r\n]/g,'')
+ if(visible!==selectedText(range))return
+ return {leaves,selection:{...s,range:r,startNode:first.node,endNode:last.node,startOffset:first.a,endOffset:last.b}}
+}
+function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof inlineRange>,m:BlockModel,host:Host):InlineRowPick[]|undefined{
+ if(!hit)return
+ const groups:{el:Element;first:typeof hit.leaves[number];last:typeof hit.leaves[number]}[]=[]
+ for(const leaf of hit.leaves){
+  const el=leaf.node.parentElement?.closest('p,li')
+  if(!el||!s.pane.contains(el))return
+  // A loose list's label paragraph still belongs to the list item, not
+  // to a standalone top-level paragraph with the same spelling.
+  const li=el.closest('li'),owner=li??el
+  if(groups.at(-1)?.el===owner)groups.at(-1)!.last=leaf
+  else groups.push({el:owner,first:leaf,last:leaf})
+  if(groups.length>128)return
+ }
+ const roots=new Map<Element,{index:number;items:Element[]}>(),out:InlineRowPick[]=[]
+ for(const {el,first,last} of groups){
+  const top=topBlock(s,el);if(!top)return
+  let rec=roots.get(top)
+  if(!rec){
+   const index=host.index(top,m);if(index===undefined)return
+   rec={index,items:top.matches('ul,ol')?Array.from(top.querySelectorAll('li')):[]};roots.set(top,rec)
+  }
+  const item=el.matches('li')?rec.items.indexOf(el):-1
+  if(item<0&&!(top===el&&el.matches('p')))return
+  const label=el.firstElementChild?.matches('p')?el.firstElementChild:el
+  const whole=document.createRange();whole.selectNodeContents(label)
+  if(label===el&&item>=0){const child=Array.from(el.children).find(c=>c.matches('ul,ol,blockquote,pre,div,table'));if(child)whole.setEndBefore(child)}
+  if(whole.comparePoint(first.node,first.a)!==0||whole.comparePoint(last.node,last.b)!==0)return
+  const pre=whole.cloneRange();pre.setEnd(first.node,first.a)
+  const tail=whole.cloneRange();tail.setEnd(last.node,last.b)
+  const observed=selectedText(whole)
+  out.push({index:rec.index,item,start:selectedText(pre).length,end:selectedText(tail).length,observed})
+ }
+ return out
+}
 function blockName(s:Selected,model?:BlockModel,pick?:Pick){
  if(!('range' in s)){
   if(!model||!pick)return '源码'
@@ -273,7 +343,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  types.className='lmd-selection-types';types.id='lmd-selection-types';types.hidden=true;types.setAttribute('role','menu');types.setAttribute('aria-label','转换选中内容')
  document.body.append(toolbar,types)
  type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[];types?:Conversion[]}
- let cache:{live:Owner;model:BlockModel|undefined;last?:Proof}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
+ let cache:{live:Owner;model:BlockModel|undefined;last?:Proof;inlineKey?:string;inlinePlans?:Map<RowAction,ReturnType<typeof planRowFormatting>>}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
  let enabled=true,selected:Selected|undefined,owner:Owner|undefined,timer=0,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
  let typeButton:HTMLButtonElement|undefined
  let frame=0
@@ -281,8 +351,39 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // must not be rebuilt (or the Markdown sampled) for each wheel event.
  let sourceLayout:{width:number;x:number;y:number;rects:Bounds[]}|undefined
  let clipAncestors:{el:HTMLElement;x:boolean;y:boolean}[]=[]
+ // Observe only the reused WYS property panel, only during a live selection.
+ // Vditor can finish positioning it after the selection palette opens.
+ let propertyPanel:HTMLElement|null=null,propertyObstacle:SelectionObstacle|undefined
+ let selectionBox:{left:number;right:number;top:number;bottom:number}|undefined
+ const panelChanges=new MutationObserver(()=>scheduleLayout()),panelSize=new ResizeObserver(()=>scheduleLayout())
+ function forgetPanel(){
+  panelChanges.disconnect();panelSize.disconnect()
+  propertyPanel=null;propertyObstacle=undefined;selectionBox=undefined
+ }
+ function nativeObstacle():SelectionObstacle|undefined{
+  const panel=propertyPanel
+  if(!panel?.isConnected||!panel.hasAttribute('data-lmd-anchor')||panel.hasAttribute('data-lmd-outside')||panel.style.display!=='block')return
+  const box=panel.getBoundingClientRect()
+  if(!box.width||!box.height)return
+  // Reserve the whole short strip. A table form can consume most of the
+  // viewport: its two move buttons are soft obstacles, not the whole card.
+  if(panel.hasAttribute('data-lmd-action-strip'))return {box,soft:false}
+  const up=panel.querySelector<HTMLElement>(':scope > button[data-type=up]'),down=panel.querySelector<HTMLElement>(':scope > button[data-type=down]')
+  if(!up&&!down)return
+  if(!panel.querySelector(':scope > .lmd-table-dimensions')&&box.height<=150)return {box,soft:false}
+  const moves=[up,down].flatMap(b=>b?[b.getBoundingClientRect()]:[]).filter(r=>r.width&&r.height)
+  if(!moves.length)return
+  const bounds={left:Math.max(box.left,Math.min(...moves.map(r=>r.left))),right:Math.min(box.right,Math.max(...moves.map(r=>r.right))),top:Math.max(box.top,Math.min(...moves.map(r=>r.top))),bottom:Math.min(box.bottom,Math.max(...moves.map(r=>r.bottom)))}
+  if(bounds.left<bounds.right&&bounds.top<bounds.bottom)return {box:bounds,soft:true}
+ }
  function startGeometry(pane:HTMLElement){
   clipAncestors=[]
+  const wys=pane.parentElement
+  propertyPanel=wys?.matches('.vditor-wysiwyg')?wys.querySelector<HTMLElement>(':scope > .vditor-panel--none'):null
+  if(propertyPanel){
+   panelChanges.observe(propertyPanel,{childList:true,attributes:true,attributeFilter:['style','data-lmd-outside','data-lmd-anchor','data-lmd-action-strip']})
+   panelSize.observe(propertyPanel)
+  }
   for(let el=pane.parentElement;el&&el!==document.documentElement;el=el.parentElement){
    const css=getComputedStyle(el),x=css.overflowX!=='visible',y=css.overflowY!=='visible'
    if(x||y)clipAncestors.push({el,x,y})
@@ -290,14 +391,14 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
  function closeType(){owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false')}
- function close(){cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';clearTimeout(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
+ function close(){forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';clearTimeout(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
  function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
  function fresh(saved:Owner|undefined){
   if(!saved||!host.current())return false
   const live=host.sample()
   return !!live&&live.source===saved.source&&live.revision===saved.revision&&live.mode===saved.mode&&live.epoch===saved.epoch&&live.domain===saved.domain&&live.pane===saved.pane
  }
- function selectionProof(s:Selected){
+ function selectionProof(s:Selected,gestureHost:Host){
   const live=host.sample()
   if(!live||live.pane!==s.pane||selected!==s||!valid(s))return
   viewOwner=live
@@ -306,7 +407,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    cache={live,model:tested.ok?tested.model:undefined}
   }
   const model=cache.model;if(!model)return
-  const pick='range' in s?richPick(live,model,host,s.range):{start:s.start,end:s.end}
+  const pick='range' in s?richPick(live,model,gestureHost,s.range):{start:s.start,end:s.end}
   if(!pick)return
   // Cache at most one exact Markdown pick per document revision. Remap the
   // DOM endpoints on every gesture; never reuse a native Range or permissions.
@@ -321,12 +422,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   close()
   if(!saved||!fresh(saved)||!host.apply(saved,command.plan,command.id==='fold'?'selected-fold':'selected-content'))host.notice('未更改原文：请重新选择内容，或在分屏源码中操作。')
  }
- function inline(){
+ function inline(adjusted?:Selected){
   const s=selected
   if(!valid(s)||!s){close();return}
   const command=proof?.base.find(c=>c.id==='inline')
   owner=proof?.live
-  if(command)choose(command);else format('inline-code')
+  if(command)choose(command);else format('inline-code',adjusted)
  }
  function copy(){
   const s=selected
@@ -340,18 +441,19 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const native=root.querySelector<HTMLButtonElement>('.vditor-toolbar button[data-type="'+name+'"]')
   return !!native&&!native.disabled&&!native.classList.contains('vditor-menu--disabled')&&nativeSafe(s,name,mode)&&host.canNativeFormat(name)
  }
- function format(name:NativeFormat){
+ function format(name:NativeFormat,adjusted?:Selected){
   const s=selected
   if(!valid(s)||!s){close();return}
   const native=root.querySelector<HTMLButtonElement>('.vditor-toolbar button[data-type="'+name+'"]')
   const live=host.sample()
   if(!live||live.pane!==s.pane||selected!==s||!valid(s)){close();return}
-  if(!native||!nativeAvailable(s,name,live.mode)){
+  const target=adjusted??s
+  if(!belongs(target)||!native||!nativeAvailable(target,name,live.mode)){
    host.notice('当前选区无法安全执行此操作，原文未修改。请缩小选区或切到分屏源码。');close();return
   }
-  const active=!!markAt(s,name)
+  const active=!!markAt(target,name)
   close()
-  if(!restore(s)||!host.current())return
+  if(!restore(target)||!host.current())return
   native.classList.toggle('vditor-menu--current',active)
   // Reuse the existing Vditor toolbar and LocalMD's cross-format, history,
   // permission, and link-popover handlers; do not reconstruct DOM content.
@@ -377,10 +479,23 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const w=types.offsetWidth,h=types.offsetHeight
   const right=box.right+gap,left=box.left-gap-w
   if(right+w<=innerWidth-inset||left>=inset){
-   const side=right+w<=innerWidth-inset?'right':'left'
-   types.dataset.side=side
-   types.style.left=(side==='right'?right:left)+'px'
-   types.style.top=clamp((row.top+row.bottom-h)/2,inset,innerHeight-inset-h)+'px'
+   const sides=(['right','left'] as const).filter(s=>s==='right'?right+w<=innerWidth-inset:left>=inset)
+   const y=clamp((row.top+row.bottom-h)/2,inset,innerHeight-inset-h)
+   let side=sides[0],x=side==='right'?right:left,top=y
+   if(propertyObstacle){
+    const o=propertyObstacle.box
+    // Keep this column attached to its trigger. Nudge vertically first;
+    // switch sides only for a compact panel when the alternative fits.
+    for(const s of sides){
+     const sx=s==='right'?right:left
+     const p=avoidSelectionObstacle({x:sx,y},{w,h},{left:sx,right:sx+w,top:Math.max(inset,row.top-h+4),bottom:Math.min(innerHeight-inset,row.bottom+h-4)},selectionBox,propertyObstacle)
+     if(p.x+w<=o.left-6||p.x>=o.right+6||p.y+h<=o.top-6||p.y>=o.bottom+6){
+      if(s!==sides[0]&&propertyObstacle.soft)break
+      side=s;x=p.x;top=p.y;break
+     }
+    }
+   }
+   types.dataset.side=side;types.style.left=x+'px';types.style.top=top+'px'
    return
   }
   // A narrow viewport may not fit both columns. Keep them together without
@@ -471,9 +586,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   else if(left>=inset){x=left;y=top-12;side='left'}
   else if(top-minY>=innerHeight-bottom){y=above;side='above'}
   else{y=below;side='below'}
+  selectionBox={left:minX,right:maxX,top,bottom}
+  propertyObstacle=nativeObstacle()
+  const p=avoidSelectionObstacle({x:clamp(x,inset,maxLeft),y:clamp(y,minY,maxY)},{w,h},
+   {left:inset,right:maxLeft+w,top:minY,bottom:maxY+h},selectionBox,propertyObstacle,wide&&(side==='left'||side==='right')?side:undefined)
   toolbar.dataset.side=side
-  toolbar.style.left=clamp(x,inset,maxLeft)+'px'
-  toolbar.style.top=clamp(y,minY,maxY)+'px';return true
+  toolbar.style.left=p.x+'px';toolbar.style.top=p.y+'px';return true
  }
  // Only a layout pass: never flush input, rebuild proof, apply a command,
  // change focus or restore the selection in response to scrolling.
@@ -494,7 +612,11 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!s||!('range' in s?selectedText(s.range):s.value.slice(s.start,s.end)).trim())return close()
   if(selected&&valid(selected)&&liveSelection(selected)&&!toolbar.hidden)return
   close();selected=s;point=lastPoint
-  try{proof=selectionProof(s)}catch{}
+  // During a settled gesture a root may own both endpoints and several
+  // list items. Do not serialize the same root once per label or control.
+  const indices=new Map<Element,number|undefined>()
+  const gestureHost:Host={...host,index(n,m){if(!indices.has(n))indices.set(n,host.index(n,m));return indices.get(n)}}
+  try{proof=selectionProof(s,gestureHost)}catch{}
   if(selected!==s||!valid(s))return close()
   // Maintain a consistent, compact tool order even when some operations
   // do not apply. The current selection (not a stale toolbar icon) is the
@@ -514,17 +636,63 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   typeButton.append(title,arrow)
   typeButton.setAttribute('aria-haspopup','menu');typeButton.setAttribute('aria-expanded','false');typeButton.setAttribute('aria-controls',types.id)
   toolbar.append(actions)
-  for(const name of ['bold','italic','strike','link'] as const){
-   const available=!!viewOwner&&nativeAvailable(s,name,viewOwner.mode)
-   const b=btn(formatLabels[name],glyph(name),()=>format(name),available);b.dataset.format=name
-   if(name!=='link')b.setAttribute('aria-pressed',String(!!markAt(s,name)))
+  const saved=cache
+  let rowParts:ReturnType<typeof prepareInlineRows>,adjusted=s
+  try{
+   const m=saved?.model
+   if('range' in s){
+    const sameText=s.startNode===s.endNode&&s.startNode instanceof Text
+    const hit=(!sameText||parent(s.startNode)?.closest('li'))?inlineRange(s):undefined
+    adjusted=hit?.selection??s
+    const start=parent(hit?.selection.startNode??s.startNode)
+    const needsRows=!!start?.closest('li')||!!('range' in adjusted&&parent(adjusted.endNode)?.closest('li'))||
+      topBlock(s,s.startNode)!==topBlock(s,s.endNode)
+    if(m&&needsRows){
+     const picks=richRowPicks(s,hit,m,gestureHost)
+     if(picks)rowParts=prepareInlineRows(m,picks)
+    }
+   }else if(m&&m.blocks.some(b=>b.start<s.end&&b.end>s.start&&b.type==='NodeList')){
+    rowParts=prepareInlineRows(m,{start:s.start,end:s.end})
+    // Home+Shift+Down in source can include the numeric marker and trailing
+    // EOL. Scope native inline tools to the exact plain label, not the marker.
+    const part=rowParts?.length===1?rowParts[0]:undefined
+    if(part&&part.item>=0&&m.source.slice(part.row.from,part.row.to)===part.row.visible)
+     adjusted={...s,start:part.row.from+part.a,end:part.row.from+part.b}
+   }
+  }catch{/* preserve native safe commands if source ownership cannot be proved */}
+  const rowPlans=new Map<RowAction,ReturnType<typeof planRowFormatting>>()
+  const rowPlan=(name:RowAction)=>{
+   if(!rowPlans.has(name)&&rowParts&&saved?.model){
+    const key=JSON.stringify(rowParts.map(p=>[p.index,p.item,p.a,p.b]))
+    if(saved.inlineKey!==key){saved.inlineKey=key;saved.inlinePlans=new Map()}
+    const ready=saved.inlinePlans!
+    if(!ready.has(name))ready.set(name,planRowFormatting(saved.model,rowParts,name,saved.live.render,true)??
+     (name==='clear'?planPlainListExit(saved.model,rowParts,saved.live.render,true):undefined))
+    rowPlans.set(name,ready.get(name))
+   }
+   return rowPlans.get(name)
   }
-  const codeAvailable=!!proof?.base.some(c=>c.id==='inline')||!!viewOwner&&nativeAvailable(s,'inline-code',viewOwner.mode)
-  const code=btn('转为行内代码',glyph('inline-code'),inline,codeAvailable);code.dataset.convert='inline'
+  // Use one source transaction for multiple list labels: toggling one native
+  // Selection can otherwise concatenate siblings or copy visible IR markers.
+  const segmented=!!rowParts&&rowParts.length>1
+  const runRow=(plan:NonNullable<ReturnType<typeof planRowFormatting>>,action:RowAction)=>{
+   if(!saved?.model||!rowParts||cache!==saved||!valid(selected))return close()
+   const owner=saved.live;close()
+   if(!fresh(owner))return
+   const full=planRowFormatting(saved.model,rowParts,action,owner.render)??(action==='clear'?planPlainListExit(saved.model,rowParts,owner.render):undefined)
+   if(!full||full.expectedText!==plan.expectedText||!host.apply(owner,full,'selected-content'))host.notice('未更改原文，请重新选择内容。')
+  }
+  for(const name of ['bold','italic','strike','link'] as const){
+   const plan=segmented&&name!=='link'?rowPlan(name):undefined
+   const available=!!plan||(!segmented||name==='link')&&!!viewOwner&&nativeAvailable(adjusted,name,viewOwner.mode)
+   const b=btn(formatLabels[name],glyph(name),()=>plan&&name!=='link'?runRow(plan,name):format(name,adjusted),available);b.dataset.format=name
+   if(name!=='link')b.setAttribute('aria-pressed',String(!!markAt(adjusted,name)))
+  }
+  const codeAvailable=!!proof?.base.some(c=>c.id==='inline')||!!viewOwner&&nativeAvailable(adjusted,'inline-code',viewOwner.mode)
+  const code=btn('转为行内代码',glyph('inline-code'),()=>inline(adjusted),codeAvailable);code.dataset.convert='inline'
   code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
   // Direct shortcuts reuse the existing revision-checked source transactions.
   // An unproved selection is disabled individually, never flattened.
-  const saved=cache
   let clear:Conversion|undefined
   try{
    if(saved?.model&&viewOwner&&saved.live.source===viewOwner.source&&saved.live.revision===viewOwner.revision){
@@ -532,7 +700,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     if('range' in s){
      const a=topBlock(s,s.startNode),b=topBlock(s,s.endNode)
      if(a&&a===b&&a.matches('p')){
-      const index=host.index(a,m)
+      const index=gestureHost.index(a,m)
       if(index!==undefined){
        const prefix=document.createRange(),whole=document.createRange()
        prefix.selectNodeContents(a);prefix.setEnd(s.startNode,s.startOffset);whole.selectNodeContents(a)
@@ -546,10 +714,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     }
    }
   }catch{/* leave selection unchanged */}
+  const clearRows=rowParts?rowPlan('clear'):undefined
   const clearButton=btn('清除格式',glyph('clear'),()=>{
+   if(clearRows)return runRow(clearRows,'clear')
    if(!saved||!clear||cache!==saved||!valid(selected))return close()
    owner=saved.live;choose(clear)
-  },!!clear);clearButton.dataset.quickConvert='clear'
+  },!!clear||!!clearRows);clearButton.dataset.quickConvert='clear'
   for(const [id,label] of [['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
    const saved=proof,command=saved?.base.find(c=>c.id===id)
    const b=btn(label,glyph(typeGlyph[id]),()=>{

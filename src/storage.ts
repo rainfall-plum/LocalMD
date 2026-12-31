@@ -112,6 +112,11 @@ export class Storage {
       return next;
     });
   }
+  async tableWidths(id:string){await this.pathFor(id);return this.journal.tableWidths(id)}
+  async setTableWidths(id:string,key:string,widths:number[]|null,recheck:()=>void){
+    await this.editablePathFor(id);this.assertEditorProtection(id);recheck();
+    this.journal.setTableWidths(id,key,widths);
+  }
   private assertEditorProtection(id:string){
     if(this.journal.documentProtection(id).enabled)fail(403,'USER_READ_ONLY','文档已设为只读，可在文档操作中取消编辑保护。');
   }

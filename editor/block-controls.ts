@@ -37,13 +37,14 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   type ItemHit={root:Element;list:Element;item:Element;path:number[];index:number}
   let hoverItem:ItemHit|undefined,dragItem:ItemHit|undefined,dropList:Element|undefined
   let dragSourceIndex=-1,previewRoot:Element|undefined,previewAllowed=false
+  let dropPoint:{x:number;y:number}|undefined,dropFrame=0
   let opener:HTMLElement|undefined,rangePress:Element|undefined
   let resumeHover=false
   const same=(a:Owner,b:Owner)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
   const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
   const active=()=>enabled&&host.current()
   const visible=()=>enabled&&host.visible()
-  function stopDrag(){drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
+  function stopDrag(){cancelAnimationFrame(dropFrame);dropFrame=0;dropPoint=undefined;drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
   function reset(restore=false){
     resumeHover=false
     if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
@@ -235,7 +236,11 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(block)return block
     const pane=host.pane()
     if(!pane||pane instanceof HTMLTextAreaElement||target!==pane||!pane.children.length)return
-    const hit=(el:Element,r:DOMRect)=>x>=Math.max(0,Math.min(r.left-36,!grip.hidden&&el===hover?grip.getBoundingClientRect().left:r.left))&&x<=r.right+12&&y>=r.top&&y<=r.bottom?el:undefined
+    // Over bare editable space, a short table is still a top-level block.
+    // The painted accepting lane and the real drop must agree even past
+    // its last cell. Hover targeting and other UI surfaces stay unchanged.
+    const lane=drop?contentLane(pane,pane.getBoundingClientRect()):undefined
+    const hit=(el:Element,r:DOMRect)=>x>=Math.max(0,Math.min((lane?.left??r.left)-36,!grip.hidden&&el===hover?grip.getBoundingClientRect().left:r.left))&&x<=(lane?.right??r.right)+12&&y>=r.top&&y<=r.bottom?el:undefined
     if(hover&&hover.parentElement===pane&&hit(hover,hover.getBoundingClientRect()))return hover
     // Entering through the gutter, or crossing paragraph margins. Do not
     // build an AST or scan all rows on every pointermove.
@@ -251,7 +256,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     for(const el of [prev,next]){
       if(!el)continue
       const r=el.getBoundingClientRect()
-      if(!r.height||x<Math.max(0,r.left-36)||x>r.right+12)continue
+      if(!r.height||x<Math.max(0,(lane?.left??r.left)-36)||x>(lane?.right??r.right)+12)continue
       const distance=Math.max(r.top-y,y-r.bottom,0)
       // Adjacent blocks can have generous Markdown margins. A drag into
       // those internal gaps means insert between them. At document ends
@@ -259,6 +264,10 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
       if(distance<best&&distance<=(drop&&prev&&next?Infinity:drop?56:10)){best=distance;candidate=el}
     }
     return candidate
+  }
+  function contentLane(surface:HTMLElement,box:DOMRect){
+    const style=getComputedStyle(surface),origin=box.left+surface.clientLeft-surface.scrollLeft
+    return {left:origin+(parseFloat(style.paddingLeft)||0),right:origin+surface.clientWidth-(parseFloat(style.paddingRight)||0)}
   }
   function verticalWindow(surface:Element){
     const rect=surface.getBoundingClientRect()
@@ -401,15 +410,22 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     }
     return best
   }
-  function paintDrop(rect:DOMRect,after:boolean,surface:Element|undefined){
-    const edge=after?rect.bottom:rect.top,view=surface?verticalWindow(surface):undefined
-    // Never paint a drop line through the toolbar or a scrolled list's
-    // header/footer. An off-screen insertion edge still has its verified
-    // destination index; its marker reappears when the boundary is visible.
-    const hide=!view||edge<view.top||edge>view.bottom||view.bottom-view.top<2
+  // The row determines *where* items are inserted vertically. Its width is
+  // not the destination level: LI boxes omit their bullet/number gutter and
+  // tables may shrink to their cells. Use the actual accepting list's box,
+  // or the full content column for top-level drops (including panel rows).
+  function paintDrop(rect:DOMRect,after:boolean,surface:HTMLElement|undefined,list?:Element){
+    if(!surface){marker.hidden=true;return}
+    const edge=after?rect.bottom:rect.top,box=surface.getBoundingClientRect()
+    const clientLeft=box.left+surface.clientLeft,clientTop=box.top+surface.clientTop
+    const topEdge=Math.max(0,clientTop),bottom=Math.min(innerHeight,clientTop+surface.clientHeight)
+    const leftEdge=Math.max(0,clientLeft),rightEdge=Math.min(innerWidth,clientLeft+surface.clientWidth)
+    const lane=list?list.getBoundingClientRect():contentLane(surface,box)
+    const start=Math.max(leftEdge,lane.left),end=Math.min(rightEdge,lane.right)
+    const hide=edge<topEdge||edge>bottom||bottom-topEdge<2||end<=start
     if(marker.hidden!==hide)marker.hidden=hide
-    if(!view||hide)return
-    const left=rect.left+'px',top=Math.min(edge,view.bottom-2)+'px',width=rect.width+'px'
+    if(hide)return
+    const left=start+'px',top=Math.min(edge,bottom-2)+'px',width=end-start+'px'
     if(marker.style.left!==left)marker.style.left=left
     if(marker.style.top!==top)marker.style.top=top
     if(marker.style.width!==width)marker.style.width=width
@@ -426,34 +442,34 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const dst=Array.prototype.indexOf.call(owner.pane.children,to) as number
     return previewAllowed=canPreviewListItemTransfer(model,dragSourceIndex,from.index,dst)
   }
-  function locateDrop(e:DragEvent,verify:boolean){
-    const row=rowOf(e.target)
+  function locateDrop(target:EventTarget|null,x:number,y:number,verify:boolean){
+    const row=rowOf(target)
     if(dragItem){
-      const hit=e.target instanceof Element?e.target:null,nearest=hit?.closest('li')??null
+      const hit=target instanceof Element?target:null,nearest=hit?.closest('li')??null
       let list=dragItem.list,item:Element|null=nearest,other:Element|undefined
       while(item&&item.parentElement!==list)item=item.parentElement?.closest('li')??null
-      if(!item&&hit===list)item=gapItem(list,e.clientY)
+      if(!item&&hit===list)item=gapItem(list,y)
       if(!item){
         const candidate=direct(hit)
         if(!candidate||!transferPreview(dragItem,candidate))return false
         list=candidate;other=candidate
         // Cross-list transfer currently accepts immediate root rows only.
         // Never turn a pointer on a deeper child into a move on its ancestor.
-        item=nearest?.parentElement===list?nearest:hit===list?gapItem(list,e.clientY):null
+        item=nearest?.parentElement===list?nearest:hit===list?gapItem(list,y):null
       }
       if(!item||item.parentElement!==list)return false
-      const rect=item.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
+      const rect=item.getBoundingClientRect(),after=y>rect.top+rect.height/2
       if(verify){
         const i=Array.prototype.indexOf.call(list.children,item) as number
         if(i<0)return false
         before=i+(after?1:0);dropList=other
       }
-      paintDrop(rect,after,host.pane())
+      paintDrop(rect,after,host.pane(),list)
       return true
     }
-    const el=row??fromSurface(e.target,e.clientX,e.clientY,true)
+    const el=row??fromSurface(target,x,y,true)
     if(!el||!model||row&&(!rows.contains(row)||panel.hidden))return false
-    const rect=el.getBoundingClientRect(),after=e.clientY>rect.top+rect.height/2
+    const rect=el.getBoundingClientRect(),after=y>rect.top+rect.height/2
     // A preview paints a geometric edge only. Resolve the DOM/source index
     // from scratch on actual drop; never commit a cached hover index.
     if(verify){
@@ -468,10 +484,22 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     if(!drag||!active()||!model)return
     // Read target geometry before moving the preview: changing its crop
     // can affect layout. Native drop acceptance stays synchronous.
-    if(locateDrop(e,verify)){
+    dropPoint={x:e.clientX,y:e.clientY}
+    if(locateDrop(e.target,e.clientX,e.clientY,verify)){
       e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
     }else {before=undefined;if(!marker.hidden)marker.hidden=true}
     ghost.move(e.clientX,e.clientY)
+  }
+  function refreshDrop(){
+    if(!drag||!dropPoint||dropFrame)return
+    dropFrame=requestAnimationFrame(()=>{
+      dropFrame=0
+      if(!drag||!dropPoint||!active())return
+      const {x,y}=dropPoint
+      // Scrolling can change the row under a stationary pointer. Re-hit-test
+      // for visual feedback only; drop() still revalidates its own event.
+      if(!locateDrop(document.elementFromPoint(x,y),x,y,false))marker.hidden=true
+    })
   }
   function hook(on:boolean){
     listeners?.abort();listeners=undefined;cancelAnimationFrame(hoverFrame);hoverFrame=0
@@ -483,7 +511,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     document.addEventListener('dragstart',dragStart,opt)
     document.addEventListener('dragover',dragOver,opt)
     document.addEventListener('dragend',stopDrag,opt)
-    document.addEventListener('dragleave',e=>{if(drag&&!e.relatedTarget)ghost.leave()},opt)
+    document.addEventListener('dragleave',e=>{if(drag&&!e.relatedTarget){dropPoint=undefined;marker.hidden=true;ghost.leave()}},opt)
     document.addEventListener('pointerdown',e=>{
       resumeHover=false
       if(drag)stopDrag()
@@ -506,8 +534,8 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     },opt)
     document.addEventListener('pointercancel',()=>{rangePress=undefined},opt)
     document.addEventListener('compositionstart',()=>reset(),opt)
-    document.addEventListener('scroll',e=>{if(!panel.contains(e.target as Node))refreshHover()}, {...opt,passive:true})
-    window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',()=>{positionPanel();refreshHover();ghost.resize()},opt)
+    document.addEventListener('scroll',e=>{if(drag)refreshDrop();else if(!panel.contains(e.target as Node))refreshHover()}, {...opt,passive:true})
+    window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',()=>{positionPanel();refreshHover();ghost.resize();refreshDrop()},opt)
   }
   function sync(){
     if(!visible()){launch.remove();reset();return}

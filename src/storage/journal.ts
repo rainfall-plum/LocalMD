@@ -79,6 +79,20 @@ export class Journal {
     this.editProtection.set(id,next);
     return next;
   }
+  tableWidths(doc:string):Record<string,number[]>{
+    const rows=this.db.prepare('SELECT tableKey,widths FROM document_table_widths WHERE doc=?').all(doc) as {tableKey:string;widths:string}[];
+    return Object.fromEntries(rows.map(r=>[r.tableKey,JSON.parse(r.widths)]));
+  }
+  setTableWidths(doc:string,key:string,widths:number[]|null){
+    if(!this.writable)fail(507,'STATE_READONLY','无法保存表格列宽');
+    if(widths===null){this.db.prepare('DELETE FROM document_table_widths WHERE doc=? AND tableKey=?').run(doc,key);return}
+    const value=JSON.stringify(widths);
+    const was=this.db.prepare('SELECT widths FROM document_table_widths WHERE doc=? AND tableKey=?').get(doc,key);
+    if(was?.widths===value)return;
+    if(!was&&Number(this.db.prepare('SELECT COUNT(*) AS n FROM document_table_widths WHERE doc=?').get(doc)?.n)>=256)
+      fail(409,'TABLE_WIDTH_LIMIT','此文档已达自定义表格列宽数量上限');
+    this.db.prepare('INSERT OR REPLACE INTO document_table_widths(doc,tableKey,widths) VALUES(?,?,?)').run(doc,key,value);
+  }
   readonly generatedIndexDocs=new Map<string,GeneratedIndexBinding>();
   private generatedByFolder=new Map<string,GeneratedIndexBinding>();
   generatedIndex(id:string){return this.generatedByFolder.get(id)}
@@ -123,6 +137,7 @@ export class Journal {
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS generated_directory_indexes(folderId TEXT NOT NULL,docId TEXT PRIMARY KEY,rootId TEXT NOT NULL,token TEXT UNIQUE NOT NULL,active INTEGER NOT NULL,digest TEXT NOT NULL,preparedDigest TEXT);
       CREATE UNIQUE INDEX IF NOT EXISTS one_active_directory_index ON generated_directory_indexes(folderId) WHERE active=1;
+      CREATE TABLE IF NOT EXISTS document_table_widths(doc TEXT NOT NULL,tableKey TEXT NOT NULL,widths TEXT NOT NULL,PRIMARY KEY(doc,tableKey));
       CREATE TABLE IF NOT EXISTS document_edit_protection(doc TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS document_aliases(pathKey TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS document_path_conflicts(pathKey TEXT PRIMARY KEY,docId TEXT NOT NULL,rootId TEXT NOT NULL,paths TEXT NOT NULL);

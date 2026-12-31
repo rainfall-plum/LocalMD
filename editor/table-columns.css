@@ -1,0 +1,5 @@
+.lmd-table-width-grip{position:fixed;z-index:90;box-sizing:border-box;width:9px;min-width:0;border:0;padding:0;margin:0;background:transparent;cursor:col-resize;touch-action:none;border-radius:0;color:var(--accent,#3787d1)}
+.lmd-table-width-grip[hidden]{display:none}
+.lmd-table-width-grip::after{content:"";display:block;position:absolute;inset:2px auto 2px 3px;width:2px;border-radius:1px;background:currentColor;opacity:.8}
+.lmd-table-width-grip:hover::after,.lmd-table-width-grip:active::after{opacity:1;width:3px}
+.lmd-table-width-grip:focus-visible{outline:1px solid currentColor;outline-offset:2px}
