@@ -386,7 +386,7 @@ try{
   }
   console.log('PASS',mode,'ordered/unordered row links, per-item marks and scoped clearing')
  }
- if(!rowsOnly&&!geometryOnly){
+ if(!rowsOnly){
  // Pointer selection opens only upon completion, settings take effect
  // immediately, keyboard commands preserve selection, and viewport fits.
  for(const mode of ['wysiwyg','ir','sv']){
@@ -419,9 +419,14 @@ try{
   await page.waitForTimeout(170);assert.equal(await toolbar.isVisible(),false)
   await send({type:'selectionToolbar',enabled:true})
   await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'})
-  await page.setViewportSize({width:320,height:520});await toolbar.waitFor({state:'hidden'})
-  await page.keyboard.press('Control+Home');await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'})
+  // Resizing now repositions a retained visible selection instead of closing it.
+  const chosen=()=>pane.evaluate(el=>el instanceof HTMLTextAreaElement?el.value.slice(el.selectionStart,el.selectionEnd):getSelection().toString())
+  const original=await chosen()
   const fits=el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5}
+  await page.setViewportSize({width:320,height:520});await toolbar.waitFor({state:'visible'})
+  await page.frames()[1].evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+  assert.equal(await toolbar.evaluate(fits),true);assert.equal(await chosen(),original);assert.equal(await value(),md)
+  await page.keyboard.press('Control+Home');await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'})
   assert.equal(await toolbar.evaluate(fits),true)
   await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
   assert.equal(await menu.evaluate(fits),true)
@@ -469,11 +474,27 @@ try{
   if(mode==='sv'){await pane.focus();await page.keyboard.press('Control+a')}
   else await openSelection(pane.locator('p').first(),pane.locator('p').first(),0,5)
   await toolbar.waitFor({state:'visible'})
+  // Observe the two actual rendered boxes together; independently reading
+  // boundingBox() can mix a pre-resize layout with a later frame.
+  await toolbar.evaluate(t=>{
+   const frames=[],m=document.querySelector('.lmd-selection-types');let active=true
+   const capture=()=>{
+    if(!active)return
+    if(!t.hidden&&!m.hidden&&getComputedStyle(t).visibility==='visible'&&getComputedStyle(m).visibility==='visible'){
+     const a=t.getBoundingClientRect(),b=m.getBoundingClientRect()
+     const hit=el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}
+     const type=t.querySelector('.lmd-selection-type-button'),button=[...m.querySelectorAll('button:not(:disabled)')].find(e=>{const r=e.getBoundingClientRect();return r.top>=b.top&&r.bottom<=b.bottom})
+     frames.push({side:m.dataset.side,gap:Math.max(b.top-a.bottom,a.top-b.bottom),inView:[a,b].every(r=>r.left>=0&&r.top>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5),type:hit(type),menu:!!button&&hit(button)})
+    }
+    requestAnimationFrame(capture)
+   }
+   requestAnimationFrame(capture)
+   window.qaMenuFrames=async()=>{for(let i=0;i<5;i++)await new Promise(requestAnimationFrame);active=false;return frames}
+  })
   await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
-  const narrow=await menu.getAttribute('data-side'),a=await toolbar.boundingBox(),b=await menu.boundingBox()
-  assert.ok(['above','below'].includes(narrow));assert.ok(b.y>=a.y+a.height+3||b.y+b.height<=a.y-3,'vertical submenu fallback cannot overlap the main panel')
-  const inViewport=el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5}
-  assert.ok(await toolbar.evaluate(inViewport));assert.ok(await menu.evaluate(inViewport))
+  const frames=await toolbar.evaluate(()=>window.qaMenuFrames())
+  assert.ok(frames.length>=4,'actual painted frames of both visible windows')
+  assert.ok(frames.every(f=>['above','below'].includes(f.side)&&f.gap>=3&&f.inView&&f.type&&f.menu),JSON.stringify(frames))
   await page.keyboard.press('Escape');await page.setViewportSize({width:1230,height:780})
   assert.equal(await value(),md)
   console.log('PASS',++count,mode,'vertical type row + two compact icon rows, right-adjacent menu, narrow vertical fallback')

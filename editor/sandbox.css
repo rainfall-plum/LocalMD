@@ -583,7 +583,7 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
   margin-top:4px; padding-top:5px
 }
 .lmd-selection-actions::before{content:"";position:absolute;inset:0 7px auto;height:1px;background:var(--lmd-tool-rule);pointer-events:none}
-.lmd-selection-actions button{justify-content:center;height:var(--lmd-tool-hit);padding:0}
+.lmd-selection-actions button{justify-content:center;height:var(--lmd-tool-hit);padding:0;transition-property:background-color}
 .lmd-selection-types {
   display:grid; gap:1px; padding:5px; width:min(var(--lmd-tool-menu-width),calc(100vw - 12px));
   max-height:min(556px,calc(100dvh - 12px)); overflow:auto
@@ -632,3 +632,11 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 .lmd-block-drop{background:#2383e2}
 html[data-theme=dark] .lmd-block-drop{background:#69a9ef}
 @media (forced-colors:active){.lmd-block-drop{background:Highlight}}
+
+/* Beside a real native border, paint the palette's edge INSIDE the box.
+   No box-size, density or clickable-area changes. */
+.lmd-selection-toolbar[data-lmd-pair=row]{
+  box-shadow:inset 0 0 0 1px var(--lmd-tool-edge),0 3px 8px -3px var(--lmd-tool-shade),0 14px 32px -8px var(--lmd-tool-shade)
+}
+.lmd-selection-toolbar[data-lmd-menu-drilldown] .lmd-selection-actions{display:none}
+.lmd-selection-toolbar[data-lmd-menu-drilldown=replace]{visibility:hidden!important}

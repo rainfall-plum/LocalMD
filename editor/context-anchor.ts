@@ -173,7 +173,10 @@ function taskCheckboxRects(target:HTMLElement,primary:HTMLInputElement) {
   }
   return boxes
 }
-function applyPosition(panel:HTMLElement,side:string,x:number,y:number,room:number) {
+const protectedBoxes=new WeakMap<HTMLElement,readonly DOMRect[]>()
+export const panelGuardRects=(panel:HTMLElement)=>protectedBoxes.get(panel)??[]
+function applyPosition(panel:HTMLElement,side:string,x:number,y:number,room:number,guards:readonly DOMRect[]) {
+  protectedBoxes.set(panel,guards)
   panel.dataset.lmdPropertyPlace=side
   panel.style.setProperty('--lmd-anchor-x',x+'px')
   panel.style.setProperty('--lmd-anchor-y',y+'px')
@@ -259,7 +262,7 @@ export function placePanel(panel:HTMLElement) {
         ??placeProperty(view,anchor,size,[])
     }
     if(!position){panel.setAttribute('data-lmd-outside','');return}
-    applyPosition(panel,position.side,position.x,position.y,position.room)
+    applyPosition(panel,position.side,position.x,position.y,position.room,[...neighbours,...(cell?[box]:[])])
     return
   }
 
@@ -283,7 +286,7 @@ export function placePanel(panel:HTMLElement) {
     // temporarily and the existing anchor tracking restores it on a later
     // selection/scroll/resize. Never alter checkbox or content itself.
     if(!position){panel.setAttribute('data-lmd-outside','');return}
-    applyPosition(panel,position.side,position.x,position.y,position.room)
+    applyPosition(panel,position.side,position.x,position.y,position.room,railBox?[...controls,railBox]:controls)
     return
   }
   let room=Math.max(1,bottom-top), y=clip((line.top+line.bottom-Math.min(height,room))/2,top,bottom-Math.min(height,room)), x=stripRight-width
@@ -309,7 +312,7 @@ export function placePanel(panel:HTMLElement) {
       }
     }
   }
-  applyPosition(panel,place,clip(x,left,stripRight-width),clip(y,top,bottom-Math.min(height,room)),room)
+  applyPosition(panel,place,clip(x,left,stripRight-width),clip(y,top,bottom-Math.min(height,room)),room,railBox?[railBox]:[])
 }
 export function trackPanels(root:HTMLElement) {
   let scheduled=0

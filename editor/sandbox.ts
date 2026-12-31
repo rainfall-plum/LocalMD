@@ -1074,7 +1074,10 @@ const blockHost:BlockControlsOwner={
   }
 }
 const blockControls=installBlockControls(root,blockHost)
-const selectionContext=installSelectionToolbar(root,{...blockHost,
+function nativeOwnerCurrent(owner:NonNullable<ReturnType<typeof blockHost.sample>>){
+ return !!editor&&blockEditable()&&source===owner.source&&sourceRevision===owner.revision&&epoch===owner.epoch&&mode===owner.mode&&historyAuthority?.domain===owner.domain&&editor.vditor[mode]?.element===owner.pane
+}
+const selectionContext=installSelectionToolbar(root,{...blockHost,nativeOwnerCurrent,
  serializeInlineProbe(html){
   if(!editor||mode==='sv'||!blockEditable())return
   const lute=editor.vditor.lute
@@ -1084,7 +1087,7 @@ const selectionContext=installSelectionToolbar(root,{...blockHost,
  // not one debounced typing group. Only settle the actual pending native
  // snapshot; source transactions already record their own history.
  prepareNativeFormat(owner){
-  if(!editor||!blockEditable()||source!==owner.source||sourceRevision!==owner.revision||epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||editor.vditor[mode]?.element!==owner.pane)return false
+  if(!editor||!nativeOwnerCurrent(owner))return false
   const v=editor.vditor,undo=v.undo as typeof v.undo & {takePending?:(mode:string)=>boolean;addToUndoStack:(owner:typeof v,origin?:'pending'|'explicit')=>void}
   if(undo.takePending?.(mode))undo.addToUndoStack(v,'pending')
   captureHistory(owner.pane);return blockEditable()
