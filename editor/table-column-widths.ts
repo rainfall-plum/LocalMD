@@ -64,7 +64,7 @@ export function installTableWidths(root:HTMLElement,authority:()=>Witness|undefi
     return ws.map((w,i)=>{
       const variable='var(--lmd-drag-column-width)',fixed=w+'px',size=i===active?variable:fixed
       return selector+' > :is(thead,tbody,tfoot) > tr > :nth-child('+(i+1)+')'+
-        '{'+(i===active?'--lmd-drag-column-width:'+fixed+';':'')+'--lmd-table-header-white-space:normal;box-sizing:border-box;width:'+size+'!important;min-width:'+size+'!important;max-width:'+size+'!important;overflow-wrap:anywhere}'
+        '{'+(i===active?'--lmd-drag-column-width:'+fixed+';':'')+'--lmd-table-cell-white-space:normal;box-sizing:border-box;width:'+size+'!important;min-width:'+size+'!important;max-width:'+size+'!important;overflow-wrap:anywhere}'
     }).join('\n')
   }
   function paint(){
