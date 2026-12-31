@@ -5,7 +5,6 @@ import {userInfo} from 'node:os'
 import {mkdirSync,existsSync,readFileSync,writeFileSync,renameSync,rmSync} from 'node:fs'
 import {setTimeout as pause} from 'node:timers/promises'
 import path from 'node:path'
-import {createServer} from './server.js'
 import {runAgentSearch} from './agent-search-client.js'
 import {openWindowsBrowserGrants} from './browser-grants.js'
 import {browserTarget,launchAuthorizedBrowser,type LaunchTarget} from './windows-browser-launch.js'
@@ -95,6 +94,8 @@ async function main(){
     catch(e){const code=(e as {code?:string}).code;console.log(JSON.stringify({code:code??'UNAVAILABLE',message:['AGENT_DISABLED','BAD_REQUEST','TOO_LARGE','UNAVAILABLE'].includes(code??'')?(e as Error).message:'无法完成本机检索。'}));process.exitCode=1}
     return
   }
+  // The search-only native client does not need the server dependency graph.
+  const {createServer}=await import('./server.js')
   const target=action==='open'?browserTarget(process.argv.slice(2)):'default'
   if(await controlExisting(target))return
   if(action!=='open'){
