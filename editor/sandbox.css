@@ -563,7 +563,11 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
 .lmd-selection-toolbar[hidden],.lmd-selection-types[hidden]{display:none!important}
 .lmd-selection-toolbar {
   display:flex; flex-direction:column; width:min(calc(5 * var(--lmd-tool-col) + 30px),calc(100vw - 12px));
-  max-height:calc(100dvh - 12px); padding:7px; overflow:auto
+  max-height:calc(100dvh - 12px); padding:7px; overflow:auto;
+  /* Native contextual windows paint their border inside their box. Paint
+     the selection card edge inside too, so equal CSS top means the same
+     visible line even at fractional device scale. No size/padding change. */
+  box-shadow:inset 0 0 0 1px var(--lmd-tool-edge),0 3px 8px -3px var(--lmd-tool-shade),0 14px 32px -8px var(--lmd-tool-shade);
 }
 :is(.lmd-selection-toolbar,.lmd-selection-types) button {
   box-sizing:border-box; display:flex; align-items:center; min-width:0; border:0; border-radius:7px;
