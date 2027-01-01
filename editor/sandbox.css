@@ -126,6 +126,79 @@ html[data-document-density=notion] #editor .vditor-reset :not(pre)>code:not(pre:
 html[data-document-density=notion] #editor .vditor-reset :is(h1,h2,h3,h4,h5,h6) code:not(pre:not(.vditor-reset) code,.katex code){
   font-size:inherit;line-height:inherit;
 }
+/* These are rendered-body presets. The WYS/IR editing bodies and the reading/split
+   preview opt in, but the source pane, its syntax markers, and all chrome do not.
+   The old default and Notion rules above remain independent of this contract. */
+html:is([data-document-density=compact],[data-document-density=docs],[data-document-density=relaxed],
+  [data-document-density=book],[data-document-density=draft],[data-document-density=kai]) #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset {
+  font-size:var(--density-size);line-height:var(--density-leading);
+  & > h1:first-child{font-size:var(--density-title);line-height:1.25;margin-block:0 var(--density-title-end)}
+  & h2{font-size:var(--density-section);line-height:1.32;margin-block:var(--density-section-gap)}
+  & > :is(p,ul,ol,table,blockquote){margin-block:var(--density-paragraph)}
+  & > :is(p,ul,ol,table,blockquote):first-child{margin-block-start:0}
+  & li,& li > :is(ul,ol){margin-block:var(--density-item)}
+  & :where(:not(pre)) > code:not(pre:not(.vditor-reset) code,.katex code,[data-lmd-fold-token],[data-lmd-fold-token] code,[data-type^=math] code,.vditor-ir__marker code,.vditor-ir__marker){font-size:var(--density-code)}
+  /* Code nested in a heading keeps the heading's size/leading, not the body scale. */
+  & :is(h1,h2,h3,h4,h5,h6) code:not(pre:not(.vditor-reset) code,.katex code,[data-lmd-fold-token],[data-lmd-fold-token] code,[data-type^=math] code,.vditor-ir__marker code,.vditor-ir__marker){font-size:inherit;line-height:inherit}
+}
+html[data-document-density=compact] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset {
+  --density-size:15px;--density-leading:1.4666667;--density-paragraph:6px;--density-item:1px;--density-code:.93em;
+  --density-title:27px;--density-title-end:12px;--density-section:20px;--density-section-gap:18px 7px;
+  & li > :is(ul,ol){border-inline-start:1px solid var(--border-divider);margin-inline-start:.2em;padding-inline-start:1.5em}
+  & li::marker{font-weight:600}
+  & :is(td,th){padding:.24em .62em}
+}
+html[data-document-density=docs] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset {
+  --density-size:16px;--density-leading:1.5;--density-paragraph:16px;--density-item:0;--density-code:.85em;
+  --density-title:32px;--density-title-end:16px;--density-section:24px;--density-section-gap:24px 16px;
+  & :is(h1,h2){border-bottom:1px solid var(--border-divider);padding-bottom:.3em;font-weight:600;letter-spacing:normal}
+  & :is(ul,ol){padding-inline-start:2em}
+  & li + li{margin-block-start:4px}
+  & blockquote:not(.callout){border-left:4px solid var(--border-divider)}
+  & :where(:not(pre)) > code:not(pre:not(.vditor-reset) code,.katex code,[data-lmd-fold-token],[data-lmd-fold-token] code,[data-type^=math] code,.vditor-ir__marker code,.vditor-ir__marker){color:var(--text-primary);background:var(--bg-hover);line-height:normal;padding:.2em .4em!important}
+  & :is(td,th){padding:6px 13px}
+  & a{color:light-dark(#0969da,#70b6ff);text-decoration-color:currentColor}
+}
+html[data-document-density=relaxed] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset {
+  --density-size:18px;--density-leading:1.7777777777777777;--density-paragraph:24px;--density-item:8px;--density-code:.8888888888888888em;
+  --density-title:40px;--density-title-end:24px;--density-section:28px;--density-section-gap:42px 16px;
+  & blockquote:not(.callout){padding-inline-start:1.1em;border-color:var(--accent);font-weight:500}
+  & :is(ul,ol){padding-inline-start:1.7em}
+  & :is(td,th){font-size:16px;line-height:1.65}
+}
+html[data-document-density=book] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset {
+  --density-size:18px;--density-leading:1.9;--density-paragraph:0;--density-item:3px;--density-code:.89em;
+  --density-title:32px;--density-title-end:25px;--density-section:23px;--density-section-gap:30px 12px;
+  font-family:Georgia,"Noto Serif SC",SimSun,serif;
+  & > h1:first-child{text-align:center;letter-spacing:.09em;font-weight:700}
+  & h2{letter-spacing:.04em;font-weight:700}
+  & > p:not(:empty,[data-lmd-standalone-image],[data-type=math-block]):not(:has(> br:only-child,> .katex-display,> [data-type=math-block])){
+    text-indent:2em;text-align:justify
+  }
+  & > :is(ul,ol,blockquote,table){margin-block:14px}
+  & > blockquote:not(.callout){font-family:Georgia,"STKaiti","KaiTi",serif;margin-inline:2em 1em;border-color:var(--border-divider);border-width:2px;line-height:1.7}
+  & :is(td,th){font-size:16px;line-height:1.55}
+}
+html[data-document-density=draft] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset {
+  --density-size:17px;--density-leading:1.7;--density-paragraph:13px;--density-item:3px;--density-code:1em;
+  --density-title:25px;--density-title-end:18px;--density-section:20px;--density-section-gap:25px 9px;
+  font-family:Consolas,"DengXian","Microsoft YaHei UI",monospace;
+  & :is(h1,h2){letter-spacing:.015em}
+  & > h1:first-child{letter-spacing:.02em}
+  & :where(:not(pre)) > code:not(pre:not(.vditor-reset) code,.katex code,[data-lmd-fold-token],[data-lmd-fold-token] code,[data-type^=math] code,.vditor-ir__marker code,.vditor-ir__marker){color:var(--accent);background:var(--bg-code);padding-inline:.2em!important}
+  & blockquote:not(.callout){border-width:2px}
+  & :is(td,th){font-size:16px;line-height:1.55}
+  & :is(ol,ul){padding-inline-start:1.9em}
+}
+html[data-document-density=kai] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset {
+  --density-size:20px;--density-leading:1.75;--density-paragraph:14px;--density-item:4px;--density-code:.8em;
+  --density-title:34px;--density-title-end:18px;--density-section:22px;--density-section-gap:29px 10px;
+  font-family:Georgia,"STKaiti","KaiTi",serif;
+  & > h1:first-child{letter-spacing:.045em;font-weight:700}
+  & h2{font-family:var(--sans);font-weight:600;letter-spacing:.02em}
+  & blockquote:not(.callout){border-color:var(--border-divider);border-width:2px;margin-inline-start:.9em}
+  & :is(td,th){font-family:var(--sans);font-size:16px;line-height:1.6}
+}
 #editor .vditor-reset pre{max-width:100%;box-sizing:border-box}
 #editor .vditor-reset pre>code{box-sizing:border-box;max-width:100%;display:block;overflow-x:auto;white-space:pre;
  color:var(--text-primary);background:var(--bg-code);border-radius:var(--code-radius);padding:var(--code-inset);font-size:14px;line-height:var(--code-leading);tab-size:4}
