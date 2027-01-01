@@ -62,9 +62,9 @@ try{
    await area.waitFor();assert.equal(await area.inputValue(),draft)
    const identity=await iframe.elementHandle()
    phase='390px menu '+round;await page.setViewportSize({width:390,height:720})
-   for(const item of [0,1]){
+   for(const item of ['文档图片','文档信息']){
      await activate(more)
-     await activate(page.locator('.layout-menu').getByRole('menuitem').nth(item))
+     await activate(page.locator('.layout-menu').getByRole('menuitem',{name:item,exact:true}))
      await page.getByRole('dialog').waitFor()
      await page.keyboard.press('Escape')
      assert.equal(await more.evaluate(el=>document.activeElement===el),true)
