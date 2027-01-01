@@ -25,7 +25,7 @@ const hash=s=>createHash('sha256').update(s).digest('hex')
 const profile='-'+hash(cfg.toLowerCase()).slice(0,20)
 const control=path.join(appData,'LocalMD','runtime'+profile)
 const pipe='\\\\.\\pipe\\localmd-'+hash(os.userInfo().homedir.toLowerCase()).slice(0,24)+profile
-const env={...process.env,LOCALMD_CONFIG:cfg,LOCALAPPDATA:appData,LOCALMD_NO_BROWSER:'1'}
+const env={...process.env,LOCALMD_CONFIG:cfg,LOCALAPPDATA:appData,LOCALMD_NO_BROWSER:'1',LOCALMD_LAUNCH_BROWSER:'default',LOCALMD_TEST_BROWSER_FAIL:'0'}
 const fixture='# Windows startup fixture\n\nDo not modify this synthetic note.\n'
 const children=new Set()
 function launch(...args){return launchWith({},[],args)}
@@ -98,7 +98,13 @@ try{
     cp.spawn=function(file,...args){
       if(require('node:path').basename(file).toLowerCase()!=='explorer.exe')return original.call(this,file,...args)
       fs.appendFileSync(process.env.LOCALMD_TEST_BROWSER_CAPTURE,'open\\n')
-      return Object.assign(new EventEmitter(),{unref(){}})
+      // Emit the native ChildProcess outcome asynchronously, after the launcher
+      // has registered both handlers. The fixture must never start a real browser.
+      const child=Object.assign(new EventEmitter(),{unref(){}})
+      setImmediate(()=>process.env.LOCALMD_TEST_BROWSER_FAIL==='1'
+        ? child.emit('error',Error('synthetic explorer spawn failure'))
+        : child.emit('spawn'))
+      return child
     }
     require('node:module').syncBuiltinESMExports()
   `)
@@ -109,6 +115,7 @@ try{
   r=await run([],/没有打开浏览器/);assert.equal(r.code,0,r.err)
   await pause(100);assert.equal(await captured(),1,'headless reuse does not ask for a browser')
   r=await limit(launchWith({LOCALMD_NO_BROWSER:'0'},[]).result);assert.equal(r.code,0,r.err)
+  assert.match(r.out,/已请求打开浏览器/)
   for(let i=0;i<40&&(await captured())<2;i++)await pause(50)
   assert.equal(await captured(),2,'ordinary reuse still opens a browser through the incumbent')
   assert.equal((await run(['--stop'],/已停止/)).code,0)
@@ -119,10 +126,28 @@ try{
   assert.equal(await health(port),true)
   assert.equal(await captured(),2,'initial headless launch does not ask for a browser')
   r=await limit(launchWith({LOCALMD_NO_BROWSER:'0'},[]).result);assert.equal(r.code,0,r.err)
+  assert.match(r.out,/已请求打开浏览器/)
   for(let i=0;i<40&&(await captured())<3;i++)await pause(50)
   assert.equal(await captured(),3,'an interactive launch authorizes the browser even after headless start')
   assert.equal((await run(['--stop'],/已停止/)).code,0)
   assert.equal((await limit(silent.result)).code,0)
+
+  // Spawn failure is an unsuccessful request, not a false success or fallback
+  // browser launch. It must not terminate or restart the healthy incumbent.
+  const broken=launchWith({LOCALMD_NO_BROWSER:'1',LOCALMD_TEST_BROWSER_CAPTURE:capture,LOCALMD_TEST_BROWSER_FAIL:'1'},['--require',preload])
+  for(let i=0;i<80&&!(await health(port));i++)await pause(50)
+  assert.equal(await health(port),true)
+  assert.equal(await captured(),3,'headless failure fixture does not ask for a browser')
+  r=await limit(launchWith({LOCALMD_NO_BROWSER:'0'},[]).result)
+  assert.equal(r.code,1,r.out+r.err)
+  assert.match(r.out+r.err,/服务仍在运行，但未能启动指定浏览器/)
+  assert.equal(await captured(),4,'one failing browser request makes exactly one launch attempt')
+  assert.equal(await health(port),true,'failed browser open does not interrupt the service')
+  assert.equal((await run(['--status'],/正在运行/)).code,0)
+  assert.equal(await captured(),4,'status does not attempt to launch another browser')
+  assert.equal((await run(['--stop'],/已停止/)).code,0)
+  assert.equal((await limit(broken.result)).code,0)
+  assert.equal(await health(port),false)
 
   // Compatibility uses only this synthetic profile and listener. V1 sends
   // no trailing newline in replies and closes IPC before its HTTP port.
@@ -165,7 +190,7 @@ try{
   for(const event of ['service.start-failed','service.ready','control.stop','service.stopping','service.stopped'])assert.ok(lines.some(l=>l.event===event),event)
   assert.ok(lines.some(l=>l.event==='service.start-failed'&&l.reason==='port-in-use'))
   assert.equal(await readFile(path.join(notes,'fixture.md'),'utf8'),fixture)
-  console.log('PASS Windows lifecycle: status, occupied foreign port, competing starts, interactive/headless reuse, repeat/overlapping stops, process and listener teardown, V1 handoff, fragmented transport, logs and untouched note.')
+  console.log('PASS Windows lifecycle: status, occupied foreign port, competing starts, interactive/headless reuse, synthetic browser spawn/error, repeat/overlapping stops, process and listener teardown, V1 handoff, fragmented transport, logs and untouched note.')
 }finally{
   for(const child of children){child.kill();await once(child,'close').catch(()=>{})}
   await Promise.all([close(fragment),close(legacyPipe),close(legacyHttp),close(foreign)])
