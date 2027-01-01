@@ -58,7 +58,7 @@ try{
    for(const partial of [false,true]){
     await pane.focus();await page.keyboard.press('Control+Home')
     if(partial)await page.keyboard.press('Shift+ArrowRight');else await page.keyboard.press('Control+a')
-    await toolbar.waitFor({state:'visible'});await toolbar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'})
+    await toolbar.waitFor({state:'visible'});await frame.locator('.lmd-selection-toolbar:visible:not([aria-busy=true])').waitFor({state:'visible'})
     const items=await toolbar.locator('button').evaluateAll(bs=>bs.map(b=>({disabled:b.disabled,x:b.offsetLeft,y:b.offsetTop})))
     assert.equal(items.length,10)
     assert.ok(items.slice(0,5).every((b,i)=>b.y===items[0].y&&items[i+5].y> b.y&&items[i+5].x===b.x))
@@ -79,7 +79,7 @@ try{
    }
    // A keyboard user must see the focused item even if the type submenu overflows.
    await resizeFrame(345)
-   await pane.focus();await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'});await toolbar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'})
+   await pane.focus();await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'});await frame.locator('.lmd-selection-toolbar:visible:not([aria-busy=true])').waitFor({state:'visible'})
    await page.keyboard.press('Alt+Shift+F');await page.keyboard.press('ArrowDown')
    const menu=frame.locator('.lmd-selection-types')
    await menu.waitFor({state:'visible'})
