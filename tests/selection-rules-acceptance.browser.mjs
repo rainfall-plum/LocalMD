@@ -132,7 +132,17 @@ async function invoke(env,k,via){
  else await button(env,k,via).click()
 }
 const partial=(id,src,expected,more={})=>({id,src,expected,...more})
+const strikeSample="写出 `$name`、`${name}` 和 `$(printf 'ok')`。确认代码内容准确。",strikeVisible="写出 $name、${name} 和 $(printf 'ok')。确认代码内容准确。",strikeLast="确认代码内容准确。"
 const cases=[
+ partial('strike-code-follow-bold',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,followMark:'bold',followPlain:"__写出__ `$name`__、__`${name}` __和__ `$(printf 'ok')`__。确认代码内容准确。__",strikeVisual:true}),
+ partial('strike-code-follow-italic',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,back:true,followMark:'italic',followPlain:"_写出_ `$name`_、_`${name}` _和_ `$(printf 'ok')`_。确认代码内容准确。_",strikeVisual:true}),
+ partial('strike-code-sentence',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,repeat:true,strikeVisual:true}),
+ partial('strike-code-sentence-reverse',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,back:true,via:'top',repeat:true,strikeVisual:true}),
+ partial('strike-whole-code','Alpha `CODEONLY` Bravo','Alpha ~~`CODEONLY`~~ Bravo',{cmd:'strike',first:'CODEONLY',a:0,z:8,repeat:true,via:'key',strikeVisual:true}),
+ partial('strike-part-code','Alpha `CODEONLY` Bravo','Alpha `CODEONLY` ~~Brav~~o',{cmd:'strike',first:'CODEONLY',last:'Bravo',a:3,z:4,selected:'EONLY Brav',back:true}),
+ partial('strike-code-heading-skip','## Alpha\n\nText `CODEONLY` Bravo','## Alpha\n\n~~Text `CODEONLY` Brav~~o',{cmd:'strike',last:'Bravo',a:1,z:4,selected:'lphaText CODEONLY Brav'}),
+ partial('strike-code-clear','~~'+strikeSample+'~~',strikeSample,{cmd:'clear',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible}),
+ partial('strike-part-code-only','Alpha `CODEONLY` Bravo',null,{cmd:'strike',first:'CODEONLY',a:1,z:5,invalid:true,via:'key'}),
  partial('plain-native','Alpha and Bravo','A**lph**a and Bravo',{nativeSmoke:true}),
  partial('nbsp-local','Alpha\u00a0and Bravo','A**lph**a\u00a0and Bravo'),
  partial('nbsp-unrelated','Alpha and Bravo\n\nUnrelated\u00a0words','A**lph**a and Bravo\n\nUnrelated\u00a0words'),
@@ -214,9 +224,58 @@ async function run(mode,c){
   const afterSelection=await env.pane.evaluate(readSelection)
   obs.afterSelection=afterSelection
   if(keys[cmd])assert.equal(afterSelection.back,selection.s.back,'direction drift')
-  await page.keyboard.press('Control+z');await waitMd(md)
-  await page.keyboard.press('Control+y');await waitMd(expected)
-  obs.history='exact'
+  if(c.strikeVisual&&mode!=='sv'){
+   const visual=await env.pane.evaluate(el=>[...el.querySelectorAll('code')].filter(n=>n.textContent?.includes('CODEONLY')||n.textContent?.includes('$name')||n.textContent?.includes('${name}')||n.textContent?.includes('printf')).map(n=>{
+    const mark=n.closest('del,s,strike')
+    return {literal:n.textContent,marked:!!mark,decoration:mark&&getComputedStyle(mark).textDecorationLine,display:getComputedStyle(n).display}
+   }))
+   obs.strikeVisual=visual
+   assert.equal(visual.length,c.id.includes('sentence')||c.followMark?3:1,'missing code atom in rendered result')
+   assert.ok(visual.every(v=>v.marked&&v.decoration.includes('line-through')),'code must be rendered inside outer visual strike')
+   if(mode==='wysiwyg'&&c.id==='strike-code-sentence'&&process.env.LOCALMD_STRIKE_SCREENSHOT){await menu.waitFor();assert.ok(await enabled(button(env,'bold'))&&await enabled(button(env,'italic')),'B/I must remain enabled after strike');await env.pane.screenshot({path:process.env.LOCALMD_STRIKE_SCREENSHOT})}
+  }
+  if(c.followMark){
+   const mark=c.followMark,combined=withBounds('~~'+c.followPlain+'~~'),unstruck=withBounds(c.followPlain)
+   // The exact SAME selection must allow the next mark once capability
+   // analysis is settled; no manual deselect/reselect before the first click.
+   await menu.waitFor()
+   assert.ok(await enabled(button(env,mark)),mark+' unavailable after outer strike')
+   assert.ok(await enabled(button(env,mark,'top')),mark+' upper entry disagrees after strike')
+   await invoke(env,mark,'float');await waitMd(combined)
+   assert.equal((await env.pane.evaluate(readSelection)).back,selection.s.back)
+   if(mode!=='sv'){
+    const codes=await env.pane.evaluate(e=>[...e.querySelectorAll('code')].filter(n=>n.textContent?.includes('$name')||n.textContent?.includes('${name}')||n.textContent?.includes('printf')).map(n=>({struck:!!n.closest('del,s,strike'),ordinaryMarked:!!n.closest('b,strong,i,em')})))
+    assert.equal(codes.length,3);assert.ok(codes.every(x=>x.struck&&!x.ordinaryMarked),'code contents should keep strike only')
+   }
+   await menu.waitFor()
+   assert.equal(await button(env,mark).getAttribute('aria-pressed'),'true',mark+' active state missing')
+   await invoke(env,mark,'float');await waitMd(expected)
+   await page.keyboard.press('Control+z');await waitMd(combined)
+   await page.keyboard.press('Control+z');await waitMd(expected)
+   await page.keyboard.press('Control+y');await waitMd(combined)
+   await page.keyboard.press('Control+y');await waitMd(expected)
+   // Undo the repeat, then remove only strike from the B/I result.
+   await page.keyboard.press('Control+z');await waitMd(combined)
+   await select(env,c);await menu.waitFor()
+   assert.ok(await enabled(button(env,'strike')),'outer strike removal unavailable')
+   await invoke(env,'strike','float');await waitMd(unstruck)
+   await page.keyboard.press('Control+z');await waitMd(combined)
+   await page.keyboard.press('Control+y');await waitMd(unstruck)
+   obs.followMark=mark;obs.followHistory='exact mark toggle and strike removal';obs.followResult=unstruck
+  }else if(c.repeat){
+   await menu.waitFor();assert.equal(await button(env,'strike').getAttribute('aria-pressed'),'true','whole code atom should count as active')
+   await invoke(env,'strike',via);await waitMd(md)
+   assert.equal((await env.pane.evaluate(readSelection)).back,selection.s.back,'repeat direction drift')
+   await page.keyboard.press('Control+z');await waitMd(expected)
+   await page.keyboard.press('Control+z');await waitMd(md)
+   await page.keyboard.press('Control+y');await waitMd(expected)
+   await page.keyboard.press('Control+y');await waitMd(md)
+   obs.repeatHistory='exact twice'
+  }else{
+   await page.keyboard.press('Control+z');await waitMd(md)
+   await page.keyboard.press('Control+y');await waitMd(expected)
+   obs.history='exact'
+  }
   const reopened=await mount(mode,expected)
   assert.ok(!await reopened.f.locator('#guard').isVisible(),'reopening result blocked')
   assert.deepEqual(await state(),{md:expected,changes:[]},'reopening wrote source')

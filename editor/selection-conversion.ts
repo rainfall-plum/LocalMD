@@ -748,23 +748,46 @@ export function rowFormattingSelectedRows(parts:RowPart[]){
  return preparedOwner.has(parts)?parts.map(p=>({index:p.index,item:p.item,cell:p.row.cell&&{row:p.row.cell.row,column:p.row.cell.column},path:p.row.path,start:p.a,end:p.b,complete:p.a===0&&p.b===p.row.visible.length})):undefined
 }
 const codeMark=(m:string)=>m.startsWith('NodeCodeSpan:')
+const strikeMark=(m:string)=>m.startsWith('NodeStrikethrough:')
 const clearMark=(m:string)=>/^(NodeStrong|NodeEmphasis|NodeStrikethrough|NodeLink):/.test(m)
+// On a wholly selected code atom, clear only the enclosing strike. Code
+// itself, other enclosing marks and any link destination are still protected.
+const canClearMark=(marks:string[],m:string)=>marks.some(codeMark)?strikeMark(m):clearMark(m)
+const codeAtoms=new WeakMap<Row,{a:number;b:number}[]>()
+function rowCodeAtoms(row:Row){
+ let atoms=codeAtoms.get(row)
+ if(atoms)return atoms
+ atoms=[];let at=0
+ const walk=(nodes:ClearNode[])=>{for(const n of nodes){
+  if(codeMark(n.mark)){atoms!.push({a:at,b:at+n.text.length});at+=n.text.length}
+  else if(n.mark)walk(n.children)
+  else at+=n.text.length
+ }}
+ walk(row.tree);codeAtoms.set(row,atoms);return atoms
+}
 function eligible(p:RowPart,parts:RowPart[],action:RowAction){
  if(action!=='clear'&&parts.length>1&&p.row.kind==='heading')return []
  const {a,b}=action==='clear'?p:trimmed(p)
  if(!rowOpaque(p.row).code)return a<b?[{a,b}]:[]
  const sig=signatureFor(p.row),ranges:{a:number;b:number}[]=[]
- for(let i=a;i<b;){
-  if(sig[i].marks.some(codeMark)){i++;continue}
-  let j=i+1;while(j<b&&!sig[j].marks.some(codeMark))j++
-  let from=i,to=j
+ const wholeAtoms=action==='strike'||action==='clear'
+ let from=p.a
+ const push=(start:number,end:number)=>{
   if(action!=='clear'){
-   while(from<to&&/\s/.test(p.row.visible[from]))from++
-   while(to>from&&/\s/.test(p.row.visible[to-1]))to--
+   // Never cut the interior of an admitted code atom while trimming plain
+   // boundary whitespace. Markdown delimiters must remain outside it.
+   while(start<end&&!sig[start].marks.some(codeMark)&&/\s/.test(p.row.visible[start]))start++
+   while(end>start&&!sig[end-1].marks.some(codeMark)&&/\s/.test(p.row.visible[end-1]))end--
   }
-  if(from<to)ranges.push({a:from,b:to})
-  i=j
+  if(start<end)ranges.push({a:start,b:end})
  }
+ for(const atom of rowCodeAtoms(p.row)){
+  if(atom.b<=p.a)continue
+  if(atom.a>=p.b)break
+  if(wholeAtoms&&p.a<=atom.a&&p.b>=atom.b)continue // atomic outer strike only
+  push(from,Math.min(p.b,atom.a));from=Math.max(from,Math.min(p.b,atom.b))
+ }
+ push(from,p.b)
  return ranges
 }
 export function rowFormattingHasTarget(parts:RowPart[],action:RowAction){
@@ -772,7 +795,7 @@ export function rowFormattingHasTarget(parts:RowPart[],action:RowAction){
 }
 export function rowFormattingNoop(parts:RowPart[],action:RowAction){
  return action==='clear'&&preparedOwner.has(parts)&&parts.length>0&&
-  parts.every(p=>eligible(p,parts,action).every(({a,b})=>signatureFor(p.row).slice(a,b).every(v=>!v.marks.some(clearMark))))
+  parts.every(p=>eligible(p,parts,action).every(({a,b})=>signatureFor(p.row).slice(a,b).every(v=>!v.marks.some(m=>canClearMark(v.marks,m)))))
 }
 // Maintain wrapper identity, preserving each link's exact destination and
 // each untouched code token. Only the chosen wrapper is changed; identical
@@ -793,7 +816,8 @@ function complexRowFormat(row:Row,ranges:{a:number;b:number}[],action:RowAction,
    while(at<ranges.length&&ranges[at].b<=pos)at++
    let next=path
    if(at<ranges.length&&ranges[at].a<=pos){
-    next=path.filter(x=>action==='clear'?!clearMark(x.mark):!x.mark.startsWith(kind+':'))
+    const clearCode=action==='clear'&&path.some(n=>codeMark(n.mark))
+    next=path.filter(x=>action==='clear'?!(clearCode?strikeMark(x.mark):clearMark(x.mark)):!x.mark.startsWith(kind+':'))
     if(!remove&&action!=='clear'){
      const link=next.findLastIndex(x=>x.mark.startsWith('NodeLink:'))
      next.splice(link+1,0,added)
@@ -812,11 +836,11 @@ function complexRowFormat(row:Row,ranges:{a:number;b:number}[],action:RowAction,
 type SeamMemo={a:number;b:number;start:number;stop:number;neutral:boolean}
 const newSeamMemo=():SeamMemo=>({a:-1,b:-1,start:0,stop:0,neutral:false})
 function seamNeutral(sig:ReturnType<typeof clearSignature>,i:number,a:number,b:number,kind:string,memo:SeamMemo){
- if(sig[i].char!==' '||sig[i].marks.some(m=>m.startsWith(kind+':')))return false
+ if(sig[i].char!==' '||sig[i].marks.some(m=>m.startsWith(kind+':')||codeMark(m)))return false
  if(memo.a===a&&memo.b===b&&memo.start<=i&&i<memo.stop)return memo.neutral
  let left=i-1,right=i+1
- while(left>=a&&sig[left].char===' ')left--
- while(right<b&&sig[right].char===' ')right++
+ while(left>=a&&sig[left].char===' '&&!sig[left].marks.some(codeMark))left--
+ while(right<b&&sig[right].char===' '&&!sig[right].marks.some(codeMark))right++
  const other=(v:typeof sig[number])=>v.marks.filter(m=>!m.startsWith(kind+':')).slice().sort()
  // One examination per contiguous space run, not one rescan per character.
  memo.a=a;memo.b=b;memo.start=left+1;memo.stop=right
@@ -857,11 +881,13 @@ function fallbackRowFormat(row:Row,ranges:{a:number;b:number}[],kind:string,mark
   let path=paths[i]
   if(at<ranges.length&&ranges[at].a<=i){
    if(remove)path=path.filter(n=>!n.mark.startsWith(kind+':'))
-   else if(!path.some(n=>n.mark.startsWith(kind+':'))&&!seamNeutral(sig,i,ranges[at].a,ranges[at].b,kind,memo))
-    // Keep an added overlapping mark inside non-target wrappers, avoiding
-    // ambiguous five-star delimiters. Adjacent equivalent target wrappers
-    // coalesce above, while links/code retain independent identity.
-    path=[...path,added]
+   else if(!path.some(n=>n.mark.startsWith(kind+':'))&&!seamNeutral(sig,i,ranges[at].a,ranges[at].b,kind,memo)){
+    // Keep an added overlapping mark inside non-target wrappers. A wholly
+    // selected inline-code atom must instead receive the strike OUTSIDE its
+    // existing backtick delimiters, never inside the literal.
+    const code=path.findIndex(n=>codeMark(n.mark))
+    path=code<0?[...path,added]:[...path.slice(0,code),added,...path.slice(code)]
+   }
   }
   const char=row.visible[i];emit(char,path)
   expect.push({char,marks:normal(path.map(n=>n.mark))})
@@ -885,24 +911,33 @@ export function rowFormattingPressed(parts:RowPart[],action:Exclude<RowAction,'c
  }
  return count>0
 }
-const fallbackPlans=new WeakMap<RowPart[],Set<RowAction>>()
+type MarkVariant=0|1|2
+const fallbackPlans=new WeakMap<RowPart[],Map<RowAction,MarkVariant>>()
 export function planRowFormatting(m:BlockModel,parts:RowPart[],action:RowAction,render:RenderAstJson,preview=false):Edit|undefined{
  if(preparedOwner.get(parts)!==m)return
- if(fallbackPlans.get(parts)?.has(action))return rowFormattingCandidate(m,parts,action,render,preview,true)
- const first=rowFormattingCandidate(m,parts,action,render,preview,false)
+ const cached=fallbackPlans.get(parts)?.get(action)
+ if(cached!==undefined)return rowFormattingCandidate(m,parts,action,render,preview,cached)
+ const first=rowFormattingCandidate(m,parts,action,render,preview,0)
  if(first||action==='clear'||!parts.some(p=>signatureFor(p.row).some(v=>v.marks.length)))return first
- // Only a failed marked-row candidate gets one alternative; the fast
- // homogeneous preview still parses once. A successful preview pins the
- // alternative for the full candidate proof (never permission to write).
- const next=rowFormattingCandidate(m,parts,action,render,preview,true)
- if(next&&preview){let set=fallbackPlans.get(parts);if(!set){set=new Set;fallbackPlans.set(parts,set)}set.add(action)}
- return next
+ // Ordinary marked rows retain one bounded fallback; a selected ordinary
+ // run next to preserved code inside an existing strike can make Lute read
+ // asterisk+terminal punctuation as literal. Only that proven context may
+ // also try the equivalent underscore spelling for the NEW B/I mark.
+ const variants:MarkVariant[]=[1]
+ if((action==='bold'||action==='italic')&&parts.some(p=>rowOpaque(p.row).code&&
+  signatureFor(p.row).slice(p.a,p.b).some(v=>v.marks.some(strikeMark)&&!v.marks.some(codeMark))))variants.push(2)
+ for(const variant of variants){
+  const next=rowFormattingCandidate(m,parts,action,render,preview,variant)
+  if(!next)continue
+  if(preview){let map=fallbackPlans.get(parts);if(!map){map=new Map;fallbackPlans.set(parts,map)}map.set(action,variant)}
+  return next
+ }
 }
-function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,render:RenderAstJson,preview:boolean,fallback:boolean):Edit|undefined{
+function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,render:RenderAstJson,preview:boolean,variant:MarkVariant):Edit|undefined{
  const base=blockWitnesses(m)
  if(!base||!parts.length||parts.length>128||preparedOwner.get(parts)!==m)return
  const normal=(marks:string[])=>marks.slice().sort()
- const kind=action==='clear'?'':rowKind[action],marker=action==='clear'?'':rowMarker[action]
+ const kind=action==='clear'?'':rowKind[action],baseMarker=action==='clear'?'':rowMarker[action]
  const spans=parts.map(p=>({...p,sig:signatureFor(p.row),ranges:eligible(p,parts,action)})).filter(p=>p.ranges.length)
  if(!spans.length||spans.some(p=>p.ranges.some(({a,b})=>!glyphBoundary(p.row.visible,a)||!glyphBoundary(p.row.visible,b))))return
  const remove=action!=='clear'&&spans.every(p=>p.ranges.every(({a,b})=>allTarget(p.sig,a,b,kind)))
@@ -910,12 +945,14 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  let at=spans[0].row.from,replacement='',end=at
  for(const {row,sig,index,ranges} of spans){
   if(row.from<end||changes.has(row.node))return
-  if(action==='clear'&&!ranges.some(({a,b})=>sig.slice(a,b).some(x=>x.marks.some(clearMark))))continue
+  if(action==='clear'&&!ranges.some(({a,b})=>sig.slice(a,b).some(x=>x.marks.some(m=>canClearMark(x.marks,m)))))continue
   if(!remove&&action!=='clear'&&ranges.every(({a,b})=>allTarget(sig,a,b,kind)))continue
   let raw:string,alternative:ReturnType<typeof fallbackRowFormat>
   // Keep the measured homogeneous/simple row path unchanged.
   const opaque=rowOpaque(row)
-  if(fallback){alternative=fallbackRowFormat(row,ranges,kind,marker,remove);if(!alternative)return;raw=alternative.raw}
+  const alternate=variant===2&&opaque.code&&ranges.some(({a,b})=>sig.slice(a,b).some(v=>v.marks.some(strikeMark)&&!v.marks.some(codeMark)))
+  const marker=alternate&&action==='bold'?'__':alternate&&action==='italic'?'_':baseMarker
+  if(variant!==0){alternative=fallbackRowFormat(row,ranges,kind,marker,remove);if(!alternative)return;raw=alternative.raw}
   else if(ranges.length===1&&!opaque.code&&!opaque.link){
    const {a,b}=ranges[0]
    const head=clearSlice(row.tree,0,a,false),tail=clearSlice(row.tree,b,row.visible.length,false)
@@ -928,7 +965,7 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
   const expect=alternative?.expect??sig.map((v,i)=>{
    while(ri<ranges.length&&ranges[ri].b<=i)ri++
    if(ri===ranges.length||i<ranges[ri].a)return {char:v.char,marks:normal(v.marks)}
-   const marks=action==='clear'?v.marks.filter(m=>!clearMark(m)):v.marks.filter(x=>!x.startsWith(kind+':'))
+   const marks=action==='clear'?v.marks.filter(m=>!canClearMark(v.marks,m)):v.marks.filter(x=>!x.startsWith(kind+':'))
    if(!remove&&action!=='clear')marks.push(kind+':'+marker+':'+marker)
    return {char:v.char,marks:normal(marks)}
   })
