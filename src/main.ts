@@ -94,8 +94,6 @@ async function main(){
     catch(e){const code=(e as {code?:string}).code;console.log(JSON.stringify({code:code??'UNAVAILABLE',message:['AGENT_DISABLED','BAD_REQUEST','TOO_LARGE','UNAVAILABLE'].includes(code??'')?(e as Error).message:'无法完成本机检索。'}));process.exitCode=1}
     return
   }
-  // The search-only native client does not need the server dependency graph.
-  const {createServer}=await import('./server.js')
   const target=action==='open'?browserTarget(process.argv.slice(2)):'default'
   if(await controlExisting(target))return
   if(action!=='open'){
@@ -103,6 +101,8 @@ async function main(){
     if(action==='status')process.exitCode=3
     return
   }
+  // Only a new local server needs to load the server dependency graph.
+  const {createServer}=await import('./server.js')
   const cfg=loadConfig(configFile)
   if(!existsSync(path.dirname(controlDir)))privateDir(path.dirname(controlDir))
   privateDir(controlDir)
