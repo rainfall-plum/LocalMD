@@ -11,53 +11,13 @@ import { readPref, writePref, asBool } from './navPrefs'
 import { Panel, PanelActions } from './Panel'
 import type { Move } from './useReorder'
 import { useTreePointerSort } from './useTreePointerSort'
-import { groupOf, itemId, reorder, sortTreeRows, compareTreeNames as compare, type Order } from './treeOrder'
+import { groupOf, itemId, reorder, compareTreeNames as compare, type Order } from './treeOrder'
 
-type Tree = { key: string; label: string; online: boolean; children: Map<string, Tree>; docs: Entry[] }
-type Row = { depth: number; key: string } & ({ file: Entry } | { dir: Tree; expanded: boolean })
-
-function buildTree({ roots, docs, folders }: Catalog) {
-  const trees = new Map<string, Tree>()
-  for (const root of roots) trees.set(root.id, { key: root.id, label: root.id, online: root.online, children: new Map(), docs: [] })
-  function ensure(rootId:string, parts:string[]) {
-    let dir = trees.get(rootId)
-    if (!dir) return
-    for (const label of parts) {
-      if (!dir.children.has(label)) dir.children.set(label, { key: dir.key + '/' + label, label, online: true, children: new Map(), docs: [] })
-      dir = dir.children.get(label)!
-    }
-    return dir
-  }
-  for (const folder of folders ?? []) ensure(folder.rootId,folder.path.split('/'))
-  for (const file of docs) ensure(file.rootId,file.path.split(/[\\/]/).slice(0,-1))?.docs.push(file)
-  return trees
-}
+import { buildTree, folderKeys, rowsOf, siblingsOf, type Tree, type Row } from './sidebarTree'
 
 // Keep disclosure state for this workspace session, including when its drawer unmounts.
 // New folders, a fresh launch and newly registered roots always start collapsed.
 let sessionOpen = new Set<string>()
-function folderKeys(tree: Tree, into = new Set<string>()) {
-  into.add(tree.key)
-  for (const child of tree.children.values()) folderKeys(child, into)
-  return into
-}
-function rowsOf(trees: Map<string, Tree>, opened: Set<string>, order: Order) {
-  const result: Row[] = []
-  const folder = (dir: Tree, depth: number): Row => ({ key: dir.key, dir, depth, expanded: opened.has(dir.key) })
-  function visit(rows: Row[]) {
-    for (const row of sortTreeRows(rows, order)) {
-      result.push(row)
-      if (!('dir' in row) || !row.expanded) continue
-      const depth = row.depth + 1
-      const folders = [...row.dir.children.values()].sort((a, b) => compare(a.label, b.label))
-      const files = [...row.dir.docs].sort((a, b) => compare(a.path, b.path))
-      visit([...folders.map(dir => folder(dir, depth)), ...files.map(file => ({ key: file.docId, file, depth }))])
-    }
-  }
-  visit(Array.from(trees.values(), tree => folder(tree, 0)))
-  return result
-}
-
 function relative(ns: string) {
   const date = new Date(timestamp(ns))
   const today = new Date()
@@ -235,9 +195,7 @@ function Sidebar({ catalog, preferences, request, input, close, onOpen }: Sideba
       const {key,by}=(e as CustomEvent<{key:string;by:string}>).detail
       const group='in:'+key
       if(by==='restore'){setConfirmRestore(group);return}
-      const all=new Set<string>()
-      for(const root of trees.values())folderKeys(root,all)
-      const siblings=rowsOf(trees,all,order).filter(row=>groupOf(row)===group&&!('file' in row&&row.file.generatedIndex))
+      const siblings=siblingsOf(trees,key,order)
       const ids=()=>siblings.map(itemId)
       if(by==='pin'){
         void ws.library.change({pinned:{...(pinned??order),[group]:ids()},pinnedAt:Date.now()},'已固定该目录的排序')
