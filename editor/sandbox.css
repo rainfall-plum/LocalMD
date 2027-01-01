@@ -70,6 +70,15 @@ html[data-toolbar=hidden] #editor .vditor-toolbar{display:none}
  color:var(--text-primary);background:var(--bg-primary);font:400 var(--reading-size)/var(--reading-leading) var(--sans);text-rendering:optimizeLegibility;caret-color:var(--accent);
  padding-block:clamp(24px,4vh,54px) max(18vh,100px)!important;
 }
+/* Shared wrapping for rendered prose in every typography preset (including
+   reading and split preview). Prefer native CJK and whole-word opportunities;
+   only an overlong unbroken run needs emergency wrapping. The Markdown source
+   textarea keeps Vditor's own whitespace and wrapping policy. Task items
+   explicitly override the upstream .vditor-task {word-break:break-all}. */
+#editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-preview) > .vditor-reset,
+#editor .vditor-reset .vditor-task {
+  word-break:normal;overflow-wrap:anywhere;
+}
 #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset {padding-inline:max(var(--gutter),calc((100% - var(--body-max))/2))!important}
 html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{padding-inline:var(--gutter)!important}
 #editor .vditor-reset :is(h1,h2,h3,h4,h5,h6){color:var(--text-primary);border:none;font-weight:650;margin-block:1.4em .4em;padding:0;line-height:1.32;letter-spacing:-.014em;scroll-margin-top:18px}
@@ -105,7 +114,7 @@ html[data-width=full] #editor :is(.vditor-wysiwyg,.vditor-ir) > .vditor-reset{pa
 #editor .vditor-reset :not(pre)>code:not(pre:not(.vditor-reset) code,.katex code){
   color:var(--inline-code-ink);background:var(--inline-code-bg);font-size:.94em;
   line-height:inherit;vertical-align:baseline;padding:0 .24em;border-radius:4px;
-  box-decoration-break:clone;-webkit-box-decoration-break:clone;overflow-wrap:anywhere;
+  box-decoration-break:clone;-webkit-box-decoration-break:clone;word-break:normal;overflow-wrap:anywhere;
 }
 #editor .vditor-reset :is(h1,h2,h3,h4,h5,h6) code:not(pre:not(.vditor-reset) code,.katex code){
   font-size:inherit;font-weight:inherit;line-height:inherit;letter-spacing:normal;
@@ -200,7 +209,7 @@ html[data-document-density=kai] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-p
   & :is(td,th){font-family:var(--sans);font-size:16px;line-height:1.6}
 }
 #editor .vditor-reset pre{max-width:100%;box-sizing:border-box}
-#editor .vditor-reset pre>code{box-sizing:border-box;max-width:100%;display:block;overflow-x:auto;white-space:pre;
+#editor .vditor-reset pre>code{box-sizing:border-box;max-width:100%;display:block;overflow-x:auto;white-space:pre;word-break:normal;overflow-wrap:normal;
  color:var(--text-primary);background:var(--bg-code);border-radius:var(--code-radius);padding:var(--code-inset);font-size:14px;line-height:var(--code-leading);tab-size:4}
 
 /* Vditor keeps a source pre and a rendered pre for each WYSIWYG code block.

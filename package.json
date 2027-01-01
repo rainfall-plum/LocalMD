@@ -26,6 +26,7 @@
     "test:lan": "node tests/lan-acceptance.browser.mjs",
     "test:lan:owner": "node tests/lan-owner.browser.mjs",
     "test:lan:server": "vitest run tests/lan-network.test.ts tests/lan-server.test.mjs",
+    "test:text-wrap": "node tests/text-wrap.browser.mjs",
     "test:document-density": "node tests/document-density.browser.mjs && node tests/document-density-settings.browser.mjs",
     "test:settings": "node tests/settings.browser.mjs",
     "test:settings:desktop": "node tests/settings-desktop-acceptance.browser.mjs",
