@@ -14,18 +14,23 @@ function expand(name,seen=[]){
     return alias||command==='npm test'?expand(alias?.[1]??'test',[...seen,name]):[command]
   })
 }
-test('frontend release gate remains last; all 175 original leaves keep order with clipboard/list, block-editing and selection regressions',()=>{
+test('frontend release gate remains last; all 175 original leaves keep order with clipboard/list, block-editing and selection/performance regressions',()=>{
   const leaves=expand('verify:release'),entry='node tests/frontend-repairs-release-gate.mjs'
   const newLeaves=['node tests/mixed-image-paste.browser.mjs','node tests/rendered-image-copy.browser.mjs','node tests/nested-marker-mutations.browser.mjs','node tests/mixed-clipboard-native.browser.mjs']
   const blockLeaves=['node tests/block-controls.browser.mjs','node tests/block-drag-geometry.browser.mjs','node tests/block-drag-ghost.browser.mjs','node tests/block-drag-layout.browser.mjs','node tests/block-drag-vertical.browser.mjs','node tests/block-rich-structural-move.browser.mjs','node tests/block-fold-move.browser.mjs','node tests/block-slash.browser.mjs','node tests/block-gap-proof-check.mjs','node tests/block-gap-normalization.browser.mjs','node tests/block-portable-host.browser.mjs','node tests/portable-copy.browser.mjs','node tests/block-draft-grip.browser.mjs','node tests/block-drag-transfer.browser.mjs']
-  const interactionLeaves=["node tests/code-block-tools.browser.mjs","node tests/document-edit-protection.browser.mjs","node tests/code-header-language.browser.mjs","node tests/table-column-widths.browser.mjs","node tests/table-header-wrap.browser.mjs"]
-  const selectionLeaves=["node tests/auto-context-panel.browser.mjs","node tests/selection-conversions.browser.mjs","node tests/selection-toolbar-setting.browser.mjs","node tests/selection-scroll-follow.browser.mjs","node tests/selection-toolbar-grid.browser.mjs","node tests/selection-panel-collision.browser.mjs","node tests/selection-toolbar-persistence.browser.mjs","node tests/selection-toolbar-clear.browser.mjs","node tests/selection-editor-perf.browser.mjs","node tests/selection-format-paint.browser.mjs"]
-  assert.equal(leaves.length,209)
-  for(const added of [...interactionLeaves,...selectionLeaves])assert.equal(leaves.filter(x=>x===added).length,1)
+  // Preserve the post-175 additions explicitly; neither rewrite nor weaken the original release hashes.
+  const densityLeaves=["node tests/document-density.browser.mjs","node tests/document-density-settings.browser.mjs"]
+  const interactionLeaves=["node tests/code-block-tools.browser.mjs","node tests/code-tools-pointer-budget.browser.mjs","node tests/document-edit-protection.browser.mjs","node tests/code-header-language.browser.mjs","node tests/table-column-widths.browser.mjs","node tests/table-header-wrap.browser.mjs","node tests/table-cell-wrap.browser.mjs"]
+  const selectionLeaves=["node tests/auto-context-panel.browser.mjs","node tests/selection-conversions.browser.mjs","node tests/selection-toolbar-setting.browser.mjs","node tests/selection-scroll-follow.browser.mjs","node tests/selection-toolbar-grid.browser.mjs","node tests/selection-panel-collision.browser.mjs","node tests/selection-projection-alignment.browser.mjs","node tests/selection-toolbar-persistence.browser.mjs","node tests/selection-toolbar-clear.browser.mjs","node tests/selection-editor-perf.browser.mjs","node tests/selection-format-paint.browser.mjs"]
+  assert.equal(leaves.length,214)
+  assert.equal(new Set(leaves).size,leaves.length,'duplicate direct release command')
+  for(const added of [...densityLeaves,...interactionLeaves,...selectionLeaves])assert.equal(leaves.filter(x=>x===added).length,1)
+  assert.deepEqual(expand("test:document-density"),densityLeaves)
+  assert.equal(leaves.indexOf(densityLeaves[1]),leaves.indexOf(densityLeaves[0])+1)
   assert.deepEqual(expand("test:four-interactions"),interactionLeaves)
   assert.deepEqual(expand("test:selection-interactions"),selectionLeaves)
   assert.equal(leaves.indexOf(selectionLeaves[0]),leaves.indexOf(interactionLeaves.at(-1))+1)
-  const previousLeaves=leaves.filter(x=>!blockLeaves.includes(x)&&!interactionLeaves.includes(x)&&!selectionLeaves.includes(x))
+  const previousLeaves=leaves.filter(x=>!blockLeaves.includes(x)&&!densityLeaves.includes(x)&&!interactionLeaves.includes(x)&&!selectionLeaves.includes(x))
   assert.equal(previousLeaves.length,180)
   assert.equal(digest(JSON.stringify(previousLeaves.filter(x=>x!=='node tests/mixed-clipboard-native.browser.mjs'))),'3b8129a9b07873b5f3b928d947e705346695dc9c002857fd127b04d0fc911b04')
   for(const added of [...newLeaves,...blockLeaves])assert.equal(leaves.filter(x=>x===added).length,1)
@@ -36,7 +41,7 @@ test('frontend release gate remains last; all 175 original leaves keep order wit
   assert.equal(leaves.at(-1),entry)
   assert.equal(leaves.filter(x=>x===entry).length,1)
   assert.equal(digest(JSON.stringify(previousLeaves.slice(0,-1).filter(x=>!newLeaves.includes(x)))),'7bfa643abcd011ff817fbd369c1503900ccfee05d8e0ea1232fe32719f54bbaf')
-  assert.equal(expand('build').length,3);assert.equal(previousLeaves.length-expand('build').length+1,178);assert.equal(leaves.length-expand('build').length+1,207)
+  assert.equal(expand('build').length,3);assert.equal(previousLeaves.length-expand('build').length+1,178);assert.equal(leaves.length-expand('build').length+1,212)
   assert.equal(scripts['test:frontend-repairs'],entry)
   assert.deepEqual(frontendEntries,[
     ['frontend-unified-report.browser.mjs','QA_EVIDENCE',26],
