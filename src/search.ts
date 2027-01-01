@@ -3,24 +3,43 @@ import { Worker, parentPort, workerData } from 'node:worker_threads'
 import type { Storage } from './storage.js'
 import type { Hit } from './contracts.js'
 
+// The Agent scan reports omitted long lines, even on a no-hit page. A
+// negative trigram witness alone cannot establish that reporting is complete.
+function longestSourceLine(text:string){
+  let longest=0
+  for(let start=0;start<=text.length;){
+    const nl=text.indexOf('\n',start),end=nl<0?text.length:nl
+    longest=Math.max(longest,end-start-(end>start&&text.charCodeAt(end-1)===13?1:0))
+    if(nl<0)break;start=end+1
+  }
+  return longest
+}
+
 // A bounded, disposable owner-only trigram index. Recheck path, access and file
 // identity before using a hit OR a negative result. Never index drafts.
 export class SearchCache {
   private db = new DatabaseSync(':memory:')
-  private stamps = new Map<string,{row:number;stamp:string;size:number;at:number}>()
+  private stamps = new Map<string,{row:number;stamp:string;size:number;at:number;longestLine?:number}>()
   private bytes=0
   private serial=0
   constructor(){
     this.db.exec("CREATE VIRTUAL TABLE content USING fts5(body, tokenize='trigram')")
   }
   close(){this.db.close()}
-  async text(files:Storage,id:string,query:string,maxBytes?:number) {
+  async text(files:Storage,id:string,query:string,maxBytes?:number,scanLineLimit?:number) {
     const old=this.stamps.get(id)
     if(old && Date.now()-old.at<60000 && await files.verifySearchSource(id,old.stamp) && this.stamps.get(id)===old){
       // Use a literal trigram candidate only for scripts with predictable folding.
-      if(/^[\p{Script=Han}0-9]{3,}$/u.test(query) &&
-        !this.db.prepare('SELECT 1 FROM content WHERE rowid=? AND content MATCH ?').get(old.row,'"'+query+'"'))return ''
-      return String(this.db.prepare('SELECT body FROM content WHERE rowid=?').get(old.row)?.body??'')
+      const body=()=>String(this.db.prepare('SELECT body FROM content WHERE rowid=?').get(old.row)?.body??'')
+      if((scanLineLimit===undefined||old.longestLine===undefined||old.longestLine<=scanLineLimit)&&/^[\p{Script=Han}0-9]{3,}$/u.test(query) &&
+        !this.db.prepare('SELECT 1 FROM content WHERE rowid=? AND content MATCH ?').get(old.row,'"'+query+'"')){
+        if(scanLineLimit===undefined||old.longestLine!==undefined)return ''
+        // Calculate only for Agent negative hits that need omission accounting.
+        // Ordinary owner search and the first (cold) cache fill stay unchanged.
+        const text=body();old.longestLine=longestSourceLine(text)
+        return old.longestLine<=scanLineLimit?'':text
+      }
+      return body()
     }
     const fresh=await files.searchRecord(id,maxBytes)
     if(!fresh)return

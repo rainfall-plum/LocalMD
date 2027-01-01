@@ -5,7 +5,8 @@ export type ScanOptions={offset:number;limit:number;context:number;section:Secti
 export type AgentHit={line:number;column:number;length:number;match:string;section:Exclude<Section,'any'>;heading?:string;before?:string;after?:string;matchTruncated?:true;detailTruncated?:true}
 type Row={hit:AgentHit;offset:number;longLinesBefore?:number}
 type ScanResult={rows:Row[];longLines:number}
-const maxLine=16384
+export const AGENT_MAX_LINE_CHARS=16384
+const maxLine=AGENT_MAX_LINE_CHARS
 const cuts=(s:string,at:number)=>at>0&&at<s.length&&s.charCodeAt(at-1)>=0xd800&&s.charCodeAt(at-1)<=0xdbff&&s.charCodeAt(at)>=0xdc00&&s.charCodeAt(at)<=0xdfff
 const slice=(s:string,start:number,end:number)=>s.slice(start+(cuts(s,start)?1:0),end-(cuts(s,end)?1:0))
 

@@ -5,7 +5,7 @@ import {fail,secret} from './leases.js'
 import type {Storage} from './storage.js'
 import type {SearchCache} from './search.js'
 import {searchMatcher} from './search-matcher.js'
-import {agentScanner,type AgentHit} from './agent-search-scan.js'
+import {agentScanner,AGENT_MAX_LINE_CHARS,type AgentHit} from './agent-search-scan.js'
 import {AGENT_MIN_CHARS,AGENT_DEFAULT_CHARS,AGENT_MAX_CHARS} from './agent-search-limits.js'
 
 export const agentSearchRoute='/api/agent/search'
@@ -139,7 +139,7 @@ export function registerAgentSearch(app:FastifyInstance,files:Storage,cache:()=>
         visited++
         const cap=docByteBudget
         if(d.size>cap){if(resumeStamp)fail(409,'CURSOR_STALE','分页文档已变化。');skipped++;continue}
-        const text=await cache().text(files,d.docId,opt.regex?'':opt.q,cap).catch(()=>undefined)
+        const text=await cache().text(files,d.docId,opt.regex?'':opt.q,cap,AGENT_MAX_LINE_CHARS).catch(()=>undefined)
         if(resumeStamp&&(text===undefined||resumeStamp!==hash(text)))fail(409,'CURSOR_STALE','分页文档已变化，请重新查询。')
         if(text===undefined){skipped++;continue}
         scanned++;bytes+=Math.max(d.size,text.length)

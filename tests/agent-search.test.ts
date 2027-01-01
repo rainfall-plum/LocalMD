@@ -76,6 +76,10 @@ it('accepts only canonical scope and bounded matching options over an authentica
     await mkdir(path.dirname(file),{recursive:true});await writeFile(file,body)
     await writeFile(path.join(docs,'excluded.md'),'Needle EXCLUDED')
     await writeFile(path.join(docs,'elsewhere.md'),'Needle other '+('big '.repeat(500)))
+    const cacheDir=path.join(docs,'LongLineCache');await mkdir(cacheDir)
+    // The same no-hit Han query must report omission identically before and
+    // after the cache has a negative trigram witness for this document.
+    await writeFile(path.join(cacheDir,'long.md'),'# head\r\n'+'a'.repeat(16385)+'\r\n~~~txt\r\n'+'b'.repeat(16385)+'\r\n~~~\r\n'+'c'.repeat(16384)+'\r\n')
     const budgets=path.join(docs,'Budget');await mkdir(budgets)
     await writeFile(path.join(budgets,'多命中.md'),('# 标题\n'+('上'.repeat(64)+'文'.repeat(120)+'下'.repeat(64)+'\n').repeat(50))+'末'.repeat(16385))
     await writeFile(path.join(budgets,'过大.md'),'z'.repeat(2*1024*1024+1))
@@ -94,6 +98,14 @@ it('accepts only canonical scope and bounded matching options over an authentica
     const server=svr,url=server.origin+agentSearchRoute
     const post=(payload:object,token:string|undefined=server.issueSearchGrant(),extra:Record<string,string>={})=>
       fetch(url,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{}),...extra},body:JSON.stringify(payload)})
+    const cacheReq={q:'\u4e0d\u5b58\u5728',rootId:'notes',directory:'LongLineCache',maxChars:512}
+    for(const [section,longLines] of [['any',2],['body',1],['code',1],['heading',0]] as const){
+      for(let attempt=0;attempt<2;attempt++){
+        const raw=await (await post({...cacheReq,section})).text()
+        expect.soft(raw.length).toBeLessThanOrEqual(cacheReq.maxChars)
+        expect.soft(JSON.parse(raw)).toMatchObject({returned:0,scanned:1,skipped:0,longLines,partial:!!longLines,nextCursor:null})
+      }
+    }
     expect((await post({q:'Needle'},'')).status).toBe(401)
     const token=server.issueSearchGrant()!
     expect((await post({q:'Needle'},token,{origin:server.origin})).status).toBe(403)
