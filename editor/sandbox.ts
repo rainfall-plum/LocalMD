@@ -2,6 +2,7 @@ import {installTableWidths,type WidthAnchor} from './table-column-widths'
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
 import {installSelectionToolbar} from './selection-context-menu'
 import {selectionIcon,type SelectionIcon} from './selection-icons'
+import {proveReferenceGap,restoreReferenceGap,type ReferenceGap} from './reference-gap'
 import {proveSelectionFoldProjection} from './selection-conversion'
 import {proveBlockMoveProjection,proveParagraphGapProjection} from './block-gap-proof'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
@@ -96,7 +97,7 @@ bridge.localTableReplacement=(old,replacement)=>{
 bridge.localFitSuggestion = fitSuggestion
 bridge.localContextPanel = annotateContextPanel
 bridge.localPreserveSelectedImagePanel = preserveSelectedImagePanel
-const nativePopovers = installNativePopovers(root,e=>Boolean(editor?.vditor.hint.select(e,editor.vditor)),runHeadingAction)
+const nativePopovers = installNativePopovers(root,e=>Boolean(editor?.vditor.hint.select(e,editor.vditor)),runHeadingAction,()=>Boolean(editor&&blockEditable()))
 let channel: MessagePort
 let contextWatch=0,contextSampleTimer:number|undefined
 let contextPointer:{x:number;y:number;buttons:number;time:number}|undefined
@@ -201,6 +202,7 @@ let openingConversionGuard:{epoch:number;revision:number}|undefined
 // normalized value to enter the host draft/original persistence pipeline.
 let emptyTaskProofFailed=false,emptyTaskSerializationUnsafe=false
 let openingConversion: { original: string; normalized: string } | undefined
+let openingReferenceGap:{proof:ReferenceGap;node?:HTMLElement}|undefined,referenceGapFailed=false
 let headingBaseline: {rev:string;text:string} | undefined
 const headingBaselineCache:HeadingBaselineCache={}
 let headingActionsShown=true,headingActionsBusy=false
@@ -628,9 +630,28 @@ function preserveFold(serialized:string){
   const preserved=restoreFoldSpacing(normalized,foldLayout)
   return editor&&preserved!==normalized&&editor.vditor.lute.Md2HTML(preserved)===editor.vditor.lute.Md2HTML(normalized)?preserved:normalized
 }
+function liveReferenceGap(){
+  const gap=openingReferenceGap,pane=mode==='wysiwyg'&&editor?.vditor.wysiwyg?.element
+  if(!gap||!pane)return false
+  const match=(n:Element)=>n instanceof HTMLElement&&n.parentElement===pane&&n.dataset.type==='link-ref-defs-block'&&n.textContent?.replace(/\n+$/,'')===gap.proof.line
+  if(gap.node&&match(gap.node))return true
+  const nodes=Array.from(pane.querySelectorAll<HTMLElement>(':scope > [data-type="link-ref-defs-block"]')).filter(match)
+  gap.node=nodes.length===1?nodes[0]:undefined
+  return !!gap.node
+}
 function text(serialized?: string){
   if(!editor)return source
-  return mode==='sv'?editor.vditor.sv!.element.value:preserveFold(serialized ?? editor.getValue())
+  if(mode==='sv')return editor.vditor.sv!.element.value
+  const value=preserveFold(serialized ?? editor.getValue())
+  // A mount-time source/AST witness plus the actual unchanged rich
+  // definition preserves its author-written separator on subsequent edits.
+  // No parse, new projection or global gap rewrite during ordinary input.
+  if(openingReferenceGap){
+    const restored=liveReferenceGap()?restoreReferenceGap(openingReferenceGap.proof,source,value):undefined
+    referenceGapFailed=restored===undefined
+    return restored??value
+  }
+  return value
 }
 function historySource(){return {source,sourceRevision,mode,epoch}}
 function historySelection(){
@@ -803,6 +824,13 @@ function flush(serialized?: string) {
   if (loading || readOnly || blocked || composing || !editor) return
   openingConversionGuard=undefined
   const serializedValue = text(serialized)
+  if(referenceGapFailed){
+    // The same reference node/unique source anchor can no longer be
+    // proved. Never apply a previously valid gap witness to edited syntax,
+    // code or repeated definitions. Keep original bytes until confirmation.
+    openingReferenceGap=undefined;referenceGapFailed=false
+    if(serializedValue!==source){compareConversion(source,serializedValue);permissions();return}
+  }
   if(mode!=='sv'&&(emptyTaskProofFailed||emptyTaskSerializationUnsafe)){protectEmptyTasks();permissions();return}
   // Merely opening, leaving or saving a normalized preview is not an edit.
   // Undo back to that preview returns the exact original source too.
@@ -947,8 +975,9 @@ const blockHost:BlockControlsOwner={
   apply(owner,plan,scope){
     if(!editor||!blockEditable()||source!==plan.baseText||sourceRevision!==plan.baseRevision||
       epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||owner.pane!==editor.vditor[mode]?.element)return false
+    const inline=typeof scope==='object'?scope:undefined
     const current=editor,v=current.vditor,pane=owner.pane,prior=source,next=plan.expectedText
-    const exact=()=>!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe
+    const exact=()=>!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!referenceGapFailed
     // Match getMarkdown + the persisted terminal LF policy before touching
     // the live view. No aliases may silently map the expected text elsewhere.
     const seen=text(),resolve=(value:string)=>headingAliases.get(value)??(openingConversion?.normalized===value?openingConversion.original:value)
@@ -981,19 +1010,24 @@ const blockHost:BlockControlsOwner={
       return {tables,folds,view:restored}
     }
     if(mode!=='sv'){
-      if(formattedMove&&((plan.operation!=='move'&&scope!=='selected-content'&&scope!=='selected-fold')||
+      if(formattedMove&&((!inline&&plan.operation!=='move'&&scope!=='selected-content'&&scope!=='selected-fold')||
         seen!==prior&&!(plan.operation==='move'&&allowMarkdownConversion&&resolve(seen)===prior&&
           blockProjection(()=>proveBlockMoveProjection(prior,seen,owner.revision,owner.render)))||
         tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
       const projected=blockProjection(()=>{
         const html=mode==='ir'?v.lute.Md2VditorIRDOM(next):v.lute.Md2VditorDOM(next)
+        // Share one inert candidate DOM between the positional witness and
+        // table spelling proof. Detached image/media nodes must not load.
+        const detached=inline||formattedMove?document.createElement('template').content.ownerDocument.createElement('div'):undefined
+        if(detached)detached.innerHTML=html
+        if(inline&&(!detached||!inline.verify(detached,true,false)))return
         const md=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
-        if(formattedMove){
-          const template=document.createElement('template');template.innerHTML=html
-          return moveLayout(next,md,Array.from(template.content.querySelectorAll('table')))?.view
-        }
+        if(formattedMove)return moveLayout(next,md,Array.from(detached!.querySelectorAll('table')))?.view
         return md.replace(/\n+$/,'')+(prior.match(/\n+$/)?.[0]??'')
       })
+      // Inline marks have no permission to normalize surrounding gaps, numbering,
+      // checkboxes or any other source bytes. Restore verified table layout only.
+      if(inline&&(seen!==prior||projected!==next))return false
       if(scope==='selected-fold'&&seen===prior&&projected!==undefined&&projected!==next&&proveSelectionFoldProjection(plan,projected,owner.render)){
         // A split nested list may acquire a canonical blank separator. The
         // plan already covers that root; no surrounding Markdown is changed,
@@ -1046,7 +1080,7 @@ const blockHost:BlockControlsOwner={
     // Each accepted command must add one content step, not a second undo stop.
     if(undo.takePending?.(mode)){undo.addToUndoStack(v,'pending');flush()}
     if(!stable())return false
-    if(!focusAt(prior,plan.start)&&normalized)return false
+    if(inline?!inline.verify(pane,false,true):!focusAt(prior,plan.start)&&normalized)return false
     captureHistory(pane)
     if(!undo.localHistoryState?.(mode).current)mark() // only an unseeded native stack
     // setValue(..., false) is the native method which preserves the previous
@@ -1062,7 +1096,7 @@ const blockHost:BlockControlsOwner={
       }
       if(text()!==viewExpected||!exact()||!stable()||
         (moveAlias?(moveAlias.get(viewExpected)??resolve(viewExpected)):resolve(write))!==write)throw Error('block projection')
-      if(!focusAt(write,focusAfter)&&normalized)throw Error('block caret')
+      if(inline?!inline.verify(pane,true,true):!focusAt(write,focusAfter)&&normalized)throw Error('block selection')
       pane.scrollTop=scroll
       if(moveAlias){priorAliases=new Map(headingAliases);headingAliases.clear();moveAlias.forEach((raw,key)=>headingAliases.set(key,raw))}
       mark();flush();refreshHistory()
@@ -1070,7 +1104,7 @@ const blockHost:BlockControlsOwner={
     }catch{
       // In particular, do not publish a partially projected view to the
       // host. Only roll back while this exact document is still the owner.
-      if(stable()){if(priorAliases){headingAliases.clear();priorAliases.forEach((raw,key)=>headingAliases.set(key,raw))}current.setValue(prior,false);if(formattedMove)useLayout(previousLayout);undo.takePending?.(mode);focusAt(prior,plan.start);pane.scrollTop=scroll}
+      if(stable()){if(priorAliases){headingAliases.clear();priorAliases.forEach((raw,key)=>headingAliases.set(key,raw))}current.setValue(prior,false);if(formattedMove)useLayout(previousLayout);undo.takePending?.(mode);if(inline)inline.verify(pane,false,true);else focusAt(prior,plan.start);pane.scrollTop=scroll}
       return false
     }
   }
@@ -1080,6 +1114,13 @@ function nativeOwnerCurrent(owner:NonNullable<ReturnType<typeof blockHost.sample
  return !!editor&&blockEditable()&&source===owner.source&&sourceRevision===owner.revision&&epoch===owner.epoch&&mode===owner.mode&&historyAuthority?.domain===owner.domain&&editor.vditor[mode]?.element===owner.pane
 }
 const selectionContext=installSelectionToolbar(root,{...blockHost,nativeOwnerCurrent,
+ exactInlineBase(owner){
+  // Only explicit commands may change source. A known lossy opening alias (such
+  // as lowercase checked tasks) cannot authorize subsequent rich mark edits.
+  return nativeOwnerCurrent(owner)&&(mode==='sv'||!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!openingReferenceGap&&
+   !(openingConversion?.original===source&&openingConversion.normalized!==source)&&
+   !Array.from(headingAliases).some(([v,raw])=>raw===source&&v!==source))
+ },
  gestureIdentity(){
   if(!editor||!blockEditable())return
   return {pane:editor.vditor[mode]!.element,mode,epoch,domain:historyAuthority!.domain}
@@ -1126,15 +1167,11 @@ const selectionContext=installSelectionToolbar(root,{...blockHost,nativeOwnerCur
  canNativeFormat(command){
   if(!editor||!blockEditable())return false
   if(!['bold','italic','strike'].includes(command))return true
-  const v=editor.vditor,render=(md:string)=>v.lute.RenderJSON(md)
-  // The existing cross-format planners are pure preflights until their
-  // returned edit is invoked. A null decision means the native command
-  // deliberately refuses the mixed structure; gray it out in the toolbar.
-  try{
-    if(mode==='sv')return planSourceCrossInline(v.sv!.element,command,render)!==null
-    return planRichCross(v[mode]!.element,mode,command,s=>mode==='ir'?v.lute.Md2VditorIRDOM(s):v.lute.Md2VditorDOM(s),
-      html=>mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html),render)!==null
-  }catch{return false}
+  const gap=!!openingReferenceGap&&liveReferenceGap()
+  return mode==='sv'||!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!referenceGapFailed&&
+   (!openingReferenceGap||gap)&&
+   (!(openingConversion?.original===source&&openingConversion.normalized!==source)||allowMarkdownConversion&&gap)&&
+   !Array.from(headingAliases).some(([v,raw])=>raw===source&&v!==source)
 }})
 // Forward only a real native clipboard gesture and the current authority.
 // The owner cancels its older conversion without modifying native copy,
@@ -1360,7 +1397,9 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
     const permissionChanged=historyAuthority?.editable!==nextAuthority?.editable||readOnly!==nextReadOnly
     historyAuthority=nextAuthority
     if(nextAuthority)historyRequestId=Math.max(historyRequestId,nextAuthority.requestFloor)
+    const conversionChanged=allowMarkdownConversion!==(state.allowMarkdownConversion===true)
     allowMarkdownConversion=state.allowMarkdownConversion===true
+    if(permissionChanged||conversionChanged)selectionContext.invalidate()
     if (readOnly !== nextReadOnly) { readOnly = nextReadOnly; permissions() }
     if(permissionChanged){refreshHistory();blockControls.sync()}
     return
@@ -1436,6 +1475,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   headingAliases.clear()
   headingBaselineCache.baseline=undefined
   openingConversion = undefined
+  openingReferenceGap=undefined;referenceGapFailed=false
   openingConversionGuard=undefined
   emptyTaskProofFailed=false;emptyTaskSerializationUnsafe=false
   mode = state.mode
@@ -1491,6 +1531,16 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
         if(mode!=='sv'&&(emptyTaskProofFailed||emptyTaskSerializationUnsafe))protectEmptyTasks()
         else if(state.allowMarkdownConversion===true && !ambiguousTableEdit && normalized!==source){
           openingConversion={original:source,normalized}
+          // Keep the old opt-in conversion behavior for all other aliases.
+          // Only this exact singleton reference-def projection can recover
+          // its original bytes while allowing the existing native path.
+          if(mode==='wysiwyg'){
+            const lute=editor.vditor.lute,proof=proveReferenceGap(source,normalized,sourceRevision,md=>lute.RenderJSON(md))
+            if(proof&&lute.Md2HTML(source)===lute.Md2HTML(normalized)){
+              openingReferenceGap={proof}
+              if(!liveReferenceGap())openingReferenceGap=undefined
+            }
+          }
           blocked=false
           guard.replaceChildren()
         }else{
@@ -1857,7 +1907,10 @@ for(const type of ['keydown','keyup'] as const)window.addEventListener(type,e=>{
   }
 },true)
 function handleCrossFormatting(e:Event,command:string){
-  if(!editor||blocked||readOnly||reading||loading||composing||!e.cancelable)return false
+  if(!editor)return false
+  const markCommand=command==='bold'||command==='italic'||command==='strike'
+  if((markCommand||command==='link'||command==='inline-code')&&selectionContext.routeMark(command,e))return true
+  if(blocked||readOnly||reading||loading||composing||!e.cancelable)return false
   const current=editor,v=current.vditor
   const undo=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
   const mark=()=>{undo.takePending?.(mode);undo.addToUndoStack(v)}
@@ -1899,13 +1952,13 @@ function handleCrossFormatting(e:Event,command:string){
 }
 window.addEventListener('keydown',e=>{
   if(e.isComposing||e.keyCode===229||e.altKey||e.shiftKey||(!e.ctrlKey&&!e.metaKey)||!editor)return
-  const command=({b:'bold',i:'italic'} as Record<string,string>)[e.key.toLowerCase()]
-  if(command&&e.target===editor.vditor[mode]?.element)handleCrossFormatting(e,command)
+  const command=({b:'bold',i:'italic',d:'strike',k:'link',g:'inline-code'} as Record<string,string>)[e.key.toLowerCase()]
+  if(command&&e.target instanceof Node&&editor.vditor[mode]?.element.contains(e.target))handleCrossFormatting(e,command)
 },true)
-window.addEventListener('click',e=>{
+for(const activation of (navigator.userAgent.includes('iPhone')?['touchstart']:['click']))window.addEventListener(activation,e=>{
   const button=e.target instanceof Element?e.target.closest('#editor .vditor-toolbar button[data-type]'):null
   const command=button?.getAttribute('data-type')
-  if(command&&['bold','italic','strike','quote'].includes(command))handleCrossFormatting(e,command)
+  if(command&&['bold','italic','strike','quote','link','inline-code'].includes(command))handleCrossFormatting(e,command)
 },true)
 window.addEventListener('keydown',e=>{
   if(e.key!=='Enter'||!e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.keyCode===229||

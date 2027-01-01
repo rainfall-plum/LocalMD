@@ -1,5 +1,4 @@
 import {placeProperty,propertyInlineSize} from './property-placement'
-import {standaloneImageAttr} from './standalone-images'
 import {placeTaskStrip} from './task-strip-placement'
 import {listStripGeometry} from './list-strip-geometry'
 
@@ -185,10 +184,10 @@ function applyPosition(panel:HTMLElement,side:string,x:number,y:number,room:numb
 }
 /** A queued native toolbar refresh for an earlier text click must not
  * replace the current image properties with the ordinary block menu. Only
- * preserve an actually selected standalone image, and only while the live
+ * preserve an actually selected image (standalone or inline), and only while the live
  * property panel is already anchored to that exact DOM image. */
 export function preserveSelectedImagePanel(panel:HTMLElement,target:HTMLElement|undefined) {
-  if(!(target instanceof HTMLImageElement)||!target.matches('p['+standaloneImageAttr+'] > img[data-lmd-src]'))return false
+  if(!(target instanceof HTMLImageElement)||!target.matches('img[data-lmd-src]'))return false
   const entry=entries.get(panel)
   if(!entry||entry.target!==target||dismissed===target||!target.isConnected||!entry.area.contains(target)||
       !entry.area.isContentEditable||!panel.isConnected||panel.dataset.lmdTitle!=='图片属性'||
@@ -197,6 +196,10 @@ export function preserveSelectedImagePanel(panel:HTMLElement,target:HTMLElement|
   if(!s||s.rangeCount!==1||s.isCollapsed||!p)return false
   const r=s.getRangeAt(0)
   return r.startContainer===p&&r.endContainer===p&&r.endOffset===r.startOffset+1&&p.childNodes[r.startOffset]===target
+}
+export function forgetPanel(panel:HTMLElement) {
+  entries.delete(panel);protectedBoxes.delete(panel)
+  for(const name of ['data-lmd-anchor','data-lmd-outside','data-lmd-list-strip','data-lmd-task-strip'])panel.removeAttribute(name)
 }
 export function anchorPanel(panel:HTMLElement,target:HTMLElement) {
   const area=target.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')
@@ -324,7 +327,7 @@ export function placePanel(panel:HTMLElement) {
   }
   applyPosition(panel,place,clip(x,left,stripRight-width),clip(y,top,bottom-Math.min(height,room)),room,railBox?[railBox]:[])
 }
-export function trackPanels(root:HTMLElement) {
+export function trackPanels(root:HTMLElement,onSelection:()=>void) {
   let scheduled=0
   const refresh=()=>{
     if(scheduled)return
@@ -360,7 +363,7 @@ export function trackPanels(root:HTMLElement) {
     ev.preventDefault();ev.stopImmediatePropagation()
   },true)
   root.addEventListener('scroll',refresh,{capture:true,passive:true})
-  document.addEventListener('selectionchange',refresh)
+  document.addEventListener('selectionchange',()=>{onSelection();refresh()})
   window.addEventListener('resize',refresh)
   window.addEventListener('localmd:document-layout',refresh)
   new ResizeObserver(refresh).observe(root)

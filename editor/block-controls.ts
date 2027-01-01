@@ -8,11 +8,17 @@ import {exportPortableMarkdown,portableWarningText} from '../shared/portableMark
 type Command=Parameters<typeof planBlockTransaction>[2]
 type Plan=Extract<ReturnType<typeof planBlockTransaction>,{kind:'edit'}>
 type Owner={source:string; revision:number;epoch:number;domain:string;mode:'wysiwyg'|'ir'|'sv';pane:HTMLElement;render:(md:string)=>string}
+// A segmented edit restores its directional selection before the native
+// history snapshot, including when the selection palette is not enabled.
+export type InlineSelectionProof={
+ kind:'inline-marks'
+ verify:(pane:HTMLElement,next:boolean,apply:boolean)=>boolean
+}
 export type BlockControlsOwner={
   current:()=>boolean; visible:()=>boolean; sample:()=>Owner|undefined
   pane:()=>HTMLElement|undefined
   index:(node:Element,model:BlockModel)=>number|undefined
-  apply:(owner:Owner,plan:Plan,scope?:'selected-content'|'selected-fold')=>boolean
+  apply:(owner:Owner,plan:Plan,scope?:'selected-content'|'selected-fold'|InlineSelectionProof)=>boolean
   notice:(text:string)=>void
 }
 function button(label:string,caption=label){

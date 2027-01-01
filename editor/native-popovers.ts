@@ -1,6 +1,7 @@
 import {authorLinkTarget} from '../shared/websiteAddress'
 import {installActionTooltip} from './action-tooltip'
-import {anchorPanel,trackPanels,bindTableMoves} from './context-anchor'
+import {anchorPanel,trackPanels,bindTableMoves,forgetPanel} from './context-anchor'
+import {nativeRangeProof,ownsNativeTarget,sameRawRange,structuralPane,type NativeRangeProof} from './native-structural-range'
 import {languagePicker} from './code-languages'
 import type {HeadingAction} from './heading-levels'
 
@@ -52,33 +53,122 @@ const propertyPanel='.vditor-wysiwyg > .vditor-panel--none[data-top]'
 const propertyTarget=new WeakMap<HTMLElement,HTMLElement>()
 let requested:WeakRef<HTMLElement>|undefined
 function focusProperty(panel:HTMLElement,target:HTMLElement){
+  const anchor=target.closest<HTMLElement>('table')??target
   // Use the existing native property controls, never recreate the input
   // or change the editing selection on a simple click.
   const control=panel.querySelector<HTMLElement>('button.lmd-code-rule')??panel.querySelector<HTMLInputElement>('input.vditor-input')
   if(!control)return
-  panel.style.display='block';anchorPanel(panel,target);control.focus({preventScroll:true})
+  panel.style.display='block';anchorPanel(panel,anchor);control.focus({preventScroll:true})
   if(control instanceof HTMLInputElement)control.select()
 }
-function presentProperty(panel:HTMLElement,target:HTMLElement){
+function presentProperty(panel:HTMLElement,target:HTMLElement,actual:HTMLElement){
   if(automatic){anchorPanel(panel,target);return}
-  propertyTarget.set(panel,target)
-  if(requested?.deref()===target&&target.contains(getSelection()?.focusNode??null)){
-    requested=undefined;focusProperty(panel,target);return
+  propertyTarget.set(panel,actual)
+  if(requested?.deref()===actual&&actual.contains(getSelection()?.focusNode??null)){
+    requested=undefined;focusProperty(panel,actual);return
   }
   // Native toolbar commands open the link form and focus its field in the
   // same event. Ordinary clicks leave focus in the editing surface. Decide
   // before paint, without hiding fields before explicit commands focus them.
   queueMicrotask(()=>{
-    if(automatic||!panel.isConnected||propertyTarget.get(panel)!==target)return
+    if(automatic||!panel.isConnected||propertyTarget.get(panel)!==actual)return
     if(!focusLeftEditor&&panel.contains(document.activeElement))anchorPanel(panel,target)
     else panel.style.display='none'
   })
 }
-export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, notify?:()=>void) {
-  if(focusLeftEditor){panel.style.display='none';return}
-  const type=target.dataset.type||''
-  const kind=target.matches('h1,h2,h3,h4,h5,h6')?'heading':target.tagName==='TABLE'?'table'
-    :target.tagName==='IMG'?(type==='link-ref'?'link-ref':'image'):target.tagName==='A'?(type==='link-ref'?'link-ref':'a')
+let canEditNative=()=>false
+type Grant={panel:HTMLElement;target:HTMLElement;proof:NativeRangeProof}
+let live:Grant|undefined
+const structuralButton='button:is([data-type="up"],[data-type="down"],[data-type="remove"],[data-type="insertRow"],[data-type="deleteRow"],[data-type="insertColumn"],[data-type="deleteColumn"],[data-type="left"],[data-type="center"],[data-type="right"])'
+function revoke(panel:HTMLElement){
+  if(live?.panel===panel)live=undefined
+  propertyTarget.delete(panel);requested=undefined
+  forgetPanel(panel);panel.style.display='none'
+}
+function canAct(grant:Grant){
+  if(live!==grant||focusLeftEditor||!grant.panel.isConnected||!canEditNative())return false
+  const {proof:p,target}=grant,sel=getSelection()
+  if(!sel||sel.rangeCount!==1||!sameRawRange(p,sel.getRangeAt(0)))return false
+  const current=nativeRangeProof(p.pane,sel)
+  return !!current&&current.unit===p.unit&&current.cell===p.cell&&ownsNativeTarget(current,target)
+}
+// An individual capture listener also covers a programmatically clicked,
+// detached button: its upstream onclick closure survives its removal.
+type ButtonGrant={grant:Grant;dir:string|undefined;sibling?:Element|null}
+const buttonGrants=new WeakMap<HTMLButtonElement,ButtonGrant|null>()
+// Vditor's first-position undo record splits the start Text with a temporary
+// caret span *inside* a structural shortcut, before calling button.click().
+// Authenticate that single synchronous dispatch and the exact reversible
+// Text split. Never relax an arbitrary click, a changed selection, or undo.
+type KeyActivation={event:WeakRef<KeyboardEvent>;grant:WeakRef<Grant>;button:WeakRef<HTMLButtonElement>;text:string}
+let keyActivation:KeyActivation|undefined
+function recordedCaretSplit(grant:Grant,b:HTMLButtonElement){
+  const k=keyActivation,p=grant.proof,s=getSelection()
+  const event=k?.event.deref()
+  if(!k||!event||event.eventPhase===Event.NONE||k.grant.deref()!==grant||k.button.deref()!==b||live!==grant||!canEditNative()
+    ||focusLeftEditor||!grant.panel.isConnected||!grant.target.isConnected||s?.rangeCount!==1)return false
+  const r=s.getRangeAt(0),left=p.start,right=left.nextSibling
+  if(!(left instanceof Text)||!(right instanceof Text)||!p.unit.contains(left)||!p.unit.contains(right)
+    ||r.startContainer!==left||r.startOffset!==p.from||left.length!==p.from
+    ||k.text.length!==left.length+right.length||!k.text.startsWith(left.data)||!k.text.endsWith(right.data))return false
+  const empty=p.start===p.end&&p.from===p.to
+  const equivalent=empty&&r.endContainer===left.parentNode&&r.endContainer.childNodes[r.endOffset-1]===left
+    ||p.start===p.end&&r.endContainer===right&&r.endOffset===p.to-p.from
+    ||p.start!==p.end&&r.endContainer===p.end&&r.endOffset===p.to
+  if(!equivalent)return false
+  const now=empty?p:nativeRangeProof(p.pane,s)
+  return !!now&&now.unit===p.unit&&now.cell===p.cell&&ownsNativeTarget(now,grant.target)
+}
+function checkButton(this:HTMLButtonElement,e:Event){
+  const entry=buttonGrants.get(this)
+  if(entry&&!this.disabled&&entry.grant.panel.contains(this)&&(canAct(entry.grant)||!e.isTrusted&&recordedCaretSplit(entry.grant,this))){
+    const {dir,grant,sibling}=entry
+    if(sibling===undefined||(dir==='up'?grant.target.previousElementSibling:grant.target.nextElementSibling)===sibling)return
+  }
+  if(e.cancelable)e.preventDefault()
+  e.stopImmediatePropagation()
+}
+// Resizing by input can destroy cells too. Once focus moves into a number
+// field Chrome can drop the DOM range: in that case the already-open,
+// focused property control itself is the explicit table target. Never
+// authorize a detached field, or a live range that selects another cell.
+const fieldGrants=new WeakMap<HTMLInputElement,Grant|null>()
+function checkDimension(this:HTMLInputElement,e:Event){
+  const grant=fieldGrants.get(this)
+  if(grant&&live===grant&&!focusLeftEditor&&canEditNative()&&grant.panel.contains(this)
+    &&grant.panel.isConnected&&grant.target.isConnected&&grant.proof.cell?.isConnected){
+    const s=getSelection()
+    if(s?.rangeCount===1&&grant.proof.pane.contains(s.getRangeAt(0).startContainer)){
+      const p=nativeRangeProof(grant.proof.pane,s)
+      if(p&&p.cell===grant.proof.cell&&ownsNativeTarget(p,grant.target))return
+    }else if(document.activeElement===this)return
+  }
+  if(e.cancelable)e.preventDefault()
+  e.stopImmediatePropagation()
+}
+function guardButtons(panel:HTMLElement,grant:Grant|undefined){
+  for(const f of panel.querySelectorAll<HTMLInputElement>('input.vditor-input[type=number]')){
+    if(!fieldGrants.has(f))f.addEventListener('input',checkDimension,true)
+    fieldGrants.set(f,grant?.target instanceof HTMLTableElement?grant:null)
+  }
+  for(const b of panel.querySelectorAll<HTMLButtonElement>(structuralButton)){
+    const dir=b.dataset.type
+    const sibling=grant&&grant.target.tagName!=='TABLE'?(dir==='up'?grant.target.previousElementSibling:dir==='down'?grant.target.nextElementSibling:undefined):undefined
+    if(!buttonGrants.has(b))b.addEventListener('click',checkButton,true)
+    buttonGrants.set(b,grant?{grant,dir,sibling}:null)
+  }
+}
+export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, notify?:()=>void,actual:HTMLElement=target) {
+  live=undefined;propertyTarget.delete(panel)
+  const pane=structuralPane(actual),proof=pane&&nativeRangeProof(pane)
+  if(focusLeftEditor||!canEditNative()||!proof||!ownsNativeTarget(proof,actual)){
+    guardButtons(panel,undefined);revoke(panel);return
+  }
+  const grant:Grant={panel,target:actual,proof}
+  live=grant
+  const type=actual.dataset.type||''
+  const kind=actual.matches('h1,h2,h3,h4,h5,h6')?'heading':actual.tagName==='TABLE'?'table'
+    :actual.tagName==='IMG'?(type==='link-ref'?'link-ref':'image'):actual.tagName==='A'?(type==='link-ref'?'link-ref':'a')
     :type
   const definition=Object.hasOwn(describe,kind)?describe[kind as keyof typeof describe]:undefined
   if(definition){
@@ -150,8 +240,9 @@ export function annotateContextPanel(panel:HTMLElement, target:HTMLElement, noti
   const actions=panel.querySelectorAll<HTMLElement>(':scope > button.vditor-icon')
   actions.forEach(nameButton)
   if(kind==='table' && notify)bindTableMoves(panel,target,notify)
+  guardButtons(panel,grant)
   panel.toggleAttribute('data-lmd-action-strip',actions.length>0 && !panel.querySelector('input,select,textarea'))
-  presentProperty(panel,target)
+  presentProperty(panel,target,actual)
 }
 
 /** Adapt keyboard access without reimplementing Vditor's heading commands. */
@@ -359,7 +450,8 @@ function installHeadingKeyboard(root:HTMLElement, runHeading:(action:HeadingActi
   return {decorate, reset, update(show:boolean,pending:boolean){showActions=show;busy=pending;updateOptions()}}
 }
 
-export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:KeyboardEvent)=>boolean,runHeading:(action:HeadingAction)=>void) {
+export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:KeyboardEvent)=>boolean,runHeading:(action:HeadingAction)=>void,editable:()=>boolean) {
+  canEditNative=()=>editable()&&document.documentElement.dataset.mode==='wysiwyg'&&document.documentElement.dataset.reading!=='yes'&&!root.classList.contains('locked')
   const headingKeyboard=installHeadingKeyboard(root,runHeading)
   function setAutomatic(enabled:boolean){
     if(automatic===enabled)return
@@ -389,7 +481,42 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
       if(popup.style.display==='block')popup.style.display='none'
     }
   })
-  trackPanels(root)
+  const selectedOwnerChanged=()=>{
+    const g=live
+    if(!g||g.panel.contains(document.activeElement))return
+    const sel=getSelection()
+    if(sel?.rangeCount===1&&sameRawRange(g.proof,sel.getRangeAt(0)))return
+    const now=nativeRangeProof(g.proof.pane,sel)
+    if(!now||now.unit!==g.proof.unit||!ownsNativeTarget(now,g.target))revoke(g.panel)
+  }
+  trackPanels(root,selectedOwnerChanged)
+  root.addEventListener('pointerup',selectedOwnerChanged,true)
+  root.addEventListener('keydown',e=>{
+    if(e.isComposing||e.altKey||!(e.ctrlKey||e.metaKey)||!(e.target instanceof HTMLElement))return
+    const key=e.key.toLowerCase()
+    const structural=e.shiftKey&&['u','d','x'].includes(key)
+    const tableKey=['=','+','-','_'].includes(key)||e.shiftKey&&['f','g','l','c','r'].includes(key)
+    if(!structural&&!tableKey)return
+    const pane=structuralPane(e.target)??(tableKey?e.target.closest<HTMLElement>('.vditor-ir > .vditor-reset'):null)
+    if(!pane)return
+    const s=getSelection()
+    if(!s?.rangeCount)return
+    const r=s.getRangeAt(0),raw=r.startContainer instanceof Element?r.startContainer:r.startContainer.parentElement
+    if(!structural&&!raw?.closest('td,th'))return
+    const now=nativeRangeProof(pane,s)
+    if(editable()&&now&&(structural||now.cell&&now.cell===raw?.closest('td,th'))){
+      if(structural&&e.isTrusted&&live&&now.start instanceof Text&&canAct(live)){
+        const action=key==='u'?'up':key==='d'?'down':'remove'
+        const button=live.panel.querySelector<HTMLButtonElement>('button[data-type="'+action+'"]')
+        // Trusted browser events can run microtasks *between* listeners.
+        // Weak references avoid keeping an old DOM alive without clearing
+        // the witness before Vditor's later synchronous target listener.
+        if(button)keyActivation={event:new WeakRef(e),grant:new WeakRef(live),button:new WeakRef(button),text:now.start.data}
+      }
+      return
+    }
+    if(e.cancelable)e.preventDefault();e.stopImmediatePropagation()
+  },true)
   // There is no emoji toolbar button in LocalMD, so upstream doesn't route
   // the keys even when its own completion list is visible. Use its existing
   // selector/fill handler; never steal modified arrows or IME candidate keys.
@@ -430,6 +557,10 @@ export function installNativePopovers(root:HTMLElement,selectSuggestion:(e:Keybo
     if(!(e.target instanceof Element)||!e.target.closest('.vditor-wysiwyg .vditor-reset'))return
     const selection=getSelection()?.anchorNode
     const anchor=selection instanceof Element?selection:selection?.parentElement
+    const activePane=structuralPane(e.target)
+    if(!activePane||!canEditNative()||!nativeRangeProof(activePane)){
+      e.preventDefault();e.stopImmediatePropagation();return
+    }
     if(!automatic){
       const target=anchor?.closest<HTMLElement>('h1,h2,h3,h4,h5,h6,a,[data-type=code-block],[data-type=footnotes-ref],[data-type=link-ref]')
       const pane=target?.closest<HTMLElement>('.vditor-wysiwyg > .vditor-reset')

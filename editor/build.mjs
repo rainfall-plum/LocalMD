@@ -633,7 +633,7 @@ const offline = {
         // stale row in Vditor's debounced toolbar. Keep upstream notifications.
         const tableMoves = /gen(Up|Down)\(range, tableElement, vditor\);/g
         if ((original.match(tableMoves) || []).length !== 2) throw new Error('Vditor table move adapter has changed')
-        return result(settledToolbar(edit(original).replace(beforeContext,'if (window.localPreserveSelectedImagePanel(vditor.wysiwyg.popover, typeElement)) return;\n        '+beforeContext).replace(tableMoves,'', 2).replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) });')
+        return result(settledToolbar(edit(original).replace(beforeContext,'if (window.localPreserveSelectedImagePanel(vditor.wysiwyg.popover, typeElement)) return;\n        '+beforeContext).replace(tableMoves,'', 2).replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) }, element);')
           .replace('imgElement.getAttribute("src")', 'imgElement.getAttribute("data-lmd-src")')
           .replace(imageHistory, '$1\n        afterRenderEvent(vditor, {enableAddUndoStack:true,enableHint:false,enableInput:false});$2')
           .replace("const row = parseInt(input.value, 10) || oldRow;\n                const column = parseInt(input2.value, 10) || oldColumn;","const row = parseInt(input.value, 10) || oldRow;\n                const column = parseInt(input2.value, 10) || oldColumn;\n                // Dimension fields are convenient for growth and empty-cell\n                // shrinkage, but typing a smaller number must not silently\n                // discard authored data. Deliberate per-row/column delete\n                // remains available with the normal table history.\n                if (row < 1 || column < 1 || Array.from(tableElement.rows).some((tr, ri) =>\n                    Array.from(tr.cells).some((cell, ci) => (ri >= row || ci >= column) &&\n                    ((cell.textContent || \"\").replace(/\\u200b/g,\"\").trim() ||\n                     cell.querySelector(\"img,input,svg,video,audio,math,[data-type]\"))))) {\n                    input.value = oldRow.toString();\n                    input2.value = oldColumn.toString();\n                    vditor.tip.show(\"行或列包含正文，已保留数据。确需删除请使用表格的逐行或逐列删除按钮。\", 4000);\n                    return;\n                }")
@@ -654,7 +654,8 @@ const offline = {
     const start = selection.getRangeAt(0).startContainer;
     const element = start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement;
     const cell = element?.closest("td,th") as HTMLTableCellElement | null;
-    if (!cell || cell.closest("table") !== tableElement) return;
+    if (!cell || cell.closest("table") !== tableElement ||
+        !cell.contains(selection.getRangeAt(0).endContainer)) return;
     for (const row of Array.from(tableElement.rows)) {
         row.cells[cell.cellIndex]?.setAttribute("align", type);
     }
@@ -662,7 +663,41 @@ const offline = {
 `
         const indent='export const fixCodeBlock = (vditor: IVditor, event: KeyboardEvent, codeRenderElement: HTMLElement, range: Range) => {'
         const tabEnd='if (nextElement) {\n                range.selectNodeContents(nextElement);'
-        const edited=source.slice(0,start)+fixed+source.slice(end)
+        let edited=source.slice(0,start)+fixed+source.slice(end)
+        // WYS alignment shortcuts must not dispatch to a previous cell's
+        // delayed popover. Reuse the native IR command on the current cell;
+        // the separate structural selection gate already rejects multi-cell
+        // or unproved ranges, and setTableAlign rechecks both live endpoints.
+        for(const [key,type] of [['L','left'],['C','center'],['R','right']]){
+          const original=`if (matchHotKey("⇧⌘${key}", event)) {
+            if (vditor.currentMode === "ir") {
+                setTableAlign(tableElement, "${type}");
+                execAfterRender(vditor);
+                event.preventDefault();
+                return true;
+            } else {
+                const itemElement: HTMLElement = vditor.wysiwyg.popover.querySelector('[data-type="${type}"]');
+                if (itemElement) {
+                    itemElement.click();
+                    event.preventDefault();
+                    return true;
+                }
+            }
+        }`
+          if(edited.split(original).length!==2)throw Error('Vditor table alignment shortcut adapter changed')
+          edited=edited.replace(original,`if (matchHotKey("⇧⌘${key}", event)) {
+            const selected=getSelection()?.rangeCount===1&&getSelection().getRangeAt(0);
+            if(selected && cellElement.contains(selected.startContainer) &&
+                cellElement.contains(selected.endContainer) && cellElement.closest("table")===tableElement){
+                setTableAlign(tableElement, "${type}");
+                if(vditor.currentMode === "wysiwyg")setSelectionFocus(selected);
+                execAfterRender(vditor);
+                if(vditor.currentMode === "wysiwyg")highlightToolbar(vditor);
+            }
+            event.preventDefault();
+            return true;
+        }`)
+        }
         if(edited.split(indent).length!==2||edited.split(tabEnd).length!==2)throw Error('Vditor code/table keys adapter changed')
         const pMarker='const pText = String.raw', enterCell='range.insertNode(brElement);\n            range.setStartAfter(brElement);'
         if(edited.split(pMarker).length!==2||edited.split(enterCell).length!==2)throw Error('Vditor fence/table-Enter adapter changed')
