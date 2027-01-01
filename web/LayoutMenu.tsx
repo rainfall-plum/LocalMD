@@ -1,11 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { BookOpen, Check, Ellipsis, Keyboard, List, Maximize2, Settings2 } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { AlignLeft, BookOpen, Check, ChevronLeft, Ellipsis, Keyboard, List, Maximize2, Settings2 } from 'lucide-react'
+import { type DocumentDensity } from '../shared/documentDensity'
 import type { BufferDoc } from './workspace'
 import { workspace as ws } from './workspace'
 import { DocumentActions } from './documentActions'
 import { DocumentInfo, Shortcuts } from './Dialogs'
+import { DocumentDensityMenu, placeDensityMenu, sameDensityPlacement, type DensityPlacement } from './DocumentDensityMenu'
 
-type Props = { doc?: BufferDoc; full: boolean; outline: boolean; reading: boolean; toggleFull:()=>void; toggleOutline:()=>void; toggleReading:()=>void }
+type Props = { doc?: BufferDoc; full: boolean; outline: boolean; reading: boolean; toggleFull:()=>void; toggleOutline:()=>void; toggleReading:()=>void;
+  documentDensity:DocumentDensity; setDocumentDensity:(value:DocumentDensity)=>boolean }
 type Placement={left:number; width:number; edge:number; maxHeight:number; above:boolean}
 function place(anchor:HTMLElement):Placement {
   const box=anchor.getBoundingClientRect()
@@ -35,17 +38,37 @@ function showMenuItem(menu:HTMLDivElement|null,item:Element|null|undefined) {
   if(target.top<menuTop)menu.scrollTop+=target.top-menuTop
   else if(target.bottom>bottom)menu.scrollTop+=target.bottom-bottom
 }
-export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,toggleReading}:Props) {
-  const id=useId()
+function moveMenuFocus(e:KeyboardEvent<HTMLDivElement>,menu:HTMLDivElement|null) {
+  if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
+  e.preventDefault()
+  const buttons=enabled(menu)
+  if(!buttons.length)return
+  const idx=buttons.indexOf(document.activeElement as HTMLButtonElement)
+  const n=e.key==='Home'?0:e.key==='End'?buttons.length-1:idx<0&&e.key==='ArrowUp'?buttons.length-1:(idx+(e.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length
+  buttons[n]?.focus({preventScroll:true})
+  showMenuItem(menu,buttons[n])
+}
+
+export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,toggleReading,documentDensity,setDocumentDensity}:Props) {
+  const id=useId(), densityId=id+'-density', densityLabel=id+'-density-label'
   const [placement,setPlacement]=useState<Placement>()
+  const [density,setDensity]=useState<DensityPlacement>()
   const [panel,setPanel]=useState<'shortcuts'|'info'>()
   const trigger=useRef<HTMLButtonElement>(null)
   const list=useRef<HTMLDivElement>(null)
   const host=useRef<HTMLDivElement>(null)
+  const densityTrigger=useRef<HTMLButtonElement>(null)
+  const densityList=useRef<HTMLDivElement>(null)
+  const bridge=useRef<HTMLDivElement>(null)
   const firstFocus=useRef<'first'|'last'>('first')
-  const open=!!placement
+  const densityFocus=useRef(false), returnDensityFocus=useRef(false), densityExplicit=useRef(false)
+  const enterDensity=useRef(false)
+  const closeTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+  const open=!!placement, densityOpen=!!density
   const transitionBusy=ws.navigationPending||!!ws.modeReview
-  const dismiss=()=>setPlacement(undefined)
+
+  function cancelClose(){if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined}}
+  const dismiss=()=>{cancelClose();densityFocus.current=false;returnDensityFocus.current=false;enterDensity.current=false;densityExplicit.current=false;setDensity(undefined);setPlacement(undefined)}
   const restore=()=>{dismiss();trigger.current?.focus()}
   const run=(action:()=>void)=>{restore();action()}
   const reveal=(focus:'first'|'last'='first')=>{
@@ -53,20 +76,117 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     firstFocus.current=focus
     setPlacement(place(trigger.current))
   }
+
+  function densityGeometry(){
+    if(!list.current||!densityTrigger.current)return
+    return placeDensityMenu(list.current.getBoundingClientRect(),densityTrigger.current.getBoundingClientRect(),window.visualViewport?.offsetLeft??0)
+  }
+  function revealDensity(focus:boolean) {
+    if(!doc||transitionBusy||!densityTrigger.current||!list.current)return
+    cancelClose()
+    // Clicking or using the keyboard on a partly clipped item must make it
+    // reachable. A mouse hover never scrolls the parent unexpectedly.
+    if(focus)showMenuItem(list.current,densityTrigger.current)
+    const next=densityGeometry()
+    // Inline fallback replaces the parent; use it only for an explicit click or key.
+    if(!next||!focus&&next.kind==='inline')return
+    if(!densityOpen)enterDensity.current=true
+    if(focus){densityExplicit.current=true;densityFocus.current=true}
+    // Clicking an already-hovered trigger still moves keyboard focus into
+    // the submenu; a fresh placement object ensures the layout effect runs.
+    if(focus)setDensity(next);else setDensity(old=>sameDensityPlacement(old,next)?old:next)
+  }
+  function backToParent() {
+    cancelClose();densityFocus.current=false;enterDensity.current=false;densityExplicit.current=false
+    returnDensityFocus.current=true
+    setDensity(undefined)
+  }
+  function withinDensity(node:EventTarget|null) {
+    return node instanceof Node && (densityTrigger.current?.contains(node)||densityList.current?.contains(node)||bridge.current?.contains(node))
+  }
+  function leaveDensity(e:ReactPointerEvent<HTMLButtonElement|HTMLDivElement>) {
+    if(e.pointerType==='touch'||withinDensity(e.relatedTarget)||density?.kind==='inline')return
+    cancelClose()
+    closeTimer.current=setTimeout(()=>{
+      closeTimer.current=undefined
+      // Keyboard users retain their submenu while moving the mouse elsewhere.
+      if(!densityTrigger.current?.matches(':hover')&&!densityList.current?.matches(':hover')&&!bridge.current?.matches(':hover')
+        &&!densityList.current?.contains(document.activeElement)){
+        enterDensity.current=false;densityFocus.current=false;densityExplicit.current=false;setDensity(undefined)
+      }
+    },180)
+  }
+  function closeDetachedDensity() {
+    // A scrolled-away anchor cannot retain a live flyout. If the keyboard
+    // was in it, close the entire menu and restore its normal top-level opener
+    // so ArrowDown/Up can enter a newly opened, valid menu again.
+    if(densityList.current?.contains(document.activeElement)||densityTrigger.current===document.activeElement){
+      dismiss();trigger.current?.focus({preventScroll:true});return
+    }
+    cancelClose();enterDensity.current=false;densityFocus.current=false;densityExplicit.current=false;setDensity(undefined)
+  }
+  function syncDensity() {
+    if(!densityOpen)return
+    const next=densityGeometry()
+    if(!next||next.kind==='inline'&&!densityExplicit.current){closeDetachedDensity();return}
+    if(!sameDensityPlacement(density,next))setDensity(next)
+  }
+  function selectDensity(value:DocumentDensity) {
+    run(()=>{
+      if(value!==documentDensity&&!setDocumentDensity(value))ws.notify('正文排版已应用，但无法保存浏览器偏好。刷新后可能恢复原设置。',true)
+    })
+  }
+  function densityKeys(e:KeyboardEvent<HTMLDivElement>) {
+    if(['Escape','ArrowLeft','ArrowRight'].includes(e.key)){
+      e.preventDefault();e.stopPropagation();backToParent();return
+    }
+    if(e.key==='Tab'){restore();return}
+    moveMenuFocus(e,densityList.current)
+  }
+
   useLayoutEffect(()=>{
     if(!open)return
     const items=enabled(list.current)
     items[firstFocus.current==='last'?items.length-1:0]?.focus({preventScroll:true})
   },[open])
-  // Placement can finish changing after a keyboard action or a visualViewport
-  // resize. Keep the active item visible without moving focus out of the editor.
+  useLayoutEffect(()=>{if(placement)showMenuItem(list.current,document.activeElement)},[placement])
   useLayoutEffect(()=>{
-    if(placement)showMenuItem(list.current,document.activeElement)
-  },[placement])
+    if(!open)return
+    if(!densityOpen&&returnDensityFocus.current) {
+      returnDensityFocus.current=false
+      densityTrigger.current?.focus({preventScroll:true})
+      showMenuItem(list.current,densityTrigger.current)
+    }
+    if(densityOpen){
+      const menu=densityList.current
+      const selected=menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')
+      // A side flyout opened by pointer hover never steals the parent's focus.
+      // If switched to inline on resize, however, the parent is visually hidden.
+      const focus=densityFocus.current||density.kind==='inline'&&!menu?.contains(document.activeElement)
+      if(focus){densityFocus.current=false;selected?.focus({preventScroll:true})}
+      if(focus||enterDensity.current){enterDensity.current=false;showMenuItem(menu,selected)}
+      // React state and popup dimensions may change with viewport / async LAN state.
+      // Re-read only while the extra menu is displayed; equality avoids rerender loops.
+      syncDensity()
+    }
+  })
+  // Observe only the live two-popup layout. Parent scrolling, including moving
+  // the trigger out of view, is also handled by its own scroll event.
+  useEffect(()=>{
+    if(!densityOpen||!list.current||!densityTrigger.current)return
+    const observer=new ResizeObserver(()=>{
+      if(!densityList.current)return
+      const next=densityGeometry()
+      if(!next||next.kind==='inline'&&!densityExplicit.current){closeDetachedDensity();return}
+      setDensity(old=>old&&sameDensityPlacement(old,next)?old:old?next:undefined)
+    })
+    observer.observe(list.current);observer.observe(densityTrigger.current)
+    return ()=>observer.disconnect()
+  },[densityOpen])
   useEffect(()=>{
     if(!open)return
     const update=(event?:Event)=>{
-      if(event?.type==='scroll'&&event.target instanceof Node&&list.current?.contains(event.target))return
+      if(event?.type==='scroll'&&event.target instanceof Node&&(list.current?.contains(event.target)||densityList.current?.contains(event.target)))return
       if(trigger.current)setPlacement(place(trigger.current))
     }
     const outside=(e:PointerEvent)=>{if(!host.current?.contains(e.target as Node))dismiss()}
@@ -79,6 +199,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     viewport?.addEventListener('resize',update)
     viewport?.addEventListener('scroll',update)
     return ()=>{
+      cancelClose()
       document.removeEventListener('pointerdown',outside,true)
       window.removeEventListener('blur',blur)
       window.removeEventListener('resize',update)
@@ -89,29 +210,29 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   },[open])
   useEffect(()=>{dismiss();setPanel(undefined)},[doc?.id])
   useEffect(()=>{if(transitionBusy)dismiss()},[transitionBusy])
-  useEffect(()=>{const close=()=>dismiss();window.addEventListener('localmd:context-open',close);return ()=>window.removeEventListener('localmd:context-open',close)},[])
+  useEffect(()=>{const close=()=>dismiss();window.addEventListener('localmd:context-open',close);return ()=>{cancelClose();window.removeEventListener('localmd:context-open',close)}},[])
   const style:CSSProperties|undefined=placement?{
     left:placement.left,width:placement.width,top:placement.edge,maxHeight:placement.maxHeight,transform:placement.above?'translateY(-100%)':undefined,
   }:undefined
-  return <div className="more-wrap" ref={host}>
+  return <div className="more-wrap" ref={host} onBlur={e=>{
+    if(e.relatedTarget&&!host.current?.contains(e.relatedTarget as Node))dismiss()
+  }}>
     <button ref={trigger} aria-label="更多" title="更多" data-dialog-return="more" aria-haspopup="menu" aria-expanded={open}
       aria-controls={open?id:undefined} disabled={transitionBusy} className="icon" onClick={()=>open?restore():reveal()} onKeyDown={e=>{
         if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();reveal(e.key==='ArrowUp'?'last':'first')}
         if(e.key==='Escape'&&open){e.preventDefault();restore()}
       }}><Ellipsis /></button>
-    {open && <div id={id} className="layout-menu" style={style} role="menu" aria-label="文档操作" ref={list} onBlur={e=>{
-      if(e.relatedTarget&&!host.current?.contains(e.relatedTarget as Node))dismiss()
-    }} onKeyDown={e=>{
-      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();restore();return}
+    {open && <div id={id} className="layout-menu" style={style} role="menu" aria-label="文档操作" ref={list}
+      data-density-replaced={density?.kind==='inline'?'true':undefined} onScroll={densityOpen?syncDensity:undefined}
+      onFocusCapture={e=>{
+        // Arrow navigation to another parent item should dismiss the flyout.
+        if(density?.kind==='side'&&!densityTrigger.current?.contains(e.target)){
+          cancelClose();enterDensity.current=false;densityFocus.current=false;densityExplicit.current=false;setDensity(undefined)
+        }
+      }} onKeyDown={e=>{
+      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(densityOpen)backToParent();else restore();return}
       if(e.key==='Tab'){restore();return}
-      const buttons=enabled(list.current)
-      const idx=buttons.indexOf(document.activeElement as HTMLButtonElement)
-      if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
-        e.preventDefault()
-        const n=e.key==='Home'?0:e.key==='End'?buttons.length-1:(idx+(e.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length
-        buttons[n]?.focus({preventScroll:true})
-        showMenuItem(list.current,buttons[n])
-      }
+      moveMenuFocus(e,list.current)
     }}>
       {doc && <>
         <div role="group" aria-label="视图">
@@ -119,6 +240,17 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
           <button tabIndex={-1} role="menuitemcheckbox" aria-checked={reading} onClick={()=>run(toggleReading)}><BookOpen/>阅读模式{reading&&<Check className="end"/>}</button>
           <button tabIndex={-1} role="menuitemcheckbox" aria-checked={full} onClick={()=>run(toggleFull)}><Maximize2/>全宽显示{full&&<Check className="end"/>}</button>
           <button tabIndex={-1} role="menuitemcheckbox" aria-checked={outline} onClick={()=>run(toggleOutline)}><List/>文档大纲{outline&&<Check className="end"/>}</button>
+        </div>
+        <hr role="separator"/>
+        <div role="group" aria-label="外观">
+          <div className="menu-caption" aria-hidden="true">外观</div>
+          <button id={densityLabel} ref={densityTrigger} type="button" tabIndex={-1} role="menuitem"
+            aria-haspopup="menu" aria-expanded={densityOpen} aria-controls={densityOpen?densityId:undefined}
+            className="density-trigger" onClick={()=>revealDensity(true)}
+            onPointerEnter={e=>{if(e.pointerType!=='touch')revealDensity(false)}} onPointerLeave={leaveDensity}
+            onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();e.stopPropagation();revealDensity(true)}}}>
+            <AlignLeft aria-hidden="true"/>正文排版<ChevronLeft className="density-next" aria-hidden="true"/>
+          </button>
         </div>
         <hr role="separator"/>
         <DocumentActions file={doc.file} currentLabel run={run} onPanel={type=>{if(type==='images')ws.dialog('images');else setPanel('info')}}/>
@@ -130,6 +262,12 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
         <button tabIndex={-1} role="menuitem" onClick={()=>run(()=>setPanel('shortcuts'))}><Keyboard/>快捷键说明</button>
       </div>
     </div>}
+    {open&&density&&<>
+      {density.kind==='side'&&<div ref={bridge} className="density-menu-bridge" aria-hidden="true"
+        style={{left:density.left+density.width,top:density.top,height:density.height}} onPointerEnter={cancelClose} onPointerLeave={leaveDensity}/>}
+      <DocumentDensityMenu id={densityId} value={documentDensity} menuRef={densityList} placement={density}
+        onSelect={selectDensity} onBack={backToParent} onKeyDown={densityKeys} onPointerEnter={cancelClose} onPointerLeave={leaveDensity}/>
+    </>}
     {panel==='info' && doc && <DocumentInfo doc={doc} onDismiss={()=>setPanel(undefined)} />}
     {panel==='shortcuts' && <Shortcuts onDismiss={()=>setPanel(undefined)} />}
   </div>

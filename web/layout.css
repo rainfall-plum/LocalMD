@@ -101,6 +101,22 @@
 .layout-menu button:disabled {opacity:.45}
 .layout-menu button:enabled:hover,.layout-menu button:focus-visible {background:var(--bg-hover)}
 .layout-menu hr {border:0;border-top:1px solid var(--border-subtle);margin:4px 3px}
+/* Typography quick-menu: the parent keeps its own scroll and visible geometry. */
+.layout-menu[data-density-replaced=true]{visibility:hidden}
+.layout-menu .density-trigger[aria-expanded=true]{background:var(--bg-hover)}
+.layout-menu .density-next{margin-inline-start:auto;flex:none}
+.density-menu{z-index:7;box-sizing:border-box;overflow-y:auto;overflow-x:hidden}
+.density-menu[data-placement=side]{overflow-y:scroll;scrollbar-width:auto;scrollbar-color:auto}
+.density-menu[data-placement=side]::-webkit-scrollbar{width:7px}
+.density-menu[data-placement=side]::-webkit-scrollbar-thumb{background:var(--border-divider);border:1px solid var(--bg-primary);border-radius:7px}
+.density-menu .density-option{height:34px;min-height:34px;gap:8px;text-align:start}
+.density-menu .density-option span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.density-menu .density-option .density-glyph{width:16px;height:16px;flex:none;stroke-width:1.8;color:var(--text-muted)}
+.density-menu .density-option .end{width:14px;height:14px;flex:none}
+.density-menu .density-option[aria-checked=true]{background:var(--bg-active);font-weight:500}
+.density-menu .density-option[aria-checked=true] .density-glyph{color:var(--text-secondary)}
+.density-menu-bridge{position:fixed;z-index:8;width:6px}
+@media(forced-colors:active){.density-menu .density-option[aria-checked=true]{outline:1px solid Highlight;outline-offset:-1px}}
 @media(max-width:1150px) {
   .workspace-shell .selector button span {display:none}
   .workspace-shell .selector button {padding:5px 7px}
