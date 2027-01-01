@@ -1,4 +1,5 @@
 import { FileCommands } from './LibraryTools'
+import { watchContextPointer } from './contextPointerWatch'
 import { ArrowDownAZ, ArrowDownZA, ArrowLeft, Clock3, Star, Pin, ListOrdered } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Clipboard, FileText, Folder, FolderOpen, LocateFixed, Network, Undo2, X } from 'lucide-react'
@@ -179,13 +180,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
       checkPointer(e.clientX,e.clientY,e.buttons)
     }
     const frame=target.point?document.querySelector<HTMLIFrameElement>('iframe.lmd-editor'):null
-    const watch=version.current
-    const framePointer=(e:Event)=>{
-      const p=(e as CustomEvent<{watch:number;x:number;y:number;buttons:number;time:number}>).detail
-      if(!frame?.isConnected||p?.watch!==watch||p.time<=lastHostMove)return
-      const rect=frame.getBoundingClientRect()
-      checkPointer(rect.left+p.x,rect.top+p.y,p.buttons)
-    }
+    let stopFrameWatch:(()=>void)|undefined
     // Shrinking the menu (e.g. after sharing confirmation) can send a
     // pointerover to its newly exposed neighbour without the mouse moving.
     const enter=(e:PointerEvent)=>{if(e.pointerType==='mouse'&&el.contains(e.target as Node))cancelLeave()}
@@ -195,8 +190,11 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
       document.addEventListener('pointermove',hover,{capture:true,passive:true})
       el.addEventListener('pointerover',enter,{passive:true})
       el.addEventListener('keydown',cancelLeave)
-      frame?.addEventListener('localmd:context-pointer',framePointer)
-      frame?.dispatchEvent(new CustomEvent('localmd:context-watch',{detail:watch}))
+      if(frame)stopFrameWatch=watchContextPointer(frame,p=>{
+        if(p.time<=lastHostMove)return
+        const rect=frame.getBoundingClientRect()
+        checkPointer(rect.left+p.x,rect.top+p.y,p.buttons)
+      })
     }
     window.addEventListener('resize',reposition);document.addEventListener('pointerdown',outside,true);document.addEventListener('scroll',scroll,true);window.addEventListener('blur',blur)
     return ()=>{
@@ -205,8 +203,7 @@ export function WorkspaceMenus({locate}:{locate:(f:Entry)=>void}){
       document.removeEventListener('pointermove',hover,true)
       el.removeEventListener('pointerover',enter)
       el.removeEventListener('keydown',cancelLeave)
-      frame?.removeEventListener('localmd:context-pointer',framePointer)
-      frame?.dispatchEvent(new CustomEvent('localmd:context-watch',{detail:0}))
+      stopFrameWatch?.()
       window.removeEventListener('resize',reposition);document.removeEventListener('pointerdown',outside,true);document.removeEventListener('scroll',scroll,true);window.removeEventListener('blur',blur)
     }
   },[target])

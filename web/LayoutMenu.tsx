@@ -6,6 +6,8 @@ import { workspace as ws } from './workspace'
 import { DocumentActions } from './documentActions'
 import { DocumentInfo, Shortcuts } from './Dialogs'
 import { DocumentDensityMenu, placeDensityMenu, sameDensityPlacement, type DensityPlacement } from './DocumentDensityMenu'
+import { hoverLeaveGrace, hoverMotionFresh, hoverTransitLimit, inDensityTransit } from './density-hover'
+import { watchContextPointer } from './contextPointerWatch'
 
 type Props = { doc?: BufferDoc; full: boolean; outline: boolean; reading: boolean; toggleFull:()=>void; toggleOutline:()=>void; toggleReading:()=>void;
   documentDensity:DocumentDensity; setDocumentDensity:(value:DocumentDensity)=>boolean }
@@ -64,11 +66,25 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   const densityFocus=useRef(false), returnDensityFocus=useRef(false), densityExplicit=useRef(false)
   const enterDensity=useRef(false)
   const closeTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+  const transitListener=useRef<((e:PointerEvent)=>void)|undefined>(undefined)
+  const stopFrameWatch=useRef<(()=>void)|undefined>(undefined)
+  const lastHostMotion=useRef(0)
+  // Pointer enter/leave can be delivered before React paints the just-opened
+  // flyout. Keep the requested geometry available to that brief native event.
+  const densityIntent=useRef<DensityPlacement|undefined>(undefined)
   const open=!!placement, densityOpen=!!density
   const transitionBusy=ws.navigationPending||!!ws.modeReview
 
-  function cancelClose(){if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined}}
-  const dismiss=()=>{cancelClose();densityFocus.current=false;returnDensityFocus.current=false;enterDensity.current=false;densityExplicit.current=false;setDensity(undefined);setPlacement(undefined)}
+  function cancelClose(){
+    if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined}
+    if(transitListener.current){document.removeEventListener('pointermove',transitListener.current,true);transitListener.current=undefined}
+  }
+  function releaseFrameWatch(){stopFrameWatch.current?.();stopFrameWatch.current=undefined}
+  function noteHostMotion(event:Pick<PointerEvent,'timeStamp'>){lastHostMotion.current=performance.timeOrigin+event.timeStamp}
+  function closeDensityLayer(){
+    cancelClose();releaseFrameWatch();densityFocus.current=false;enterDensity.current=false;densityExplicit.current=false;densityIntent.current=undefined;setDensity(undefined)
+  }
+  const dismiss=()=>{returnDensityFocus.current=false;closeDensityLayer();setPlacement(undefined)}
   const restore=()=>{dismiss();trigger.current?.focus()}
   const run=(action:()=>void)=>{restore();action()}
   const reveal=(focus:'first'|'last'='first')=>{
@@ -90,31 +106,63 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     const next=densityGeometry()
     // Inline fallback replaces the parent; use it only for an explicit click or key.
     if(!next||!focus&&next.kind==='inline')return
-    if(!densityOpen)enterDensity.current=true
-    if(focus){densityExplicit.current=true;densityFocus.current=true}
+    if(!densityIntent.current)enterDensity.current=true
+    if(focus){densityExplicit.current=true;densityFocus.current=true;releaseFrameWatch()}
+    densityIntent.current=next
     // Clicking an already-hovered trigger still moves keyboard focus into
     // the submenu; a fresh placement object ensures the layout effect runs.
     if(focus)setDensity(next);else setDensity(old=>sameDensityPlacement(old,next)?old:next)
   }
   function backToParent() {
-    cancelClose();densityFocus.current=false;enterDensity.current=false;densityExplicit.current=false
     returnDensityFocus.current=true
-    setDensity(undefined)
+    closeDensityLayer()
   }
   function withinDensity(node:EventTarget|null) {
     return node instanceof Node && (densityTrigger.current?.contains(node)||densityList.current?.contains(node)||bridge.current?.contains(node))
   }
   function leaveDensity(e:ReactPointerEvent<HTMLButtonElement|HTMLDivElement>) {
-    if(e.pointerType==='touch'||withinDensity(e.relatedTarget)||density?.kind==='inline')return
-    cancelClose()
-    closeTimer.current=setTimeout(()=>{
-      closeTimer.current=undefined
-      // Keyboard users retain their submenu while moving the mouse elsewhere.
-      if(!densityTrigger.current?.matches(':hover')&&!densityList.current?.matches(':hover')&&!bridge.current?.matches(':hover')
-        &&!densityList.current?.contains(document.activeElement)){
-        enterDensity.current=false;densityFocus.current=false;densityExplicit.current=false;setDensity(undefined)
+    scheduleDensityLeave(e,e.currentTarget===densityTrigger.current)
+  }
+  function scheduleDensityLeave(e:Pick<PointerEvent,'pointerType'|'pointerId'|'clientX'|'clientY'|'relatedTarget'>,fromTrigger:boolean) {
+    const popup=densityIntent.current
+    if(!popup||e.pointerType==='touch'||popup.kind==='inline')return
+    if(withinDensity(e.relatedTarget)||densityList.current?.contains(document.activeElement)){cancelClose();return}
+    // Native boundary and React's synthesized leave can describe the same
+    // movement (particularly into the sandboxed iframe). Keep one deadline.
+    if(closeTimer.current!==undefined)return
+    const started=performance.now(), start={x:e.clientX,y:e.clientY},pointer=e.pointerId
+    const edge={right:popup.left+popup.width,top:popup.top,bottom:popup.top+popup.height}
+    let lastX=start.x,lastToward=-Infinity
+    // Listen only for a pending departure from the trigger on the way to the
+    // left flyout. No listener or layout measurement is done on normal hover,
+    // editor mousemove, or on a closed menu.
+    if(fromTrigger&&start.x>edge.right){
+      const track=(move:PointerEvent)=>{
+        if(move.pointerId!==pointer)return
+        if(withinDensity(move.target)){cancelClose();return}
+        const point={x:move.clientX,y:move.clientY}
+        const towards=inDensityTransit(start,point,edge)
+        if(towards&&point.x<lastX-.5)lastToward=performance.now()
+        else if(!towards||point.x>lastX+2)lastToward=-Infinity
+        lastX=point.x
       }
-    },180)
+      transitListener.current=track
+      document.addEventListener('pointermove',track,{capture:true,passive:true})
+    }
+    const expire=()=>{
+      // Native entry and the transient pointermove cancel this timer. Avoid
+      // using :hover as the authority: Chromium can leave the last host
+      // element's hover state stale when the pointer enters an isolated iframe.
+      if(densityList.current?.contains(document.activeElement)){cancelClose();return}
+      const now=performance.now(), remaining=hoverTransitLimit-(now-started)
+      // Only recent, valid travel toward the submenu can extend the one-shot
+      // grace period, and never beyond the hard traversal deadline.
+      if(remaining>0&&now-lastToward<hoverMotionFresh){
+        closeTimer.current=setTimeout(expire,Math.min(hoverMotionFresh,remaining));return
+      }
+      closeDensityLayer()
+    }
+    closeTimer.current=setTimeout(expire,hoverLeaveGrace)
   }
   function closeDetachedDensity() {
     // A scrolled-away anchor cannot retain a live flyout. If the keyboard
@@ -123,13 +171,20 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     if(densityList.current?.contains(document.activeElement)||densityTrigger.current===document.activeElement){
       dismiss();trigger.current?.focus({preventScroll:true});return
     }
-    cancelClose();enterDensity.current=false;densityFocus.current=false;densityExplicit.current=false;setDensity(undefined)
+    closeDensityLayer()
   }
   function syncDensity() {
-    if(!densityOpen)return
+    const current=densityIntent.current
+    if(!current)return
     const next=densityGeometry()
     if(!next||next.kind==='inline'&&!densityExplicit.current){closeDetachedDensity();return}
-    if(!sameDensityPlacement(density,next))setDensity(next)
+    if(!sameDensityPlacement(current,next)){
+      // Resize, scroll or asynchronous parent layout changes invalidate the
+      // cached pointer corridor. Close a moving hover rather than leaving a
+      // stale timer aimed at an old position; explicit navigation stays usable.
+      if(closeTimer.current!==undefined){closeDetachedDensity();return}
+      densityIntent.current=next;setDensity(old=>old&&sameDensityPlacement(old,next)?old:old?next:undefined)
+    }
   }
   function selectDensity(value:DocumentDensity) {
     run(()=>{
@@ -174,15 +229,26 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   // the trigger out of view, is also handled by its own scroll event.
   useEffect(()=>{
     if(!densityOpen||!list.current||!densityTrigger.current)return
-    const observer=new ResizeObserver(()=>{
-      if(!densityList.current)return
-      const next=densityGeometry()
-      if(!next||next.kind==='inline'&&!densityExplicit.current){closeDetachedDensity();return}
-      setDensity(old=>old&&sameDensityPlacement(old,next)?old:old?next:undefined)
-    })
+    const observer=new ResizeObserver(()=>{if(densityList.current)syncDensity()})
     observer.observe(list.current);observer.observe(densityTrigger.current)
     return ()=>observer.disconnect()
   },[densityOpen])
+  // The browser may not dispatch any host pointerout/leave for a direct jump
+  // into its isolated editor iframe. Subscribe to the existing authenticated
+  // context sampler only for a pointer-opened side submenu. Explicit keyboard
+  // or click navigation never enables this watch.
+  useEffect(()=>{
+    if(!densityOpen||density?.kind!=='side'||densityExplicit.current)return
+    const frame=document.querySelector<HTMLIFrameElement>('iframe.lmd-editor')
+    if(!frame)return
+    lastHostMotion.current=performance.timeOrigin+performance.now()
+    const stop=watchContextPointer(frame,sample=>{
+      if(!densityIntent.current||densityExplicit.current||sample.time<=lastHostMotion.current)return
+      closeDensityLayer()
+    })
+    stopFrameWatch.current=stop
+    return ()=>{if(stopFrameWatch.current===stop)stopFrameWatch.current=undefined;stop()}
+  },[densityOpen,density?.kind,doc?.id])
   useEffect(()=>{
     if(!open)return
     const update=(event?:Event)=>{
@@ -191,7 +257,23 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     }
     const outside=(e:PointerEvent)=>{if(!host.current?.contains(e.target as Node))dismiss()}
     const blur=()=>{if(document.activeElement?.tagName==='IFRAME')dismiss()}
-    const viewport=window.visualViewport
+    const viewport=window.visualViewport,menuHost=host.current
+    // Crossing into the editor iframe can produce a native pointerout with
+    // no relatedTarget, while React's synthesized leave is not reliable.
+    // Capture only within the open menu host and only when its flyout exists.
+    const nativeLeave=(e:PointerEvent)=>{
+      if(!densityIntent.current||!withinDensity(e.target)||withinDensity(e.relatedTarget))return
+      if(e.relatedTarget===null||e.relatedTarget instanceof HTMLIFrameElement){
+        scheduleDensityLeave(e,!!densityTrigger.current?.contains(e.target as Node))
+      }
+    }
+    const nativeEnter=(e:PointerEvent)=>{
+      if(densityIntent.current&&withinDensity(e.target)&&!withinDensity(e.relatedTarget)){noteHostMotion(e);cancelClose()}
+    }
+    const hostMotion=(e:PointerEvent)=>{if(densityIntent.current&&!densityExplicit.current)noteHostMotion(e)}
+    menuHost?.addEventListener('pointerout',nativeLeave,true)
+    menuHost?.addEventListener('pointerover',nativeEnter,true)
+    menuHost?.addEventListener('pointermove',hostMotion,{capture:true,passive:true})
     document.addEventListener('pointerdown',outside,true)
     window.addEventListener('blur',blur)
     window.addEventListener('resize',update)
@@ -200,6 +282,9 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     viewport?.addEventListener('scroll',update)
     return ()=>{
       cancelClose()
+      menuHost?.removeEventListener('pointerout',nativeLeave,true)
+      menuHost?.removeEventListener('pointerover',nativeEnter,true)
+      menuHost?.removeEventListener('pointermove',hostMotion,true)
       document.removeEventListener('pointerdown',outside,true)
       window.removeEventListener('blur',blur)
       window.removeEventListener('resize',update)
@@ -210,7 +295,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   },[open])
   useEffect(()=>{dismiss();setPanel(undefined)},[doc?.id])
   useEffect(()=>{if(transitionBusy)dismiss()},[transitionBusy])
-  useEffect(()=>{const close=()=>dismiss();window.addEventListener('localmd:context-open',close);return ()=>{cancelClose();window.removeEventListener('localmd:context-open',close)}},[])
+  useEffect(()=>{const close=()=>dismiss();window.addEventListener('localmd:context-open',close);return ()=>{cancelClose();releaseFrameWatch();window.removeEventListener('localmd:context-open',close)}},[])
   const style:CSSProperties|undefined=placement?{
     left:placement.left,width:placement.width,top:placement.edge,maxHeight:placement.maxHeight,transform:placement.above?'translateY(-100%)':undefined,
   }:undefined
@@ -227,7 +312,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
       onFocusCapture={e=>{
         // Arrow navigation to another parent item should dismiss the flyout.
         if(density?.kind==='side'&&!densityTrigger.current?.contains(e.target)){
-          cancelClose();enterDensity.current=false;densityFocus.current=false;densityExplicit.current=false;setDensity(undefined)
+          closeDensityLayer()
         }
       }} onKeyDown={e=>{
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(densityOpen)backToParent();else restore();return}
