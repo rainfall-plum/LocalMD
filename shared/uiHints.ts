@@ -14,9 +14,13 @@ export function installUiHints(editorChrome = false) {
   let showTimer = 0, leaveTimer = 0, described = false
   let dismissed = false, pointerOwner: HTMLElement | null = null
   let tipBounds: { left: number; top: number; right: number; bottom: number } | null = null
+  // The selection type trigger explains itself once its own flyout is
+  // visible. Don't put an unrelated tooltip above that interactive menu.
+  const blockedHint = (el: HTMLElement) => editorChrome && el.matches('.lmd-selection-type-button[aria-expanded=true]')
   const observer = new MutationObserver(records => {
     const el = target
     if (!el) return
+    if (blockedHint(el)) return stop()
     if (records.some(record => record.attributeName === 'title')) {
       // An action can change while still hovered (for example after saving).
       // React owns the new value. Mask it until actual leave instead of letting
@@ -84,7 +88,7 @@ export function installUiHints(editorChrome = false) {
     // Never touch an authored title, even in the read-only Markdown preview.
     if (editorChrome && node.closest('.vditor-reset,.vditor-tooltipped,#lmd-outline nav,.vditor-hint [data-tag]')) return null
     const el = node.closest<HTMLElement>('[title],button[aria-label]')
-    if (!(el instanceof HTMLElement) || el.closest('[inert],[hidden]')) return null
+    if (!(el instanceof HTMLElement) || el.closest('[inert],[hidden]') || blockedHint(el)) return null
     // Visible button text already explains the action. An explicit title may
     // still add useful context such as a shortcut, full path or disabled reason.
     return (el.title.trim() || (el === target && savedTitle) ||
@@ -115,10 +119,10 @@ export function installUiHints(editorChrome = false) {
         temporaryName = text; el.setAttribute('aria-label', text)
       }
     }
-    observer.observe(el, {attributes:true, attributeFilter:['title','aria-label','data-hint-detail']})
+    observer.observe(el, {attributes:true, attributeFilter:['title','aria-label','data-hint-detail','aria-expanded']})
     resize.observe(el)
     showTimer = window.setTimeout(() => {
-      if (target !== el || !el.isConnected || !el.getClientRects().length) return stop()
+      if (target !== el || !el.isConnected || !el.getClientRects().length || blockedHint(el)) return stop()
       paint()
       ;(el.closest('dialog[open]') || document.body).append(tip)
       if (el.getAttribute('aria-label') !== text && el.textContent?.trim() !== text) {

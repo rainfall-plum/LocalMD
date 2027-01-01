@@ -620,6 +620,99 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  const buttons=new Map<string,HTMLButtonElement>()
  function cancelRefresh(){cancelAnimationFrame(refreshFrame);clearTimeout(refreshTask);refreshFrame=refreshTask=0;pendingRefresh=undefined;initialProof=false;initialText=undefined;toolbar.removeAttribute('aria-busy')}
  let typeButton:HTMLButtonElement|undefined
+ let menuOrigin:'hover'|'explicit'|undefined
+ let triggerInside=false,hoverBlocked=false,hoverOpenTimer=0,hoverCloseTimer=0
+ let hoverIntent:{button:HTMLButtonElement;selection:Selected;since:number}|undefined
+ type HoverPoint={x:number;y:number}
+ let transit:{start:HoverPoint;last:HoverPoint;box:DOMRect;to:HTMLElement;pointer:number;since:number;toward:number}|undefined
+ const hoverDwell=80,hoverGrace=350,hoverLimit=600,hoverMotionFresh=125
+ function cancelHoverOpen(){clearTimeout(hoverOpenTimer);hoverOpenTimer=0;hoverIntent=undefined}
+ function cancelHoverClose(){
+  clearTimeout(hoverCloseTimer);hoverCloseTimer=0
+  if(transit){document.removeEventListener('pointermove',trackTransit,true);transit=undefined}
+ }
+ function resetTypeHover(){cancelHoverOpen();cancelHoverClose();menuOrigin=undefined}
+ function promoteTypeMenu(){menuOrigin='explicit';cancelHoverOpen();cancelHoverClose()}
+ function withinTypes(node:EventTarget|null){
+  return node instanceof Node&&(types.contains(node)||typeButton?.contains(node))
+ }
+ // Directional triangle to either submenu edge (right/left/up/down).
+ // Only the short gap-traversal listener uses this cached geometry.
+ function towardEdge(start:HoverPoint,p:HoverPoint,box:DOMRect){
+  const dx=start.x<box.left?box.left-start.x:start.x>box.right?box.right-start.x:0
+  const dy=start.y<box.top?box.top-start.y:start.y>box.bottom?box.bottom-start.y:0
+  const horizontal=Math.abs(dx)>=Math.abs(dy),span=horizontal?dx:dy
+  if(!span)return
+  const a=horizontal?start.x:start.y,b=horizontal?p.x:p.y,c=horizontal?start.y:start.x,d=horizontal?p.y:p.x
+  const lo=horizontal?box.top:box.left,hi=horizontal?box.bottom:box.right
+  const progress=(b-a)*Math.sign(span),slop=18,t=Math.max(0,Math.min(1,progress/Math.abs(span)))
+  if(progress< -3||progress>Math.abs(span)+slop||
+     d<c+(Math.min(c,lo)-c)*t-slop||d>c+(Math.max(c,hi)-c)*t+slop)return
+  return {horizontal,sign:Math.sign(span)}
+ }
+ function trackTransit(e:PointerEvent){
+  const job=transit
+  if(!job||job.pointer!==e.pointerId)return
+  if(withinTypes(e.target)){cancelHoverClose();return}
+  const p={x:e.clientX,y:e.clientY},axis=towardEdge(job.start,p,job.box)
+  const step=axis&&(axis.horizontal?p.x-job.last.x:p.y-job.last.y)*axis.sign
+  if(axis&&step!==undefined&&step>.5)job.toward=performance.now()
+  else if(!axis||step!==undefined&&step< -2)job.toward=-Infinity
+  job.last=p
+ }
+ function leaveTypes(e:PointerEvent,fromTrigger:boolean){
+  if(menuOrigin!=='hover'||e.pointerType!=='mouse'||withinTypes(e.relatedTarget)||hoverCloseTimer)return
+  const to=fromTrigger?types:typeButton
+  if(to){
+   const start={x:e.clientX,y:e.clientY},box=to.getBoundingClientRect()
+   transit={start,last:start,box,to,pointer:e.pointerId,since:performance.now(),toward:-Infinity}
+   document.addEventListener('pointermove',trackTransit,{capture:true,passive:true})
+  }
+  const expire=()=>{
+   if(menuOrigin!=='hover'){cancelHoverClose();return}
+   if(!selected||!valid(selected)){close();return}
+   if(inUi(document.activeElement)){promoteTypeMenu();return}
+   const now=performance.now(),job=transit
+   const remaining=job?hoverLimit-(now-job.since):0
+   if(job&&remaining>0&&now-job.toward<hoverMotionFresh){
+    hoverCloseTimer=window.setTimeout(expire,Math.min(remaining,hoverMotionFresh));return
+   }
+   closeType()
+  }
+  hoverCloseTimer=window.setTimeout(expire,hoverGrace)
+ }
+ function queueHoverOpen(){
+  const intent=hoverIntent
+  if(!intent||hoverOpenTimer||hoverBlocked||!triggerInside||!types.hidden||intent.button!==typeButton||
+     intent.button.disabled||pendingRefresh||selected!==intent.selection||!valid(intent.selection))return
+  const fire=()=>{
+   hoverOpenTimer=0
+   if(hoverIntent!==intent||hoverBlocked||!triggerInside||!types.hidden||intent.button!==typeButton||
+      intent.button.disabled||pendingRefresh||selected!==intent.selection||
+      !intent.button.matches(':hover')||!valid(intent.selection))return
+   cancelHoverOpen();openTypes('hover')
+  }
+  hoverOpenTimer=window.setTimeout(fire,Math.max(0,hoverDwell-(performance.now()-intent.since)))
+ }
+ function bindTypeHover(b:HTMLButtonElement){
+  triggerInside=false;hoverBlocked=false
+  b.addEventListener('pointerenter',e=>{
+   if(e.pointerType==='mouse'&&b===typeButton){triggerInside=true;cancelHoverClose()}
+  })
+  b.addEventListener('pointermove',e=>{
+   if(!e.isTrusted||e.pointerType!=='mouse'||e.buttons||b!==typeButton)return
+   triggerInside=true;cancelHoverClose()
+   const s=selected
+   if(!hoverBlocked&&types.hidden&&s&&valid(s)&&!hoverIntent)hoverIntent={button:b,selection:s,since:performance.now()}
+   queueHoverOpen()
+  })
+  b.addEventListener('pointerleave',e=>{
+   if(e.pointerType!=='mouse'||b!==typeButton)return
+   triggerInside=false;hoverBlocked=false;cancelHoverOpen();leaveTypes(e,true)
+  })
+ }
+ types.addEventListener('pointerenter',e=>{if(e.pointerType==='mouse')cancelHoverClose()})
+ types.addEventListener('pointerleave',e=>leaveTypes(e,false))
  let frame=0
  // Cache only view geometry for the life of the gesture. A textarea mirror
  // must not be rebuilt (or the Markdown sampled) for each wheel event.
@@ -698,8 +791,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   }
  }
  const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
- function closeType(){const open=!types.hidden;propertyPanel?.removeAttribute('data-lmd-menu-deferred');toolbar.removeAttribute('data-lmd-menu-drilldown');owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false');if(open)scheduleLayout()}
- function close(){gestureGeneration++;gesture=undefined;inertPress=undefined;stopWatching();cancelRefresh();buttons.clear();forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
+ function closeType(){resetTypeHover();const open=!types.hidden;propertyPanel?.removeAttribute('data-lmd-menu-deferred');toolbar.removeAttribute('data-lmd-menu-drilldown');owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false');if(open){if(typeButton&&!typeButton.disabled)typeButton.title='转换块类型';scheduleLayout()}}
+ function close(){gestureGeneration++;gesture=undefined;inertPress=undefined;triggerInside=hoverBlocked=false;stopWatching();cancelRefresh();buttons.clear();forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
  function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&(!gesture||sameGesture(gesture))&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
  function fresh(saved:Owner|undefined){
   if(!saved||!host.current())return false
@@ -876,8 +969,21 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   }
  }
  function toggleTypes(){
-  if(pendingRefresh)settleRefresh() // keyboard can open the submenu before the idle refresh, too
-  if(!types.hidden){closeType();return}
+  cancelHoverOpen()
+  if(!types.hidden){
+   // A click after automatic opening is meaningful: keep the menu open
+   // and hand it to the existing explicit click/keyboard interaction.
+   if(menuOrigin==='hover'){promoteTypeMenu();return}
+   const inside=triggerInside;closeType();hoverBlocked=inside;return
+  }
+  openTypes('explicit')
+ }
+ function openTypes(origin:'hover'|'explicit'){
+  if(pendingRefresh){
+   if(origin==='hover')return // a hover may not force pending source proof
+   settleRefresh()
+  }
+  if(!types.hidden)return
   const s=selected
   if(!s||!valid(s)){close();return}
   let options:Conversion[]=[]
@@ -918,7 +1024,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    if(command)b.onclick=()=>chooseStructural(command)
    types.append(b)
   }
-  types.hidden=false;typeButton?.setAttribute('aria-expanded','true');layout()
+  menuOrigin=origin;types.hidden=false;typeButton?.removeAttribute('title');typeButton?.setAttribute('aria-expanded','true');layout()
  }
  function position(s:Selected){
   const pane=s.pane.getBoundingClientRect(),inset=6,gapX=16,gapY=14
@@ -995,7 +1101,14 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!types.hidden)toolbar.removeAttribute('data-lmd-menu-drilldown')
   const visible=position(s)
   toolbar.style.visibility=types.style.visibility=visible?'':'hidden'
-  if(visible){menuPosition();paintPairEdges()}else clearPair()
+  if(visible){
+   menuPosition();paintPairEdges()
+   if(transit)transit.box=transit.to.getBoundingClientRect()
+  }else{
+   clearPair()
+   if(menuOrigin==='hover')closeType()
+   else cancelHoverOpen()
+  }
  }
  function scheduleLayout(){if(selected&&!frame)frame=requestAnimationFrame(layout)}
  // The first shell uses exactly the final controls and fixed dimensions.
@@ -1008,7 +1121,9 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function typeControl(current:string,pending=false){
   const key=currentTypeIcons[current]??'mixed',caption=current==='正文'?'普通文本':current
+  const previous=typeButton
   typeButton=button('转换块类型',key,toggleTypes,!pending,toolbar);typeButton.className='lmd-selection-type-button'
+  if(typeButton!==previous)bindTypeHover(typeButton)
   if(pending)typeButton.title='转换块类型 · 正在检查选区'
   if(typeButton.textContent!==caption){
    const title=document.createElement('span');title.className='lmd-selection-type-label';title.textContent=caption
@@ -1215,6 +1330,9 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // The first shell already installed geometry for these dimensions. Its
   // proven action state changes no sizes; after-format still relayouts.
   if(!fromShell)layout()
+  // A real mouse hover may have started while the first shell was pending.
+  // The completed proof owns these options; don't require another movement.
+  queueHoverOpen()
  }
  function schedule(p?:{x:number;y:number},force=false){
   if(composing)return
@@ -1297,7 +1415,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  root.addEventListener('compositionend',()=>{composing=false;cancelGesture()},true)
  const onInput=()=>{if(!formatting)cancelGesture()}
  root.addEventListener('beforeinput',onInput,true);root.addEventListener('input',onInput,true)
- document.addEventListener('focusin',e=>{if(!inUi(e.target)&&!(e.target instanceof Node&&host.pane()?.contains(e.target)))close()},true)
+ document.addEventListener('focusin',e=>{
+  if(inUi(e.target)){if(menuOrigin==='hover')promoteTypeMenu();return}
+  if(!(e.target instanceof Node&&host.pane()?.contains(e.target)))close()
+ },true)
  const isSelectionKey=(e:KeyboardEvent)=>e.shiftKey&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)||(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'
  root.addEventListener('keyup',e=>{
   const pane=host.pane()
@@ -1330,7 +1451,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(['Alt','Shift','Control','Meta','AltGraph'].includes(e.key))return
   if(e.key==='Escape'){
    if(inUi(e.target)){e.preventDefault();e.stopPropagation()
-    if(!types.hidden){closeType();typeButton?.focus({preventScroll:true})}
+    if(!types.hidden){const inside=triggerInside;closeType();hoverBlocked=inside;typeButton?.focus({preventScroll:true})}
     else{const s=selected;close();if(s&&host.current()&&host.pane()===s.pane)restore(s)}
    }else close()
    return
@@ -1339,7 +1460,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(e.key==='Tab'){const s=selected;close();if(s&&host.current()&&host.pane()===s.pane)restore(s);return}
   const list=Array.from((types.contains(e.target as Node)?types:toolbar).querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
   if((e.key==='ArrowDown'||e.key==='ArrowRight')&&e.target===typeButton){
-   e.preventDefault();e.stopPropagation();if(types.hidden)toggleTypes();focusTypeItem(types.querySelector<HTMLButtonElement>('button:not(:disabled)'));return
+   e.preventDefault();e.stopPropagation();if(types.hidden)toggleTypes();else promoteTypeMenu()
+   focusTypeItem(types.querySelector<HTMLButtonElement>('button:not(:disabled)'));return
   }
   if((e.key==='ArrowUp'||e.key==='ArrowDown')&&e.target instanceof HTMLButtonElement&&e.target.closest('.lmd-selection-actions')){
    const row=Array.from(toolbar.querySelectorAll<HTMLButtonElement>('.lmd-selection-actions button')),i=row.indexOf(e.target)
