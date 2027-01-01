@@ -352,6 +352,7 @@ class Workspace {
   library = new LibraryState(this.update,(text,error)=>this.notify(text,error))
   private seq = -1
   private instance = ''
+  private pendingEntryTimer?: number
   private pendingEntries = new Map<string, Entry>()
   private pendingEntryEvents = new Map<string,{instanceId:string;seq:number}|null>()
   private applyDelta(data: DiskEvent) {
@@ -364,7 +365,10 @@ class Workspace {
     // A coalesced catalog group is not a unique save receipt.
     this.pendingEntryEvents.set(id,this.pendingEntries.has(id)?null:{instanceId:data.instanceId,seq:data.seq})
     this.pendingEntries.set(id,{...current,docId:id,rootId,path,access,mtimeNs,size})
-    if(this.pendingEntries.size===1)window.setTimeout(()=>{
+    // The number of distinct IDs is not a scheduling flag: repeated events
+    // for the same file still belong to this single coalescing window.
+    if(this.pendingEntryTimer===undefined)this.pendingEntryTimer=window.setTimeout(()=>{
+      this.pendingEntryTimer=undefined
       if(!this.pendingEntries.size)return
       const docs=this.catalog.docs.map(d=>this.pendingEntries.get(d.docId)??d)
       docs.sort((a,b)=>a.mtimeNs===b.mtimeNs?a.rootId.localeCompare(b.rootId,'en')||a.path.localeCompare(b.path,'en'):BigInt(a.mtimeNs)>BigInt(b.mtimeNs)?-1:1)
@@ -567,6 +571,7 @@ class Workspace {
     if(this.instance===catalog.instanceId && this.seq>catalog.eventSeq)this.scheduleCatalog()
     this.seq=catalog.eventSeq
     this.instance=catalog.instanceId
+    clearTimeout(this.pendingEntryTimer);this.pendingEntryTimer=undefined
     this.pendingEntries.clear();this.pendingEntryEvents.clear()
     const previous = new Set(this.catalog.docs.map(item => item.docId))
     this.catalog = catalog
