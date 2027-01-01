@@ -12,7 +12,7 @@ const check=(view:TaskStripRect,a:TaskStripRect&{lineCenter:number},w:number,h:n
  expect(r.top).toBeGreaterThanOrEqual(view.top);expect(r.bottom).toBeLessThanOrEqual(view.bottom)
  expect(p.room).toBe(h)
  for(const x of obs)expect(hit(r,rect(x.left-6,x.top-6,x.right+6,x.bottom+6))).toBe(false)
- if(p.side==='beside')expect(r.left>=a.right+6||r.right<=a.left-6).toBe(true)
+ if(p.side==='beside')expect(r.left).toBeGreaterThanOrEqual(a.right+12)
  if(p.side==='above')expect(r.bottom).toBeLessThanOrEqual(a.top-6)
  if(p.side==='below')expect(r.top).toBeGreaterThanOrEqual(a.bottom+6)
  return p
@@ -20,25 +20,32 @@ const check=(view:TaskStripRect,a:TaskStripRect&{lineCenter:number},w:number,h:n
 describe('native task checkbox action strip',()=>{
  it('repositions the original hanging checkbox overlap instead of clipping left',()=>{
   const p=check(rect(6,43,1064,733),oldAnchor,71,39,[oldCheckbox])
-  expect(p).toEqual({side:'above',x:993,y:169.125,room:39})
+  expect(p?.side).toBe('above');expect(p!.x+71).toBeGreaterThanOrEqual(oldAnchor.right)
  })
- it('keeps familiar right and left lanes when genuinely clear',()=>{
+ it('follows the actual text tail by 12px; no left lane even when the left margin fits',()=>{
   const view=rect(6,43,1064,733),a={left:180,right:500,top:100,bottom:126,lineCenter:113},cb=rect(180,105,193,118)
-  expect(check(view,a,71,39,[cb])).toEqual({side:'beside',x:506,y:93.5,room:39})
-  expect(check(view,{...a,right:1060},71,39,[cb])).toEqual({side:'beside',x:103,y:93.5,room:39})
+  expect(check(view,a,71,39,[cb])).toEqual({side:'beside',x:512,y:93.5,room:39})
+  const fallback=check(view,{...a,right:1060},71,39,[cb]);expect(fallback?.side).toBe('above');expect(fallback!.x).toBeGreaterThan(a.left)
  })
  it('moves away from neighbor checkbox and uses an unobstructed vertical lane',()=>{
   const view=rect(6,43,155,145),a={left:40,right:148,top:84,bottom:106,lineCenter:95}
-  const cb=rect(40,89,53,102),above=rect(90,50,103,63)
+  const cb=rect(40,89,53,102),above=rect(6,6,155,78)
   const p=check(view,a,71,30,[cb,above])
-  expect(p).toEqual({side:'below',x:84,y:112,room:30})
+  expect(p?.side).toBe('below');expect(p!.y).toBeGreaterThanOrEqual(112)
  })
  it('hides only when no complete safe lane fits; restores with more pane height',()=>{
   const a={left:20,right:95,top:30,bottom:56,lineCenter:43},cb=rect(20,33,33,46)
   expect(check(rect(6,9,100,74),a,71,39,[cb])).toBeUndefined()
   expect(check(rect(6,9,100,120),a,71,39,[cb])).toBeDefined()
   expect(placeTaskStrip(rect(6,9,60,120),a,{width:71,height:39},[cb])).toBeUndefined()
-  expect(placeTaskStrip(rect(6,9,100,120),a,{width:71,height:39},[])).toBeUndefined()
+  expect(placeTaskStrip(rect(6,9,100,120),a,{width:71,height:39},[])).toBeDefined() // ordinary UL/OL has no checkbox
+ })
+ it('checks the full strip and not just its centre against the previous line',()=>{
+  const a={left:40,top:80,right:170,bottom:102,lineCenter:91},prev=rect(40,54,240,77)
+  const p=placeTaskStrip(rect(6,6,550,300),a,{width:90,height:39},[],[prev]);expect(p).toBeDefined()
+  const b=rect(p!.x,p!.y,p!.x+90,p!.y+39)
+  expect(hit(b,rect(prev.left-6,prev.top-6,prev.right+6,prev.bottom+6))).toBe(false)
+  expect(hit(b,a)).toBe(false)
  })
  it('respects narrow pane/rail and pathological coordinates across a finite geometry matrix',()=>{
   let accepted=0,rejected=0

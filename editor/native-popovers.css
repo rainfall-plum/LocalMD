@@ -127,9 +127,9 @@
 }
 #editor .vditor-panel--none[data-lmd-action-strip][data-lmd-outside]{visibility:hidden}
 /* A fixed auto-width strip can shrink at the old x on resize and wrap
-   after measuring. Only real task strips use a stable complete row; the
-   task placement policy hides it if that intrinsic row cannot fit. */
-#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-task-strip][data-lmd-action-strip]{
+   after measuring. Only compact list strips use a stable complete row; the
+   list placement policy hides it if that intrinsic row cannot fit. */
+#editor .vditor-wysiwyg > .vditor-panel--none[data-lmd-list-strip][data-lmd-action-strip]{
   width:max-content;max-width:none;flex-wrap:nowrap;
 }
 

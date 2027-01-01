@@ -7,6 +7,9 @@ import { bindFoldEditing } from './fold-editing'
 import { linkUnique, linkIdenticalPresentation } from './fold-identity'
 const marker='lmd:toggle'
 // Outside the editable text: JS placement and CSS hit area use the same size.
+// The native list action strip needs the actual external disclosure hit box.
+const disclosureByItem=new WeakMap<HTMLElement,HTMLButtonElement>()
+export const foldDisclosureFor=(li:HTMLElement)=>disclosureByItem.get(li)
 const foldTargetSize=28
 const scrub=(s:string)=>s.replace(/\u200b/g,'')
 export const foldTemplate='- `lmd:toggle` 折叠标题\n  - 子项'
@@ -88,7 +91,7 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
     clearDecoration:row=>{const entry=byLi.get(row.li);if(entry)unmark(entry)},
     reveal:row=>{if(closed.delete(row.key)){const entry=byLi.get(row.li);if(entry)setState(entry,false);schedule(false)}}})
   function unmark(e:Entry){
-    delete e.li.dataset.lmdFold;delete e.token.dataset.lmdFoldToken
+    disclosureByItem.delete(e.li);delete e.li.dataset.lmdFold;delete e.token.dataset.lmdFoldToken
     for(const body of e.bodies){delete body.dataset.lmdFoldBody;if(body.dataset.lmdFoldViewId&&body.id===body.dataset.lmdFoldViewId)body.removeAttribute('id');delete body.dataset.lmdFoldViewId}
   }
   // Hints describe only a bounded beginning and end of each fold body;
@@ -173,7 +176,7 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
       v.token.dataset.lmdFoldToken=''
       for(const b of v.bodies){b.dataset.lmdFoldBody='';if(!b.id)b.dataset.lmdFoldViewId=b.id='lmd-disclosure-'+(++seq)}
       button.setAttribute('aria-controls',v.bodies.map(b=>b.id).join(' '))
-      const entry={...v,button,key,parentKey};rows.push(entry);byLi.set(v.li,entry);setState(entry,closed.has(key))
+      const entry={...v,button,key,parentKey};rows.push(entry);byLi.set(v.li,entry);disclosureByItem.set(v.li,button);setState(entry,closed.has(key))
     }
     for(const [key,b] of buttons)if(!seen.has(key)){b.remove();buttons.delete(key);closed.delete(key)}
     // Preserve keyboard traversal order when a fold was moved above another.

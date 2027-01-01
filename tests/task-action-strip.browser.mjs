@@ -14,7 +14,7 @@ const baseline=process.env.QA_TASK_STRIP_BASELINE==='1',out=process.env.QA_EVIDE
 if(out)await (await fs.open(out,'wx')).close()
 const labels={wysiwyg:'\u6240\u89c1\u5373\u6240\u5f97',ir:'\u5373\u65f6\u6e32\u67d3',sv:'\u5206\u5c4f\u9884\u89c8'}
 const wrap=s=>'# Task lifecycle\n\nBEFORE_KEEP\n\n'+s+'\n\nAFTER_KEEP\n'
-const pad=Array.from({length:35},(_,i)=>'Paragraph '+i+' keep.\n\n').join('')
+const pad=Array.from({length:85},(_,i)=>'Paragraph '+i+' keep.\n\n').join('')
 const all=[
  {id:'default-wys',mode:'wysiwyg',w:1360,h:850,body:'- [ ] Existing'},
  {id:'default-ir',mode:'ir',w:1360,h:850,body:'- [ ] Existing'},
@@ -41,7 +41,7 @@ let svc,browser,ctx,p
 const report={baseline,commit:process.env.QA_COMMIT||'unlabelled',editorSha:createHash('sha256').update(await fs.readFile('dist/web/editor.html')).digest('hex'),editorDigest:(await fs.readFile('dist/web/editor.sha256','utf8')).trim(),cases:[],errors:[],external:[],cleanup:{}}
 const publish=async()=>{if(out)await fs.writeFile(out,JSON.stringify(report,null,2))}
 const bytes=(s,c)=>Buffer.from((c.mode==='wysiwyg'?'\ufeff':'')+(c.mode==='wysiwyg'?s.replaceAll('\n','\r\n'):s))
-const source=c=>c.scroll?pad+wrap(c.body)+pad:wrap(c.body)
+const source=c=>c.scroll||c.roomless?pad+wrap(c.body)+pad:wrap(c.body)
 const stageStates=async pane=>pane.evaluate(e=>[...e.querySelectorAll('li.vditor-task')].map(li=>({own:[...li.childNodes].filter(n=>!(n instanceof Element&&n.matches('ul,ol'))).map(n=>n.textContent).join(''),boxes:[...li.querySelectorAll('input[type=checkbox]')].filter(cb=>cb.closest('li')===li).map(cb=>({live:cb.checked,attr:cb.hasAttribute('checked')}))})))
 const boxStates=async pane=>(await stageStates(pane)).flatMap(n=>n.boxes.map(b=>b.live))
 const fitStates=(actual,expected)=>assert.deepEqual(actual,expected,'native task states; no lost/duplicated item')
@@ -143,7 +143,21 @@ try{
       await p.setViewportSize(c.roomless?{width:390,height:220}:c.resize?{width:390,height:540}:{width:1360,height:850});await p.waitForTimeout(320)
       await checkbox.scrollIntoViewIfNeeded();await p.waitForTimeout(120)
       const middle=await measure(checkbox);rec.measurements.push({stage:'resize',...middle});good(middle,{allowHidden:!!c.roomless,mode:c.mode})
-      if(c.roomless){assert.equal(middle.visible,false,'short writing pane has no complete safe strip lane');assert.equal(middle.hidden,true,'only this task strip is explicitly hidden')}
+      if(c.roomless){
+        // 390×220 was once considered roomless because the full LI width was
+        // mistaken for ink. The new text-tail position genuinely fits there.
+        good(middle,{mode:c.mode})
+        // The mobile shell can scroll its toolbar vertically on ultrashort
+        // screens. Shrink the actual viewport WIDTH below one complete
+        // button row instead; keep ample height for the checkbox hit grid.
+        await p.setViewportSize({width:76,height:540});await p.waitForTimeout(240)
+        await checkbox.scrollIntoViewIfNeeded();await p.waitForTimeout(120)
+        const impossible=await measure(checkbox);rec.measurements.push({stage:'genuinely-roomless',...impossible})
+        good(impossible,{allowHidden:true,mode:c.mode})
+        assert.ok(Math.min(impossible.width,impossible.pane.right)-Math.max(0,impossible.pane.left)-12<middle.panel.width,'narrow pane really cannot fit the uncut strip')
+        assert.equal(impossible.visible,false,'short writing pane has no complete safe strip lane')
+        assert.equal(impossible.hidden,true,'only this task strip is explicitly hidden')
+      }
       if(c.resize||c.roomless){await p.setViewportSize({width:c.w,height:c.h});await p.waitForTimeout(320);await checkbox.scrollIntoViewIfNeeded();await p.waitForTimeout(120);const recovered=await measure(checkbox);rec.measurements.push({stage:'resize-back',...recovered});good(recovered,{mode:c.mode})}
     }
     await clickCenter(checkbox,frame);await p.waitForTimeout(260)

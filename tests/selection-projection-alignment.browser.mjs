@@ -171,39 +171,60 @@ function verify(g,name){
  }else assert.equal(g.kind,'defer',name+' hidden for an unexpected reason')
  return {type,align,shifted}
 }
+// Measure a painted straight border, not the neighboring prose that can
+// happen to sit behind the center of a floating card. Retain an exact device
+// pixel result and compare independent straight-edge votes, not CSS alone.
+function paintedBorder({data,info},r,axis,scale,tag){
+ const top=axis==='top',edge=Math.round((top?r.top:r.right)*scale)-(top?0:1)
+ const start=Math.ceil((top?r.left:r.top)*scale),end=Math.floor((top?r.right:r.bottom)*scale)
+ const inset=Math.min(Math.floor((end-start)/4),Math.ceil(12*scale))
+ const lines=[]
+ for(let u=start+inset;u<end-inset;u++){
+  const v=[]
+  for(let d=-4;d<=4;d++){
+   const x=top?u:edge-d,y=top?edge+d:u
+   if(x<0||x>=info.width||y<0||y>=info.height)break
+   const n=(y*info.width+x)*info.channels;v.push((data[n]+data[n+1]+data[n+2])/3)
+  }
+  if(v.length===9)lines.push(v)
+ }
+ assert.ok(lines.length>=7,tag+' insufficient observable straight border')
+ const median=values=>{values.sort((a,b)=>a-b);return (values[(values.length-1)>>1]+values[values.length>>1])/2}
+ const vals=Array.from({length:9},(_,i)=>median(lines.map(v=>v[i])))
+ const contrast=(v,i)=>Math.min(Math.abs(v[i]-(v[7]+v[8])/2),Math.abs(v[i]-(v[0]+v[1])/2))
+ const peak=v=>[3,4,5].sort((a,b)=>contrast(v,b)-contrast(v,a))[0],i=peak(vals)
+ assert.ok(contrast(vals,i)>3,tag+' no physically visible border '+JSON.stringify(vals))
+ const supporting=lines.filter(v=>peak(v)===i&&contrast(v,i)>3).length
+ assert.ok(supporting>lines.length/2,tag+' edge pixel lacks straight-line majority '+JSON.stringify({supporting,spans:lines.length,vals}))
+ return {at:edge+(top?i-4:4-i),samples:vals.map(Math.round),supporting,spans:lines.length}
+}
+// Regression control: false 7px peak from exterior ink and deliberately
+// misaligned real one-pixel strokes. Must distinguish 0 vs 1 physical px in
+// both orientations and themes; a tolerance or geometry-only test would fail.
+for(const theme of ['light','dark'])for(const axis of ['top','right']){
+ const bg=theme==='light'?255:31,stroke=theme==='light'?225:64,ink=theme==='light'?80:160
+ const r={left:16,right:80,top:16,bottom:72},info={width:96,height:96,channels:3}
+ const read=shift=>{
+  const data=Buffer.alloc(info.width*info.height*3,bg),top=axis==='top',edge=top?r.top:r.right-1
+  const set=(u,s,value)=>{const x=top?u:s,y=top?s:u;data.fill(value,(y*info.width+x)*3,(y*info.width+x+1)*3)}
+  const from=top?r.left:r.top,to=top?r.right:r.bottom
+  for(let u=from;u<to;u++){set(u,edge+shift,stroke);if(Math.abs(u-(from+to)/2)<=3)set(u,edge-1,ink)}
+  return paintedBorder({data,info},r,axis,1,'pixel-oracle-control').at
+ }
+ assert.equal(read(1)-read(0),1,theme+' '+axis+' oracle must detect a one-pixel shift')
+}
 async function physicalEdge(page,g,axis,tag){
  const screenshot=await page.screenshot(evidence?{path:path.resolve(evidence,tag+'-'+axis+'.png'),animations:'disabled'}:{animations:'disabled'})
  const {data,info}=await sharp(screenshot).removeAlpha().raw().toBuffer({resolveWithObject:true})
  // innerWidth is an integer and at 125% may round 390.4 to 390.
  // The screenshot's physical coordinates use actual browser DPR.
- const scale=g.paint.scale,pixel=(x,y,k)=>data[(y*info.width+x)*info.channels+k]
+ const scale=g.paint.scale
  assert.ok(Math.abs(info.width-g.viewport.right*scale)<=1.1,tag+' screenshot pixel scale mismatch')
- function scan(r){
-  const top=axis==='top',edge=Math.round((top?r.top:r.right)*scale)-(top?0:1)
-  const center=Math.round((top?(r.left+r.right)/2:(r.top+r.bottom)/2)*scale)
-  // Compare a mean across a short segment so corners and icon paint do not
-  // stand in for the actual card border. Examine the inward-facing line.
-  const vals=[]
-  for(let d=-4;d<=4;d++){
-   let sum=0,n=0
-   for(let j=-3;j<=3;j++)for(let k=0;k<3;k++){
-    const x=top?center+j:edge-d,y=top?edge+d:center+j
-    if(x>=0&&x<info.width&&y>=0&&y<info.height){sum+=pixel(x,y,k);n++}
-   }
-   vals.push(sum/n)
-  }
-  const inward=(vals[7]+vals[8])/2,outward=(vals[0]+vals[1])/2
-  // A dark background next to a light card (or the reverse) is not a
-  // border. Demand contrast against both sides, then compare the peak
-  // within one physical pixel of the expected inner border line.
-  const contrast=i=>Math.min(Math.abs(vals[i]-inward),Math.abs(vals[i]-outward))
-  const i=[3,4,5].sort((a,b)=>contrast(b)-contrast(a))[0]
-  assert.ok(contrast(i)>3,tag+' no physically visible border '+JSON.stringify(vals))
-  return {at:edge+(top?i-4:4-i),samples:vals.map(Math.round)}
- }
  const pair=g.overlays.filter(o=>o.visible)
  assert.equal(pair.length,2,tag+' missing painted border boxes')
- const a=scan(pair.find(o=>o.role==='palette').rect),b=scan(pair.find(o=>o.role==='native').rect)
+ const ar=pair.find(o=>o.role==='palette').rect,br=pair.find(o=>o.role==='native').rect
+ assert.equal(Math.round(ar[axis]*scale),Math.round(br[axis]*scale),tag+' geometric physical edge mismatch')
+ const a=paintedBorder({data,info},ar,axis,scale,tag),b=paintedBorder({data,info},br,axis,scale,tag)
  if(a.at!==b.at||diagnostic)console.log('PIXEL-DIAGNOSTIC',JSON.stringify({g,a,b,scale,tag}))
  assert.equal(a.at,b.at,tag+' '+axis+' painted pixel '+JSON.stringify({a,b}))
  edges[axis]++
