@@ -12,7 +12,16 @@ export function nativePath(rootId: string, relative: string) {
 
 // A slower explicit export must not overwrite a newer in-app copy action.
 let copyIntent=0
-export function beginCopyIntent(){return ++copyIntent}
+const pendingCopyWork=new Set<()=>void>()
+export function beginCopyIntent(){
+  const intent=++copyIntent
+  for(const cancel of [...pendingCopyWork])cancel()
+  return intent
+}
+export function cancelOnNewCopyIntent(cancel:()=>void){
+  pendingCopyWork.add(cancel)
+  return ()=>{pendingCopyWork.delete(cancel)}
+}
 export function isCopyIntentCurrent(intent:number){return copyIntent===intent}
 // A newly initiated trusted native copy or cut also wins over any pending
 // portable conversion. No clipboard reads/writes are performed here.

@@ -90,13 +90,32 @@ try{
   const raceArea=frame.locator('textarea.vditor-sv:visible')
   try{
     await raceArea.focus();await raceArea.press('Control+Home');await raceArea.press('Shift+End')
+    const cancelAt=performance.now()
     await p.keyboard.press('Control+c')
+    // Cancellation must release the old worker while its import is still
+    // blocked, not only after returning from a stale conversion.
+    await bounded(workerClosed,'stale worker terminated before asset release',1800)
+    console.log('native copy cancels blocked worker ms:',(performance.now()-cancelAt).toFixed(1))
   }finally{delayWorker=false;heldResolve?.()}
   // Wait for the old conversion's terminal response/termination. Then
   // verify actual OS clipboard with a separate real paste.
   await bounded(workerClosed,'worker termination')
   assert.equal(await paste(),'# Heading {my-id}','newer iframe Ctrl+C survives delayed host Worker')
   steps.push('newer iframe clipboard intent cancels delayed host conversion')
+  // The toolbar's explicit raw copy is another owner of the global copy
+  // intent. It must terminate a superseded proof, but preserve raw bytes.
+  delayWorker=true
+  try{
+    const heldAgain=workerHeld(),startedAgain=p.waitForEvent('worker')
+    await b('更多').click();await p.getByRole('menuitem',{name:'复制 Markdown 内容',exact:true}).click()
+    const stale=await startedAgain,closedAgain=new Promise(ok=>stale.once('close',ok))
+    await bounded(heldAgain,'second converter held')
+    const newerAt=performance.now()
+    assert.equal(await menuCopy('复制原文','已复制原文'),source)
+    await bounded(closedAgain,'raw copy cancels blocked worker',1800)
+    console.log('explicit raw copy and worker cancellation ms:',(performance.now()-newerAt).toFixed(1))
+  }finally{delayWorker=false;heldResolve?.()}
+  steps.push('newer explicit raw clipboard intent cancels blocked host conversion')
   await b('设置').click()
   const dlg=p.getByRole('dialog',{name:'设置',exact:true})
   await dlg.getByRole('tab',{name:'编辑与保存',exact:true}).click()
