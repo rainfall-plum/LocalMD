@@ -192,7 +192,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   // Find the deepest visible row at Y, independently of which ancestor's
   // indentation/padding was hit. The same item owns the whole approach
   // corridor from its body to the common outer gutter.
-  function itemAtY(list:Element,y:number,depth=0):Element|undefined{
+  function itemAtY(list:Element,y:number,depth=0):{item:Element;index:number;rect:DOMRect}|undefined{
     if(depth>=10||!list.children.length)return
     let low=0,high=list.children.length
     while(low<high){const mid=(low+high)>>>1;if(list.children[mid].getBoundingClientRect().bottom<y)low=mid+1;else high=mid}
@@ -201,15 +201,17 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     for(const child of item.children){
       if(!child.matches('ul,ol'))continue
       const box=child.getBoundingClientRect()
-      if(box.height>0&&y>=box.top&&y<=box.bottom)return itemAtY(child,y,depth+1)??item
+      if(box.height>0&&y>=box.top&&y<=box.bottom)return itemAtY(child,y,depth+1)??{item,index:low,rect:r}
     }
-    return item
+    return {item,index:low,rect:r}
   }
-  function hitItem(block:Element,y:number):ItemHit|undefined{
+  function hitItem(block:Element,y:number):(ItemHit&{rect:DOMRect})|undefined{
     if(!block.matches('ul,ol'))return
-    const item=itemAtY(block,y),list=item?.parentElement
-    if(!item||!list?.matches('ul,ol')||!block.contains(item))return
-    const index=Array.from(list.children).indexOf(item)
+    const hit=itemAtY(block,y),item=hit?.item,list=item?.parentElement
+    if(!hit||!item||!list?.matches('ul,ol')||!block.contains(item))return
+    // The same synchronous geometry search already identified the sibling.
+    // No persisted DOM cache, no delayed hit target, no change to source proof.
+    const {index,rect}=hit
     const path:number[]=[];let cursor:Element=list
     while(cursor!==block){
       const parentItem=cursor.parentElement,parent=parentItem?.parentElement
@@ -218,7 +220,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
       if(path.length>20||path.some(i=>i<0))return
       cursor=parent
     }
-    return {root:block,item,list,path,index}
+    return {root:block,item,list,path,index,rect}
   }
   function nodeIndex(el:Element|undefined){return el&&model?host.index(el,model):undefined}
   grip.onclick=()=>{
@@ -273,7 +275,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const rect=surface.getBoundingClientRect()
     return {top:Math.max(0,rect.top),bottom:Math.min(innerHeight,rect.bottom)}
   }
-  function unhover(){resumeHover=false;grip.hidden=true;hover=undefined;hoverItem=undefined}
+  function unhover(){resumeHover=false;if(!grip.hidden)grip.hidden=true;hover=undefined;hoverItem=undefined}
   let pointerX=0,pointerY=0,hoverFrame=0
   function placeGrip(target:EventTarget|null){
     const el=fromSurface(target,pointerX,pointerY)
@@ -288,13 +290,13 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
       if(item.path.length){unhover();return}
       item=undefined
     }
-    const r=(item?.item??el).getBoundingClientRect(),outer=el.getBoundingClientRect(),view=verticalWindow(pane)
+    const outer=el.getBoundingClientRect(),r=item&&actualItem?actualItem.rect:outer,view=verticalWindow(pane)
     // Every level shares the left edge of the outer Markdown column. Native
     // LI rects start at *text*, so positioning at li.left covers its bullet,
     // number, fold disclosure or checkbox (and nested ancestors' gutters).
     let limit=outer.left
     if(actualItem){
-      const hit=actualItem,style=getComputedStyle(hit.item),font=parseFloat(style.fontSize)||16,markerRect=hit.item.getBoundingClientRect()
+      const hit=actualItem,style=getComputedStyle(hit.item),font=parseFloat(style.fontSize)||16,markerRect=hit.rect
       if(hit.list.matches('ol')&&style.listStyleType!=='none'){
         const list=hit.list as HTMLOListElement,li=hit.item as HTMLLIElement
         let number=li.hasAttribute('value')?li.value:list.start+hit.index*(list.reversed?-1:1),label=String(number)
@@ -317,12 +319,13 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
       // The actual checkbox hit box is authoritative, even if Vditor changes
       // indentation or if the item uses a paragraph-wrapped task marker.
       const check=hit.item.querySelector(':scope > input[type=checkbox],:scope > p:first-child > input[type=checkbox]')
-      if(check&&check.getBoundingClientRect().width)limit=Math.min(limit,check.getBoundingClientRect().left)
+      const checkRect=check?.getBoundingClientRect()
+      if(checkRect?.width)limit=Math.min(limit,checkRect.left)
     }
     const width=Math.min(22,Math.floor(limit)-2),height=23
     // The editor surface begins below the actual, possibly wrapped toolbar.
     if(width<8||view.bottom-view.top<height||r.bottom<=view.top||r.top>=view.bottom){unhover();return}
-    hover=el;hoverItem=item;grip.hidden=false
+    hover=el;hoverItem=item;if(grip.hidden)grip.hidden=false
     const left=Math.max(0,Math.floor(limit)-width-2),top=Math.max(view.top,Math.min(r.top+1,view.bottom-height))
     // When optional native property chrome occupies this exact lane, give
     // it precedence. Never obscure its actual interactive hit targets.
