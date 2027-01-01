@@ -57,7 +57,10 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
   const buttons=new Map<string,HTMLButtonElement>(), byLi=new WeakMap<HTMLElement,Entry>()
   function pane(){return root.querySelector<HTMLElement>(document.documentElement.dataset.reading==='yes'||mode()==='sv'?'.vditor-preview > .vditor-reset':mode()==='ir'?'.vditor-ir > .vditor-reset':'.vditor-wysiwyg > .vditor-reset')}
   function setState(e:Entry,isClosed:boolean){
-    e.li.dataset.lmdFold=isClosed?'closed':'open'
+    const state=isClosed?'closed':'open'
+    // A same-value attribute write still queues a MutationRecord and invalidates
+    // the outline's visible-heading index. Only report a real change.
+    if(e.li.dataset.lmdFold!==state)e.li.dataset.lmdFold=state
     e.button.setAttribute('aria-expanded',String(!isClosed))
     e.button.setAttribute('aria-label',(isClosed?'展开：':'折叠：')+e.title)
     e.button.title=(isClosed?'展开：':'折叠：')+e.title
@@ -178,6 +181,7 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
     active?.toggleAttribute('data-lmd-has-folds',rows.length>0);entries=rows
   }
   function position(){
+    if(!entries.length)return
     const p=pane();if(!p)return
     const v=p.closest('.vditor-content')?.getBoundingClientRect(),region=p.getBoundingClientRect()
     const minY=Math.max(0,v?.top??0,region.top), maxY=Math.min(innerHeight,v?.bottom??innerHeight,region.bottom)
