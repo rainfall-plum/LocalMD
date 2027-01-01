@@ -32,15 +32,39 @@ try{
   // Enter the block through its painted code, as an ordinary user does.
   if(mode==='ir'||!await source.isVisible())await preview.click({position:{x:70,y:49}});else await source.click({position:{x:70,y:49}})
   if(mode==='ir')await first.locator(':scope.vditor-ir__node--expand > .vditor-ir__marker--pre > code').waitFor()
-  await source.waitFor();await page.keyboard.press('End');await page.keyboard.press('Shift+ArrowLeft')
+  await source.waitFor();await page.keyboard.press('End')
+  if(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS){
+   await mkdir(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS,{recursive:true})
+   await badge.waitFor()
+   const clip=await source.boundingBox()
+   await page.screenshot({path:path.join(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS,mode+'-active.png'),clip})
+  }
+  await page.keyboard.press('Shift+ArrowLeft')
   const readSelection=()=>source.evaluate(el=>{const s=getSelection();if(!el.contains(s.anchorNode)||!el.contains(s.focusNode))return;return [s.toString(),s.anchorOffset,s.focusOffset]})
   const before=await readSelection();assert.ok(before?.[0])
   await badge.waitFor();assert.equal(await badge.textContent(),'bash')
   const box=await source.boundingBox(),button=await badge.boundingBox()
   assert.ok(box&&button&&button.x>=box.x&&button.x-box.x<40&&button.y>=box.y&&button.y-box.y<30)
+  const copy=f.locator('#lmd-code-tools button')
+  await copy.waitFor()
+  const copyBox=await copy.boundingBox()
+  assert.ok(copyBox&&button.height===24&&copyBox.height===24&&button.width<100,'compact intrinsic-width code header')
+  assert.ok(Math.abs(button.y-copyBox.y)<1,'language and copy buttons share the top edge')
+  assert.equal(await badge.evaluate(el=>getComputedStyle(el).textTransform),'capitalize','familiar language names use title case only visually')
+  assert.equal(await source.getAttribute('data-localmd-language'),'bash','raw language tag is retained')
+  assert.equal(await badge.evaluate(el=>getComputedStyle(el).borderRadius),'4px')
+  assert.equal(await badge.evaluate(el=>getComputedStyle(el).backgroundColor),await source.evaluate(el=>getComputedStyle(el).backgroundColor),'the button masks the original label without visible background decoration')
   // Open the shared picker through its real mouse affordance. Searching and
   // choosing must not lose the original range or retarget the second fence.
   await badge.click()
+  const flyout=f.locator('#lmd-fence-language .lmd-code-language-menu')
+  await flyout.waitFor()
+  const menu=await flyout.boundingBox()
+  assert.ok(menu&&Math.abs(menu.x-button.x)<1,'the header menu left edge aligns with its trigger')
+  if(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS){
+   const x=Math.min(box.x,menu.x), y=Math.min(box.y,menu.y)
+   await page.screenshot({path:path.join(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS,mode+'-menu.png'),clip:{x,y,width:Math.max(box.x+box.width,menu.x+menu.width)-x,height:Math.max(box.y+box.height,menu.y+menu.height)-y}})
+  }
   const search=f.locator('#lmd-fence-language').getByRole('combobox',{name:'搜索代码语言'})
   await search.fill('python')
   await f.locator('#lmd-fence-language').getByRole('option',{name:'Python',exact:true}).click()

@@ -175,10 +175,27 @@
   #editor .vditor-panel--none > span[data-lmd-language-picker][data-lmd-field]{
     flex-wrap:nowrap;gap:3px;
   }
-  :is(#editor,#lmd-fence-language) :is(.lmd-code-rule,.lmd-code-custom){
+  #editor :is(.lmd-code-rule,.lmd-code-custom){
     width:clamp(60px,calc(100vw - 219px),138px)!important;
   }
 }
+
+/* The code header uses a distinct intrinsic-width control, not the fixed
+   field used by property panels. Its identical surface color masks the
+   static badge in place without adding decoration to the editable DOM. */
+#lmd-fence-language > .lmd-code-rule{
+  width:auto;max-width:100%;height:24px;min-height:24px;padding:0 6px;gap:6px;
+  background:var(--bg-code);border:1px solid transparent;border-radius:4px;
+  color:var(--text-muted);font:inherit;text-transform:var(--lmd-language-case,none);
+}
+#lmd-fence-language > .lmd-code-rule::after{width:5px;height:5px;margin-right:1px}
+#lmd-fence-language > .lmd-code-rule:is(:hover,[aria-expanded=true]){
+  background:var(--bg-hover);color:var(--text-primary);
+}
+#lmd-fence-language > .lmd-code-custom{min-height:24px;height:24px;max-width:100%}
+#lmd-fence-language .lmd-code-language-menu{border-radius:6px}
+#lmd-fence-language .lmd-code-language-option[aria-selected=true]{background:var(--bg-hover);color:var(--text-primary)}
+#lmd-fence-language .lmd-code-language-option[aria-selected=true]::after{color:var(--text-muted)}
 
 /* Keep link labels and fields on a shared grid. A destructive action belongs
    with the title, not in a column that shifts the first input. */

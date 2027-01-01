@@ -230,7 +230,18 @@ html[data-document-density=kai] #editor :is(.vditor-wysiwyg,.vditor-ir,.vditor-p
 #editor .vditor-reset pre>code[data-localmd-language]::before{
  content:attr(data-localmd-language);display:block;position:sticky;left:0;max-width:calc(100% - 96px);
  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);
- font:500 12px/20px var(--sans);margin:0 0 9px;user-select:none;
+ font:400 13px/24px var(--sans);margin:0 0 5px;user-select:none;
+ text-transform:var(--lmd-language-case,none);transform:translateY(-6px);
+}
+/* Capitalize familiar language names visually; custom tags and aliases retain
+   their literal case. The value itself is never changed. */
+:is(#lmd-fence-language,#editor .vditor-reset pre>code):is(
+  [data-localmd-language="bash"],[data-localmd-language="python"],[data-localmd-language="java"],
+  [data-localmd-language="go"],[data-localmd-language="rust"],[data-localmd-language="kotlin"],
+  [data-localmd-language="swift"],[data-localmd-language="ruby"],[data-localmd-language="lua"],
+  [data-localmd-language="shell"],[data-localmd-language="dart"],[data-localmd-language="markdown"],
+  [data-localmd-language="dockerfile"],[data-localmd-language="makefile"],[data-localmd-language="diff"]) {
+  --lmd-language-case:capitalize;
 }
 #editor :is(.vditor-wysiwyg__block,.vditor-ir div[data-type=code-block])::before{content:none}
 #editor .vditor-reset pre>code:is(.language-puml,.language-plantuml):has(img){background:var(--bg-primary);padding:0;white-space:normal}
@@ -306,16 +317,13 @@ html[data-width=full] #editor .vditor-preview>.vditor-reset{max-width:none!impor
 #lmd-outline nav button[aria-current]{background:var(--bg-active);color:var(--text-primary)}
 #lmd-code-tools{position:fixed;z-index:7;display:flex;align-items:center;pointer-events:none}
 #lmd-code-tools button{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;pointer-events:auto;
- min-height:28px;padding:4px 7px;background:var(--bg-code);border:1px solid transparent;font-size:12px;font-weight:500}
-#lmd-code-tools button:is(:hover,:focus-visible){background:var(--bg-hover);border-color:var(--border-divider)}
+ box-sizing:border-box;height:24px;min-height:24px;padding:2px 6px;background:transparent;
+ border:1px solid transparent;border-radius:4px;color:var(--text-muted);font:400 12px/20px var(--sans)}
+#lmd-code-tools button:is(:hover,:focus-visible){background:var(--bg-hover);color:var(--text-primary)}
 #lmd-code-tools svg{width:14px;height:14px;flex:none}
 /* An actual control only for an editable live fence. The pseudo label remains
    the portable read-only/preview fallback and reserves the original header. */
-#lmd-fence-language{position:fixed;z-index:16;display:inline-flex;align-items:center;height:24px;font:500 12px/20px var(--sans)}
-#lmd-fence-language>.lmd-code-rule{width:auto;height:24px;min-height:24px;padding:0 4px;
- max-width:100%;background:var(--bg-code);color:var(--text-muted);border:1px solid transparent;text-align:left;font:inherit}
-#lmd-fence-language>.lmd-code-rule:is(:hover,[aria-expanded=true]){background:var(--bg-hover);color:var(--text-primary);border-color:var(--border-divider)}
-#lmd-fence-language>.lmd-code-custom{min-height:24px;height:24px;max-width:100%}
+#lmd-fence-language{position:fixed;z-index:16;display:inline-flex;align-items:center;height:24px;font:400 13px/20px var(--sans)}
 .lmd-copy-buffer{position:fixed;top:0;left:-10000px}
 #lmd-zoom{width:min(92vw,1150px);max-height:90vh;padding:0;color:var(--text-primary);background:var(--bg-primary);border:1px solid var(--border-divider);border-radius:8px;overflow:hidden}
 #lmd-zoom::backdrop{background:#171715a6}#lmd-zoom header{display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--border-subtle);padding:8px 12px}

@@ -115,7 +115,10 @@ export function languagePicker(input:HTMLInputElement,target?:HTMLElement,extern
     const gap=8, above=box.top-gap*2, below=innerHeight-box.bottom-gap*2
     // Wrapped controls can put the trigger near the left edge. Keep the
     // flyout in the editor viewport instead of aligning to its flex wrapper.
-    flyout.style.left=Math.max(gap,Math.min(innerWidth-gap-flyout.offsetWidth,box.right-flyout.offsetWidth))+'px'
+    // The compact in-code trigger opens directly beneath its left edge.
+    // Native property panels keep their original right-aligned placement.
+    const x=external?box.left:box.right-flyout.offsetWidth
+    flyout.style.left=Math.max(gap,Math.min(innerWidth-gap-flyout.offsetWidth,x))+'px'
     // Leave room for search, at least one option and the manual action.
     // If neither side fits (short landscape), let the menu cover its trigger.
     const minimum=130, useBelow=above<minimum&&below>=minimum

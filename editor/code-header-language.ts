@@ -76,11 +76,13 @@ export function headerLanguageControl(writer:HeaderLanguageWriter|undefined,excl
       if(!ordinary(tag))return hide()
       if(owner!==el||source!==live||old!==tag){
         picker.reset();owner=el;source=live;old=tag;selection=undefined
-        picker.setValue(tag)
+        label.dataset.localmdLanguage=tag;picker.setValue(tag)
       }
       remember()
       const style=getComputedStyle(body)
-      const x=Math.max(left+2,box.left+parseFloat(style.paddingLeft)-4)+'px',y=box.top+parseFloat(style.paddingTop)-2+'px'
+      // Match the copy button's top edge and mask the static language text.
+      // The 7px offset is the transparent border plus 6px button inset.
+      const x=Math.max(left+2,box.left+parseFloat(style.paddingLeft)-7)+'px',y=box.top+8+'px'
       if(label.style.left!==x||label.style.top!==y){
         label.style.left=x;label.style.top=y
         picker.reposition()
