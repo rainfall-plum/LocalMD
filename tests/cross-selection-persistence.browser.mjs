@@ -100,7 +100,7 @@ const record=async(mode,k)=>{
  await p.keyboard.press('Control+s')
  const got=await response;await p.waitForTimeout(220);return !!got}
  obs.save=await save()
- const bytes=await readFile(entry);obs.saved=lines(bytes);obs.savedHash=hash(bytes);obs.bomCrlf=bytes.equals(data(obs.saved));const expected=md.replace('Alpha','**Alpha**').replace('Bravo','**Bravo**');const want=k==='rows'?expected.replace(' | Middle |',' | **Middle** |').replace('| Center |','| **Center** |'):expected;assert.equal(obs.saved,want);assert.ok(obs.beforeSaveUntouched&&obs.bomCrlf)
+ const bytes=await readFile(entry);obs.saved=lines(bytes);obs.savedHash=hash(bytes);obs.bomCrlf=bytes.equals(data(obs.saved));const expected=(k==='heading'?md:md.replace('Alpha','**Alpha**')).replace('Bravo','**Bravo**');const want=k==='rows'?expected.replace(' | Middle |',' | **Middle** |').replace('| Center |','| **Center** |'):expected;assert.equal(obs.saved,want);assert.ok(obs.beforeSaveUntouched&&obs.bomCrlf)
  assert.ok(obs.save,'save response missing')
  await p.keyboard.press('Control+z');await p.waitForTimeout(420)
  obs.undoSave=await save();obs.undoExact=(await readFile(entry)).equals(data(md))

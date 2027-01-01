@@ -6,7 +6,8 @@ import {describeWindow,selectionPlanningWindow,type SelectionWindow} from './sel
 import {provedPlainWindow,rebasePlainPlan,type PlainWindow} from './selection-plain-window'
 import {sourceInlineUnitAllowed} from './selection-inline-unit'
 import {mapListSource} from './list-item-move'
-import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
+import {planSelectionStructuralRules,structuralSelectionAfter} from './selection-structural-rules'
 import type {AstJsonObject} from './ast-view'
 import type {BlockControlsOwner,InlineSelectionProof} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
@@ -14,7 +15,7 @@ import {planWysInlineCode} from './inline-code-selection'
 import {placeSelectionPair,placeTypeMenu,type PopupRect} from './selection-obstacle'
 import {panelGuardRects} from './context-anchor'
 type Identity={pane:HTMLElement;mode:Owner['mode'];epoch:number;domain:string}
-type Host=BlockControlsOwner&{gestureIdentity:()=>Identity|undefined;exactInlineBase:(owner:Owner)=>boolean;settleNative:(pane:HTMLElement,force:boolean,discard?:boolean)=>void;serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
+type Host=BlockControlsOwner&{gestureIdentity:()=>Identity|undefined;exactInlineBase:(owner:Owner)=>boolean;exactAliasObserved?:(raw:string,observed:string)=>boolean;settleNative:(pane:HTMLElement,force:boolean,discard?:boolean)=>void;serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
 // DOM Range offsets count every childNode, not just elements. Chromium can
@@ -337,35 +338,65 @@ function nativeSafe(s:Selected,name:NativeFormat,mode:Owner['mode']){
 // Chromium may leave an endpoint on LI/UL, the next line at offset zero,
 // or an IR marker. For inline commands compare the actual selected visible
 // text nodes; never mistake those structural endpoints for a second label.
-function inlineRange(s:Extract<Selected,{range:Range}>){
+function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element>){
  const r=s.range,common=r.commonAncestorContainer
  const denied='pre,[data-type="code-block"],img,textarea,br,hr,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[hidden],[contenteditable=false]:not(input[type=checkbox])'
  const protectedAt=(n:Node)=>{const e=parent(n)?.closest(denied);return e&&e!==s.pane&&s.pane.contains(e)}
  if(protectedAt(s.startNode)||protectedAt(s.endNode))return
  const next=(node:Node):Node|null=>{while(node!==common&&node.parentNode){if(node.nextSibling)return node.nextSibling;node=node.parentNode}return null}
  let n:Node|null=s.startNode instanceof Text?s.startNode:s.startNode.childNodes[s.startOffset]??next(s.startNode),steps=0
- const leaves:{node:Text;a:number;b:number}[]=[]
+ const leaves:{node:Text;a:number;b:number}[]=[],accounted:string[]=[]
+ let skipped=0,skippedChars=0
  for(;n;){
   if(++steps>2048)return // strict failure; matching prefixes are not completeness
   if(r.comparePoint(n,0)>0)break
   if(n instanceof Element){
+   if(skip?.has(n)){
+    const whole=document.createRange();whole.selectNode(n)
+    // Account for the exact intervening root including any duplicate
+    // rendered code preview. Never treat unrelated protected text as
+    // ignorable; only the separately authenticated whole root may skip.
+    const visible=selectedText(whole);skippedChars+=visible.length
+    if(skippedChars>131072)return
+    accounted.push(visible);skipped++;n=next(n);continue
+   }
    if(r.intersectsNode(n)&&n.matches(denied))return
    if(n.matches('.vditor-ir__marker,input[type=checkbox]')){n=next(n);continue}
   }else if(n instanceof Text&&r.intersectsNode(n)&&!n.parentElement?.closest(ignoredSelectionText)){
    let a=n===s.startNode?s.startOffset:0,b=n===s.endNode?s.endOffset:n.length
    while(a<b&&/[\u200b\r\n]/.test(n.data[a]))a++
    while(b>a&&/[\u200b\r\n]/.test(n.data[b-1]))b--
-   if(b>a)leaves.push({node:n,a,b})
+   if(b>a){leaves.push({node:n,a,b});accounted.push(n.data.slice(a,b))}
   }
   n=n.firstChild??next(n)
  }
  const first=leaves[0],last=leaves.at(-1)
  if(!first||!last)return
  const selected=r.cloneRange();selected.setStart(first.node,first.a);selected.setEnd(last.node,last.b)
- if(leaves.map(v=>v.node.data.slice(v.a,v.b)).join('').replace(/[\u200b\r\n]/g,'')!==selectedText(r))return
+ if(skipped!==(skip?.size??0)||accounted.join('').replace(/[\u200b\r\n]/g,'')!==selectedText(r))return
  return {leaves,selection:{...s,range:selected,startNode:first.node,endNode:last.node,startOffset:first.a,endOffset:last.b}}
 }
 
+// A fenced root may be excluded only when the genuine selection begins and
+// ends in different other roots, covers the complete code root, and the
+// exact DOM sibling is proved against that immutable source block.
+function skippedFencedRoots(s:Extract<Selected,{range:Range}>,m:BlockModel,host:Host){
+ const a=topBlock(s,s.startNode),b=topBlock(s,s.endNode)
+ if(!a||!b||a===b||s.pane.childElementCount!==m.blocks.length)return
+ const roots=Array.from(s.pane.children),first=roots.indexOf(a),last=roots.indexOf(b)
+ if(first<0||last<=first+1||last-first>128)return
+ const nodes=new Set<Element>(),indices=new Set<number>()
+ for(let i=first+1;i<last;i++){
+  const block=m.blocks[i],node=roots[i]
+  if(block.type!=='NodeCodeBlock')continue
+  const parent=node.parentNode;if(!parent)return
+  const at=Array.prototype.indexOf.call(parent.childNodes,node)
+  if(at<0||node.parentElement!==s.pane||
+     s.range.comparePoint(parent,at)!==0||s.range.comparePoint(parent,at+1)!==0||host.index(node,m)!==i)return
+  nodes.add(node);indices.add(i)
+ }
+ return nodes.size?{nodes,indices}:undefined
+}
 // Return the owner's label, not the whole LI (which can contain another
 // list). Table cells use a physical row/column address, never their text.
 function rowLabel(top:Element,p:InlineRowPick):Element|undefined{
@@ -373,6 +404,15 @@ function rowLabel(top:Element,p:InlineRowPick):Element|undefined{
   const table=top instanceof HTMLTableElement?top:top.querySelector(':scope > table')
   if(!(table instanceof HTMLTableElement))return
   return table.rows[p.cell.row]?.cells[p.cell.column]
+ }
+ if(p.path){
+  let n=top
+  for(const i of p.path){
+   if(!n.matches('blockquote'))return
+   const child=Array.from(n.children).filter(c=>c.matches('p,h1,h2,h3,h4,h5,h6,blockquote'))[i];if(!child)return
+   n=child
+  }
+  return n.matches('p,h1,h2,h3,h4,h5,h6')?n:undefined
  }
  if(p.item<0)return top.matches('p,h1,h2,h3,h4,h5,h6')?top:undefined
  if(!top.matches('ol,ul'))return
@@ -409,9 +449,21 @@ function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof in
   const item=el.matches('li')?rec.items.get(el)??-1:-1
   const row=el.parentElement
   const cell=el instanceof HTMLTableCellElement&&row instanceof HTMLTableRowElement?{row:row.rowIndex,column:el.cellIndex}:undefined
-  const pick:InlineRowPick={index:rec.index,item,cell,start:0,end:0}
+  let path:number[]|undefined
+  if(top!==el&&item<0&&!cell&&top.matches('blockquote')){
+   path=[]
+   for(let n=el;n!==top;){
+    const quote=n.parentElement;if(!quote?.matches('blockquote'))return
+    const children=Array.from(quote.children)
+    // The quote index is an AST child ordinal, not an index amongst
+    // only paragraphs: deny mixed wrappers rather than guessing.
+    if(children.some(c=>!c.matches('p,h1,h2,h3,h4,h5,h6,blockquote')))return
+    const i=children.indexOf(n);if(i<0)return;path.unshift(i);n=quote
+   }
+  }
+  const pick:InlineRowPick={index:rec.index,item,cell,path,start:0,end:0}
   const label=el.matches('li')?(el.firstElementChild?.matches('p')?el.firstElementChild:el):el
-  if(cell?rowLabel(top,pick)!==el:item<0&&!(top===el&&el.matches('p,h1,h2,h3,h4,h5,h6')))return
+  if(cell||path?rowLabel(top,pick)!==el:item<0&&!(top===el&&el.matches('p,h1,h2,h3,h4,h5,h6')))return
   const whole=labelRange(label)
   if(whole.comparePoint(first.node,first.a)!==0||whole.comparePoint(last.node,last.b)!==0)return
   const pre=whole.cloneRange();pre.setEnd(first.node,first.a)
@@ -442,11 +494,14 @@ function markDecision(s:Selected,mode:Owner['mode'],command:RowAction,cheap=fals
  // protected node may veto the ordinary same-block fast path.
  const protectedAt=(node:Node)=>{const e=parent(node)?.closest(protectedInline);return !!e&&e!==s.pane&&s.pane.contains(e)}
  if(protectedAt(s.startNode)||protectedAt(s.endNode))return 'prove'
+ // A partial mark is not a native toggle of its complete wrapper.
+ const existing=parent(s.startNode)?.closest('strong,b,em,i,s,strike,del')
+ if(existing&&s.pane.contains(existing)&&s.range.toString()!==existing.textContent)return 'prove'
  if(s.startNode!==s.endNode&&cheap)return 'prove' // no detached cloning on first paint
- if(s.startNode!==s.endNode&&s.range.cloneContents().querySelector('a,code,li,p,h1,h2,h3,h4,h5,h6,td,th,img,br,pre,[contenteditable=false]'))return 'prove'
- return cheap||command==='clear'||nativeSafe(s,command,mode)?'native':'refuse'
+ if(s.startNode!==s.endNode&&s.range.cloneContents().querySelector('strong,b,em,i,s,strike,del,a,code,li,p,h1,h2,h3,h4,h5,h6,td,th,img,br,pre,[contenteditable=false]'))return 'prove'
+ return cheap||command==='clear'||nativeSafe(s,command,mode)?'native':'prove'
 }
-function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|undefined):InlineSelectionProof|undefined{
+function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|undefined,nextPicks?:InlineRowPick[]):InlineSelectionProof|undefined{
  if(!('range' in s)){
   if(!after)return
   return {kind:'inline-marks',verify(pane,isNext,apply){
@@ -459,9 +514,10 @@ function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|
  }
  if(!picks?.length)return
  const picksCopy=picks.map(p=>({...p}))
- return {kind:'inline-marks',verify(pane,_next,apply){
+ return {kind:'inline-marks',verify(pane,isNext,apply){
+  const endpoints=isNext&&nextPicks?.length?nextPicks:picksCopy
   const ends:[Text,number][]=[]
-  for(const p of [picksCopy[0],picksCopy[picksCopy.length-1]]){
+  for(const p of [endpoints[0],endpoints[endpoints.length-1]]){
    const root=pane.children[p.index],label=root&&rowLabel(root,p)
    if(!label)return false
    const whole=labelRange(label),leaves:VisibleLeaf[]=[],walk=document.createTreeWalker(label,NodeFilter.SHOW_TEXT)
@@ -671,7 +727,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  for(const edge of [edgePalette,edgeNative]){edge.setAttribute('aria-hidden','true');edge.hidden=true}
  document.body.append(toolbar,types,edgePalette,edgeNative)
  type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[];types?:Conversion[];window?:SelectionWindow;windowBase?:Conversion[]}
- let cache:{live:Owner;model:BlockModel|undefined;last?:Proof;nativeLeaf?:{start:number;end:number;ok:boolean};plainKey?:string;plain?:PlainWindow;inlineKey?:string;inlinePlans?:Map<RowAction,ReturnType<typeof planRowFormatting>>}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
+ let cache:{live:Owner;model:BlockModel|undefined;last?:Proof;nativeLeaf?:{start:number;end:number;ok:boolean};plainKey?:string;plain?:PlainWindow;inlineKey?:string;inlinePlans?:Map<RowAction,ReturnType<typeof planRowFormatting>>;structuralKey?:string;structuralPlans?:Map<StructuralAction,StructuralChoice|undefined>;structuralWindow?:SelectionWindow;structuralWindowChecked?:boolean}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
  let enabled=true,selected:Selected|undefined,owner:Owner|undefined,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
  let settledFrame=0,settledGeneration=0,cancelledKey:Identity|undefined
  function cancelSettled(){settledGeneration++;cancelAnimationFrame(settledFrame);settledFrame=0}
@@ -910,8 +966,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const prior=cache.last
   if(prior&&prior.pick.start===pick.start&&prior.pick.end===pick.end&&prior.pick.exactText===pick.exactText)return prior
   const window=selectionPlanningWindow(model,pick,live.render)
-  const windowBase=window&&selectionConversions(window.model,window.pick,live.render,'toolbar')
-  const base=window&&windowBase?describeWindow(model,window,windowBase):selectionConversions(model,pick,live.render,'toolbar')
+  // List/fold capability now belongs to the logical-row planner below.
+  // Do not parse the same candidate again under the old raw-range rules.
+  const windowBase=window&&selectionConversions(window.model,window.pick,live.render,'toolbar','inline')
+  const base=window&&windowBase?describeWindow(model,window,windowBase):selectionConversions(model,pick,live.render,'toolbar','inline')
   return cache.last={live,model,pick,base,window,windowBase}
  }
  // Keep the actual palette and pointer target. The next frame is reserved
@@ -1125,17 +1183,25 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    ['bullet','无序列表','无序列表'],['ordered','有序列表','有序列表'],['quote','引用','引用'],['fence','代码块 · txt','代码块'],['fold','折叠列表（整项）','折叠列表']
   ]
   const current=blockName(s,proof?.model,proof?.pick)
+  const live=viewOwner,stored=cache,state=live&&stored?markState(s,live,gestureIndexer(),stored):undefined
   for(const [id,label,type] of definitions){
-   const command=options.find(c=>c.id===id),isCurrent=current===type
+   const rule=id==='ordered'||id==='bullet'||id==='fold'?id:undefined
+   const resolved=rule&&state&&stored&&live?previewStructure(state,live,stored,rule):undefined
+   const command=rule?undefined:options.find(c=>c.id===id),isCurrent=current===type
    const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitem');b.dataset.convert=id
-   b.disabled=!command
+   b.disabled=!command&&!resolved
    b.append(glyph(typeGlyph[id]),document.createTextNode(label))
    if(isCurrent){
     b.dataset.current='true';b.setAttribute('aria-current','true')
     const mark=glyph('check');mark.classList.add('lmd-selection-current');b.append(mark)
    }
-   b.title=command?command.label:isCurrent?'当前类型':'此选区不适用'
+   b.title=command?command.label:resolved?label:isCurrent?'当前类型':'此选区不适用'
    if(command)b.onclick=()=>chooseStructural(command)
+   else if(rule&&resolved&&live&&stored)b.onclick=()=>{
+    if(!valid(s)||!fresh(live)||cache!==stored)return close()
+    const current=markState(s,live,gestureIndexer(),stored)
+    if(!applyStructural(s,live,current,rule,resolved))host.notice('当前选区无法安全转换，原文未修改。')
+   }
    types.append(b)
   }
   menuOrigin=origin;types.hidden=false;typeButton?.removeAttribute('title');typeButton?.setAttribute('aria-expanded','true');layout()
@@ -1258,6 +1324,9 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  const chosenText=(s:Selected)=>'range' in s?selectedText(s.range):s.value.slice(s.start,s.end)
  function unchangedInitialSelection(s:Selected){return !initialProof||initialText===chosenText(s)}
+ const quickListLabels=[['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const
+ type StructuralAction='ordered'|'bullet'|'fold'|'clear'
+ type StructuralChoice={plan:NonNullable<ReturnType<typeof planSelectionStructuralRules>>;inline?:boolean}|{noop:true}
  type Mark='bold'|'italic'|'strike'
  const markNames:readonly Mark[]=['bold','italic','strike']
  const topControls=()=>root.querySelectorAll<HTMLButtonElement>('.vditor-toolbar button[data-type="bold"],.vditor-toolbar button[data-type="italic"],.vditor-toolbar button[data-type="strike"]')
@@ -1319,7 +1388,9 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     let restored=0
     function restoreText(n:AstJsonObject):AstJsonObject{
      if(n.Type==='NodeText'&&typeof n.Data==='string'&&n.Data.includes(probe)){restored++;return {...n,Data:n.Data.replace(probe,()=>chosen)}}
-     if(!['NodeParagraph','NodeBlockquote','NodeStrong','NodeEmphasis','NodeStrikethrough'].includes(String(n.Type))||!Array.isArray(n.Children))return n
+     // A selected word inside an existing mark needs the segmented
+     // source proof; native toggling may consume its entire wrapper.
+     if(!['NodeParagraph','NodeBlockquote'].includes(String(n.Type))||!Array.isArray(n.Children))return n
      return {...n,Children:(n.Children as AstJsonObject[]).map(restoreText)}
     }
     const original=blockWitnesses(model)?.[b.index]
@@ -1357,20 +1428,22 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   return saved.plain
  }
  function markState(s:Selected,live:Owner,h:Host,saved:NonNullable<typeof cache>){
-  const route=decision(s,live.mode,'bold'),range='range' in s?s:undefined
-  const exact=route==='prove'&&host.exactInlineBase(live)
+  const routeFor=(name:RowAction):Decision=>{const d=decision(s,live.mode,name);return d==='native'&&name!=='clear'&&!nativeAvailable(s,name,live.mode)?'prove':d}
+  const route=routeFor('bold'),range='range' in s?s:undefined
+  const exact=host.exactInlineBase(live)
   const win=exact&&!saved.model?plainWindow(s,live,saved):undefined
   const model=saved.model??win?.model,delta=win?.offset??0
-  const hit=range&&(route!=='native'||range.startNode!==range.endNode)?inlineRange(range):undefined
-  let adjusted:Selected=hit?.selection??s
   const indexer=win?{...h,index(n:Element,m:BlockModel){
    if(!range||m!==win.model||n.parentElement!==s.pane||win.rootCount!==s.pane.childElementCount||!n.matches('p'))return
    const i=Array.prototype.indexOf.call(s.pane.children,n)-win.rootOffset,b=m.blocks[i]
    if(b&&h.serializeInlineProbe(n.outerHTML)?.replace(/\n+$/,'')===m.source.slice(b.start,b.end))return i
   }}:h
+  const skipped=range&&exact&&model&&!win?skippedFencedRoots(range,model,indexer):undefined
+  const hit=range&&exact&&model?inlineRange(range,skipped?.nodes):undefined
+  let adjusted:Selected=hit?.selection??s
   const picks=model&&range&&hit?richRowPicks(range,hit,model,indexer):undefined
   const raw='value' in s?{start:s.start-delta,end:s.end-delta}:undefined
-  const parts=exact&&model&&(picks||raw)?prepareInlineRows(model,(picks??raw)!):undefined
+  const parts=exact&&model&&(picks||raw)?prepareInlineRows(model,(picks??raw)!,host.exactAliasObserved,skipped?.indices):undefined
   if('value' in s&&parts?.length===1){
    const p=parts[0]
    if(p.item>=0&&s.value.slice(p.row.from,p.row.to)===p.row.visible)
@@ -1384,13 +1457,13 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    if(!plans.has(name))plans.set(name,planRowFormatting(model,parts,name,live.render,true))
    return plans.get(name)
   }
-  return {model,parts,picks,adjusted,route,preview,win,raw}
+  return {model,parts,picks,adjusted,route,routeFor,preview,win,raw,key,exact,s,indexer}
  }
  function applyProved(s:Selected,live:Owner,state:ReturnType<typeof markState>,name:RowAction){
   const {model,parts,picks}=state
   if(!model||!parts||!host.nativeOwnerCurrent(live)||!liveOrMenu(s))return false
   const available=state.preview(name)
-  if(!available)return false
+  if(!available)return name==='clear'&&rowFormattingNoop(parts,name)
   const full=planRowFormatting(model,parts,name,live.render)
   if(!full||full.expectedText!==available.expectedText||full.start!==available.start||full.end!==available.end)return false
   const win=state.win,delta=win?.offset??0
@@ -1408,6 +1481,213 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    afterFormat(next,{bold:pressed('bold'),italic:pressed('italic'),strike:pressed('strike')})
   }else if(keep)close()
   return ok
+ }
+ // Structural conversions have an independently bounded owner path:
+ // a fenced block, heading or table between two selected paragraphs does
+ // not prevent converting those paragraphs. Unknown/mapped owners fail closed.
+ function structuralRows(state:ReturnType<typeof markState>){
+  const {model,parts,s,indexer,exact}=state
+  if(!model||!exact||state.win)return
+  if(parts)return rowFormattingSelectedRows(parts)
+  const out:NonNullable<ReturnType<typeof rowFormattingSelectedRows>>=[]
+  const collect=(pick:InlineRowPick|Pick)=>{
+   const prepared=prepareInlineRows(model,'index' in pick?[pick]:pick,host.exactAliasObserved)
+   const rows=prepared&&rowFormattingSelectedRows(prepared)
+   if(!rows?.length)return false
+   out.push(...rows);return out.length<=128
+  }
+  if(!('range' in s)){
+   for(const b of model.blocks){
+    if(b.start>=s.end||b.end<=s.start)continue
+    if(!['NodeParagraph','NodeList'].includes(b.type)){
+     if(!['NodeHeading','NodeTable','NodeCodeBlock','NodeBlockquote'].includes(b.type))return
+     continue
+    }
+    if(!collect({start:Math.max(s.start,b.start),end:Math.min(s.end,b.end)}))return
+   }
+   return out.length?out:undefined
+  }
+  const roots=Array.from(s.pane.children)
+  if(roots.length!==model.blocks.length)return
+  let inspected=0
+  for(const root of roots){
+   // comparePoint excludes a boundary on the adjacent root with no selected
+   // contents; a structural Range endpoint is not a touched row by itself.
+   if(!s.range.intersectsNode(root))continue
+   if(++inspected>128)return
+   const index=indexer.index(root,model);if(index===undefined)return
+   const block=model.blocks[index]
+   if(!['NodeParagraph','NodeList'].includes(block.type)){
+    if(!['NodeHeading','NodeTable','NodeCodeBlock','NodeBlockquote'].includes(block.type))return
+    continue
+   }
+   const labels=block.type==='NodeList'?Array.from(root.querySelectorAll('li')):[root]
+   if(labels.length>2048)return
+   for(let i=0;i<labels.length;i++){
+    const item=block.type==='NodeList'?i:-1,pick:InlineRowPick={index,item,start:0,end:0}
+    const label=rowLabel(root,pick);if(!label)return
+    const whole=labelRange(label)
+    if(whole.comparePoint(s.startNode,s.startOffset)>0||whole.comparePoint(s.endNode,s.endOffset)<0)continue
+    const r=whole.cloneRange()
+    if(whole.comparePoint(s.startNode,s.startOffset)===0)r.setStart(s.startNode,s.startOffset)
+    if(whole.comparePoint(s.endNode,s.endOffset)===0)r.setEnd(s.endNode,s.endOffset)
+    if(r.collapsed||!selectedText(r).length)continue
+    const hit=inlineRange({...s,range:r,startNode:r.startContainer,endNode:r.endContainer,startOffset:r.startOffset,endOffset:r.endOffset})
+    if(!hit)return
+    const first=hit.leaves[0],last=hit.leaves.at(-1)!
+    const pre=whole.cloneRange();pre.setEnd(first.node,first.a)
+    const tail=whole.cloneRange();tail.setEnd(last.node,last.b)
+    const prefix=selectedText(pre),end=selectedText(tail),observed=selectedText(whole)
+    if(!collect({...pick,start:prefix.length,end:end.length,observed}))return
+   }
+  }
+  return out.length?out:undefined
+ }
+ // Keep the previously proved exact-source fold command inside an
+ // existing folded list. The new row model intentionally refuses some
+ // protected roots. This fallback never wraps the fold label itself or
+ // interprets a partial/unmapped child as a full selected list item.
+ function legacyFoldPick(state:ReturnType<typeof markState>,live:Owner){
+  const {model,s,indexer}=state
+  if(!model||state.win||!host.nativeOwnerCurrent(live))return
+  const pick='range' in s?richPick(live,model,indexer,s.range):{start:s.start,end:s.end}
+  if(!pick)return
+  const root=model.blocks.find(b=>b.type==='NodeList'&&b.protected&&b.movable&&b.start<=pick.start&&pick.end<=b.end)
+  if(!root)return
+  const marker='\x60lmd:toggle\x60',raw=model.source.slice(root.start,root.end)
+  if(!raw.includes(marker)||model.source.slice(pick.start,pick.end).includes(marker))return
+  if('range' in s){
+   for(const n of [s.startNode,s.endNode]){
+    const el=parent(n),li=el?.closest('li')
+    if(!li||li.hasAttribute('data-lmd-fold')||el?.closest('[data-lmd-fold-token],[hidden],[contenteditable=false]'))return
+   }
+  }
+  const node=blockWitnesses(model)?.[root.index],group=node&&mapListSource(node,raw)
+  if(!group)return
+  function deepest(g:NonNullable<ReturnType<typeof mapListSource>>,at:number,end:boolean):boolean{
+   const item=g.items.find(i=>end?i.start<at&&at<=i.end:i.start<=at&&at<i.end)
+   if(!item)return false
+   for(const child of item.children)if(child.items.some(i=>end?i.start<at&&at<=i.end:i.start<=at&&at<i.end))return deepest(child,at,end)
+   const lf=raw.indexOf('\n',item.start)
+   return !raw.slice(item.start,lf<0?item.end:lf).includes(marker)
+  }
+  if(!deepest(group,pick.start-root.start,false)||!deepest(group,pick.end-root.start,true))return
+  return pick
+ }
+ // The selected logical rows, not the raw visual fragment, own a block
+ // conversion. A complete clear composes the inline and structural proof
+ // into one transaction; a partial range never clears list/task structure.
+ function structuralChoice(state:ReturnType<typeof markState>,live:Owner,action:StructuralAction,preview:boolean):StructuralChoice|undefined{
+  const {model,parts}=state
+  if(!model)return
+  if(action!=='clear'){
+   const rows=structuralRows(state)
+   const plan=rows?.length&&planSelectionStructuralRules(model,rows,action,live.render)
+   if(plan)return {plan}
+   const legacy=action==='fold'&&legacyFoldPick(state,live)
+   const proven=legacy&&selectionConversions(model,legacy,live.render,'toolbar','fold').find(c=>c.id==='fold')?.plan
+   return proven?{plan:proven}:undefined
+  }
+  if(!parts)return
+  const rows=rowFormattingSelectedRows(parts);if(!rows?.length)return
+  const structure=rowFormattingComplete(parts)&&rows.some(p=>p.item>=0)
+  const inline=preview?state.preview('clear'):planRowFormatting(model,parts,'clear',live.render)
+  if(!inline&&!rowFormattingNoop(parts,'clear'))return
+  if(!structure)return inline?{plan:inline,inline:true}:{noop:true}
+  if(state.win)return
+  // A full candidate is needed before building the intermediate model;
+  // the preview may have used a cheaper local-window witness.
+  const full=inline&&(preview?planRowFormatting(model,parts,'clear',live.render):inline)
+  if(inline&&!full)return
+  const intermediate=full&&buildBlockModel(full.expectedText,model.revision,live.render,true)
+  if(intermediate&&!intermediate.ok)return
+  const plan=planSelectionStructuralRules(model,rows,'clear',live.render,intermediate?.ok?intermediate.model:undefined,full||undefined)
+  return plan?{plan}:undefined
+ }
+ function previewStructure(state:ReturnType<typeof markState>,live:Owner,saved:NonNullable<typeof cache>,action:StructuralAction){
+  const legacy=!state.key&&action==='fold'&&legacyFoldPick(state,live)
+  const key=state.key??(action!=='clear'&&JSON.stringify(structuralRows(state)))??(legacy&&'legacy-fold:'+legacy.start+':'+legacy.end)
+  if(!key)return
+  if(saved.structuralKey!==key){saved.structuralKey=key;saved.structuralPlans=new Map();saved.structuralWindow=undefined;saved.structuralWindowChecked=false}
+  const plans=saved.structuralPlans!
+  if(!plans.has(action)){
+   let choice:StructuralChoice|undefined
+   const model=state.model,rows=action==='clear'?undefined:structuralRows(state)
+   if(model&&rows?.length){
+    if(!saved.structuralWindowChecked){
+     saved.structuralWindowChecked=true
+     // A heading/table/fence at the edge is an unchanged logical row,
+     // not a conversion target. Use the actual editable root span to
+     // find the existing guarded window; its proof includes any adjacent
+     // non-target roots as immutable context. Every selected row must
+     // still fit below, and interior skipped roots use the full proof.
+     const targets=rows.filter(r=>['NodeParagraph','NodeList'].includes(model.blocks[r.index]?.type))
+     const first=targets.length?model.blocks[targets[0].index]:undefined,last=targets.length?model.blocks[targets.at(-1)!.index]:undefined
+     if(first&&last)saved.structuralWindow=saved.last?.model===model&&saved.last.window||selectionPlanningWindow(model,{start:first.start,end:last.end},live.render)
+    }
+    const w=saved.structuralWindow
+    const root=w&&model.blocks.findIndex(b=>b.start===w.model.blocks[0].start+w.offset)
+    if(w&&root!==undefined&&root>=0&&rows.every(r=>r.index>=root&&r.index<root+w.model.blocks.length)){
+     const local=planSelectionStructuralRules(w.model,rows.map(r=>({...r,index:r.index-root})),action as Exclude<StructuralAction,'clear'>,live.render)
+     if(local)choice={plan:describeWindow(model,w,[{id:action,label:'',plan:local}])[0].plan}
+    }
+   }
+   // A local plan is only a display descriptor. applyStructural always
+   // recomputes the complete original-source candidate and compares bytes.
+   plans.set(action,choice??structuralChoice(state,live,action,true))
+  }
+  return plans.get(action)
+ }
+ function applyStructural(s:Selected,live:Owner,state:ReturnType<typeof markState>,action:StructuralAction,expected:StructuralChoice){
+  if(!host.nativeOwnerCurrent(live)||!liveOrMenu(s))return false
+  const result=structuralChoice(state,live,action,false)
+  if(!result)return false
+  if('noop' in expected)return 'noop' in result
+  if('noop' in result||result.plan.start!==expected.plan.start||result.plan.end!==expected.plan.end||
+     result.plan.expectedText!==expected.plan.expectedText)return false
+  if(result.inline)return applyProved(s,live,state,'clear')
+  const retained=retainSelection(s)
+  const after=structuralSelectionAfter(result.plan,live.render)
+  // The structural planner proves new row addresses by ordered AST identity.
+  // Populate its labels using the already-proved old DOM row observations,
+  // never by searching the new document for duplicate visible strings.
+  const old=state.picks
+  const mapped=old&&after?.rows&&old.length===after.rows.length?after.rows.map((p,i)=>({...p,observed:old[i].observed})):undefined
+  const witness=state.parts&&after&&(!('range' in s)||mapped)&&(!('range' in s)||action!=='fold')
+   ?selectionWitness(s,old,after,mapped):undefined
+  if(!retained||witness&&!witness.verify(s.pane,false,false))return false
+  const keep=!toolbar.hidden&&selected!==undefined&&valid(selected)
+  if(keep)holdPalette()
+  let ok=false
+  try{formatting=true;ok=host.apply(live,result.plan,witness??(action==='fold'?'selected-fold':'selected-content'))}finally{formatting=false}
+  const next=ok&&witness&&keep&&capture(live.pane)
+  if(next)afterFormat(next)
+  else if(ok&&!witness)reopen(retained,undefined,keep)
+  else if(keep)close()
+  return ok
+ }
+ function routeStructural(action:StructuralAction,event?:Event){
+  const pane=host.pane(),s=pane&&capture(pane)
+  const consume=()=>{if(event?.cancelable)event.preventDefault();event?.stopImmediatePropagation()}
+  if(event instanceof MouseEvent&&event.detail>0&&nativePress&&event.target instanceof Node&&nativePress.button.contains(event.target)){
+   const press=nativePress;nativePress=undefined
+   if(!press.s||!press.owner||!liveSelection(press.s)||!belongs(press.s)||!host.nativeOwnerCurrent(press.owner)){consume();return true}
+  }
+  if(!s){
+   const selection=document.getSelection()
+   if(pane&&!(pane instanceof HTMLTextAreaElement)&&selection&&!selection.isCollapsed&&(pane.contains(selection.anchorNode)||pane.contains(selection.focusNode))){consume();return true}
+   return false
+  }
+  const focus=document.activeElement
+  if(focus instanceof HTMLElement&&focus!==pane&&focus.matches('input,textarea,[contenteditable=true]')&&!pane!.contains(focus))return false
+  consume()
+  const live=host.current()&&!composing&&host.sample()
+  if(live&&live.pane===pane&&liveSelection(s)){
+   const saved=modelFor(s,live),state=markState(s,live,gestureIndexer(),saved),plan=previewStructure(state,live,saved,action)
+   if(plan&&applyStructural(s,live,state,action,plan))return true
+  }
+  host.notice('当前选区无法安全转换，原文未修改。')
+  return true
  }
  // The top bar, shortcut and palette all arrive here with a *live*
  // selection. Opening the palette is never a prerequisite for proof.
@@ -1444,9 +1724,9 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    return true
   }
   const d=decision(s,id.mode,command)
-  if(d==='native'&&host.canNativeFormat(command))return false
+  if(d==='native'&&nativeAvailable(s,command,id.mode))return false
   consume()
-  if(d==='prove'){
+  if(d!=='refuse'){
    const live=host.sample()
    if(live&&live.pane===pane&&liveSelection(s)){
     const saved=modelFor(s,live),h=gestureIndexer(),state=markState(s,live,h,saved)
@@ -1464,8 +1744,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const s=capture(id.pane);if(!s){clearTop();return}
   const live=host.sample();if(!live||!liveSelection(s))return
   const saved=modelFor(s,live),state=markState(s,live,gestureIndexer(),saved)
-  if(state.route==='native')restoreNativeTop()
-  else for(const b of topControls())paintTop(b,state)
+  for(const b of topControls()){if(state.routeFor(b.dataset.type as Mark)==='native')restoreTopButton(b);else paintTop(b,state)}
   paintAux(s,live.mode)
  }
  function firstPaint(s:Selected,pane:HTMLElement,witness:string){
@@ -1486,7 +1765,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const code=button('转为行内代码','inline-code',()=>{},false,actions);code.dataset.convert='inline';code.title='正在检查选区'
   code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
   const clear=button('清除格式','clear',()=>{},false,actions);clear.dataset.quickConvert='clear';clear.title='正在检查选区'
-  for(const [name,label] of [['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
+  for(const [name,label] of quickListLabels){
    const b=button(label,typeGlyph[name],()=>{},false,actions);b.dataset.quickConvert=name;b.title='正在检查选区'
   }
   button('复制选中内容','copy',copy,true,actions).dataset.clipboard='copy'
@@ -1521,7 +1800,6 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const saved=cache
   const state=saved&&viewOwner?markState(s,viewOwner,gestureHost,saved):undefined
   const rowParts=state?.parts,adjusted=state?.adjusted??s
-  const segmented=(state?.route??decision(s,viewOwner?.mode??gesture?.mode??'wysiwyg','bold'))!=='native'
   const rowPlan=(name:RowAction)=>state?.preview(name)
   const runRow=(plan:NonNullable<ReturnType<typeof planRowFormatting>>,action:RowAction)=>{
    if(!saved||!state?.model||cache!==saved||!valid(s)||!fresh(saved.live)||!liveOrMenu(s))return close()
@@ -1532,104 +1810,40 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     host.notice('无法确认选区，原文未修改。')
   }
   for(const name of ['bold','italic','strike','link'] as const){
-   const plan=segmented&&name!=='link'?rowPlan(name):undefined
-   const available=!!plan||(!segmented||name==='link')&&!!viewOwner&&nativeAvailable(adjusted,name,viewOwner.mode)
-   const b=btn(formatLabels[name],name,()=>plan&&name!=='link'?runRow(plan,name):format(name,adjusted),available);b.dataset.format=name
-   if(name!=='link')b.setAttribute('aria-pressed',String(segmented?!!rowParts&&rowFormattingPressed(rowParts,name):!!markAt(adjusted,name)))
+   const nativeRoute=name==='link'||state?.routeFor(name)==='native'
+   const plan=!nativeRoute?rowPlan(name as Mark):undefined
+   const available=!!plan||nativeRoute&&!!viewOwner&&nativeAvailable(adjusted,name,viewOwner.mode)
+   const b=btn(formatLabels[name],name,()=>plan?runRow(plan,name as Mark):format(name,adjusted),available);b.dataset.format=name
+   if(name!=='link')b.setAttribute('aria-pressed',String(!nativeRoute?!!rowParts&&rowFormattingPressed(rowParts,name):!!markAt(adjusted,name)))
   }
-  if(segmented)for(const b of topControls()){if(state)paintTop(b,state);else setTop(b,false)}else restoreNativeTop()
+  for(const b of topControls()){if(state?.routeFor(b.dataset.type as Mark)==='native')restoreTopButton(b);else if(state)paintTop(b,state);else setTop(b,false)}
   if(viewOwner)paintAux(s,viewOwner.mode)
   const codeAvailable=!!proof?.base.some(c=>c.id==='inline')||!!viewOwner&&nativeAvailable(adjusted,'inline-code',viewOwner.mode)
   const code=btn('转为行内代码','inline-code',()=>inline(adjusted),codeAvailable);code.dataset.convert='inline'
   code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
-  // Direct shortcuts reuse the existing revision-checked source transactions.
-  // An unproved selection is disabled individually, never flattened.
-  let clear:Conversion|undefined,confirmClear:(()=>Conversion|undefined)|undefined
-  function paragraphClear(m:BlockModel,index:number,p:Pick,observed?:string){
-   if(!saved)return
-   const render=saved.live.render,b=m.blocks[index]
-   const w=proof?.window??selectionPlanningWindow(m,{start:b.start,end:b.end},render)
-   const localIndex=w?.model.blocks.findIndex(v=>v.start+w.offset===b.start&&v.end+w.offset===b.end)??-1
-   if(!w||localIndex<0)return selectionClearFormat(m,index,p,render,observed)
-   const localPick=observed===undefined?{...p,start:p.start-w.offset,end:p.end-w.offset}:p
-   const result=selectionClearFormat(w.model,localIndex,localPick,render,observed)
-   if(!result)return
-   const described=describeWindow(m,w,[result])[0]
-   confirmClear=()=>{
-    const full=selectionClearFormat(m,index,p,render,observed)
-    return full&&full.plan.expectedText===described.plan.expectedText&&full.plan.start===described.plan.start&&
-      full.plan.end===described.plan.end?full:undefined
-   }
-   return described
+  // Clear, list and fold shortcuts share the same owner-bound planner.
+  // Disabled is a failed proof, not a test of whether the raw selection
+  // happened to include the visible Markdown delimiters.
+  const choices=new Map<StructuralAction,StructuralChoice|undefined>()
+  const choice=(action:StructuralAction)=>{
+   if(!choices.has(action))choices.set(action,saved&&state&&viewOwner?previewStructure(state,viewOwner,saved,action):undefined)
+   return choices.get(action)
   }
-  try{
-   if(saved?.model&&viewOwner&&saved.live.source===viewOwner.source&&saved.live.revision===viewOwner.revision){
-    const m=saved.model
-    if('range' in s){
-     const a=topBlock(s,s.startNode),b=topBlock(s,s.endNode)
-     if(a&&a===b&&a.matches('p')){
-      const index=gestureHost.index(a,m)
-      if(index!==undefined){
-       const prefix=document.createRange(),whole=document.createRange()
-       prefix.selectNodeContents(a);prefix.setEnd(s.startNode,s.startOffset);whole.selectNodeContents(a)
-       const start=selectedText(prefix).length
-       clear=paragraphClear(m,index,{start,end:start+selectedText(s.range).length},selectedText(whole))
-      }
-     }
-    }else{
-     const index=m.blocks.findIndex(b=>s.start>=b.start&&s.end<=b.end)
-     if(index>=0)clear=paragraphClear(m,index,{start:s.start,end:s.end})
-    }
-   }
-  }catch{/* leave selection unchanged */}
-  if(segmented)clear=undefined
-  const clearRows=rowParts?rowPlan('clear'):undefined
-  // A whole, otherwise plain LI may use the original dedicated exit-list
-  // command only for that one proved structural unit, never on a cross-range.
-  const part=rowParts?.length===1?rowParts[0]:undefined
-  const onlyWholeListItem=part&&part.item>=0&&part.a===0&&part.b===part.row.visible.length&&('range' in s
-   ?state?.picks?.length===1&&!!parent(s.startNode)?.closest('li')&&parent(s.startNode)?.closest('li')===parent(s.endNode)?.closest('li')
-   :!s.value.slice(s.start,s.end).includes('\n'))
-  const listExit=!clearRows&&onlyWholeListItem&&saved?.model&&rowParts&&planPlainListExit(saved.model,rowParts,saved.live.render,true)
-  // An independently proven single-leaf clear may remove one complete link
-  // or code span. Never reinterpret a cross-container range as that one leaf.
-  const singleLeaf='range' in s?!!localBlock(s,s.startNode)&&localBlock(s,s.startNode)===localBlock(s,s.endNode)&&
-   topBlock(s,s.startNode)===topBlock(s,s.endNode):!s.value.slice(s.start,s.end).includes('\n')
-  const canClearLeaf=(!segmented||singleLeaf&&!!viewOwner&&host.exactInlineBase(viewOwner))&&!!viewOwner&&!clear&&!clearRows&&('range' in s?(()=>{
-   const leaf=richClearLeaf(s,viewOwner!);if(!leaf)return false
-   const top=topBlock(s,leaf.node),m=saved?.model
-   const i=top&&m&&s.pane.children.length===m.blocks.length?Array.prototype.indexOf.call(s.pane.children,top):-1
-   return clearScopeAllowed(m?.blocks[i],viewOwner!.source)
-  })():(()=>{
-   const b=saved?.model?.blocks.find(b=>s.start>=b.start&&s.end<=b.end)
-   if(!clearScopeAllowed(b,s.value)||b&&!['NodeParagraph','NodeList','NodeHeading','NodeBlockquote','NodeTable'].includes(b.type))return false
-   return sourceLineClearable(s,viewOwner!)
-  })())
-  const clearButton=btn('清除格式','clear',()=>{
-   if(clearRows)return runRow(clearRows,'clear')
-   if(listExit&&saved?.model&&rowParts&&cache===saved&&valid(s)&&fresh(saved.live)){
-    const full=planPlainListExit(saved.model,rowParts,saved.live.render)
-    if(full&&full.expectedText===listExit.expectedText){owner=saved.live;choose({id:'clear',label:'清除列表格式',plan:full})}
-    return
-   }
-   if(canClearLeaf&&viewOwner&&valid(s)&&fresh(viewOwner)){
-    const plan=clearNativeLeaf(viewOwner,s,gestureHost,saved?.model)
-    if(!plan){host.notice('无法确认当前选区的格式范围，未修改原文。');return}
-    owner=viewOwner;choose(plan);return
-   }
-   if(!saved||!clear||cache!==saved||!valid(selected))return close()
-   const confirmed=confirmClear?confirmClear():clear
-   if(!confirmed){host.notice('未更改原文：无法确认清除格式后的结构。');return}
-   owner=saved.live;choose(confirmed)
-  },!!clear||!!clearRows||!!listExit||canClearLeaf);clearButton.dataset.quickConvert='clear'
-  for(const [id,label] of [['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
-   const saved=proof,command=saved?.base.find(c=>c.id===id)
-   const b=btn(label,typeGlyph[id],()=>{
-    if(!saved||!command||proof!==saved||!valid(selected))return close()
-    owner=saved.live;chooseStructural(command)
-   },!!command)
+  const perform=(action:StructuralAction)=>{
+   const expected=choice(action)
+   if(!saved||!state||!expected||cache!==saved||!valid(s)||!fresh(saved.live)||!liveOrMenu(s))return close()
+   const now=markState(s,saved.live,gestureIndexer(),saved)
+   if(!applyStructural(s,saved.live,now,action,expected))host.notice('当前选区无法安全转换，原文未修改。')
+  }
+  const clearButton=btn('清除格式','clear',()=>perform('clear'),!!choice('clear'));clearButton.dataset.quickConvert='clear'
+  for(const [id,label] of quickListLabels){
+   const b=btn(label,typeGlyph[id],()=>perform(id),!!choice(id))
    b.dataset.quickConvert=id
    if(currentTypeIcons[current]===typeGlyph[id])b.setAttribute('aria-current','true');else b.removeAttribute('aria-current')
+  }
+  for(const b of root.querySelectorAll<HTMLButtonElement>('.vditor-toolbar button[data-type="list"],.vditor-toolbar button[data-type="ordered-list"],.vditor-toolbar button[data-type="lmd-fold"]')){
+   const action=b.dataset.type==='list'?'bullet':b.dataset.type==='ordered-list'?'ordered':'fold'
+   setTop(b,!!choice(action))
   }
   btn('复制选中内容','copy',copy).dataset.clipboard='copy'
   toolbar.hidden=false
@@ -1661,7 +1875,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     if(enabled)show()
     else{
      const s=capture(id.pane)
-     if(s&&markDecision(s,id.mode,'bold',true)!=='native'){pendingTop();requestAnimationFrame(()=>window.setTimeout(()=>{if(generation===gestureGeneration&&sameGesture(id))refreshTopOnly(id)},0))}
+     if(s&&(markDecision(s,id.mode,'bold',true)!=='native'||!host.canNativeFormat('bold'))){pendingTop();requestAnimationFrame(()=>window.setTimeout(()=>{if(generation===gestureGeneration&&sameGesture(id))refreshTopOnly(id)},0))}
      else if(s){
       restoreNativeTop()
       requestAnimationFrame(()=>window.setTimeout(()=>{if(generation===gestureGeneration&&sameGesture(id)&&liveSelection(s))paintAux(s,id.mode)},0))
@@ -1704,13 +1918,13 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    }
    return
   }
-  const nativeMark=e.target instanceof Element&&e.target.closest<HTMLButtonElement>('.vditor-toolbar button[data-lmd-range-mark]')
-  if(nativeMark&&host.current()&&host.pane()?.contains(document.activeElement)){
+  const nativeMark=e.target instanceof Element&&e.target.closest<HTMLButtonElement>('.vditor-toolbar button[data-lmd-range-mark],.vditor-toolbar button[data-type="list"],.vditor-toolbar button[data-type="ordered-list"],.vditor-toolbar button[data-type="lmd-fold"]')
+  if(nativeMark&&host.current()&&host.pane()?.contains(document.activeElement)&&(nativeMark.hasAttribute('data-lmd-range-mark')||!!capture(host.pane()!))){
    // Retain the editor selection between the real pointer press and click.
    // A busy/disabled press remains inert even if a proof finishes in between.
    if(!e.isPrimary||e.button!==0)return
    e.preventDefault();const pane=host.pane()!
-   const s=nativeMark.dataset.lmdRangeMark==='enabled'?capture(pane):undefined
+   const s=nativeMark.dataset.lmdRangeMark!=='disabled'?capture(pane):undefined
    nativePress={button:nativeMark,s,owner:s?host.sample():undefined};return
   }
   holdNativePress(e.target);close()
@@ -1833,5 +2047,5 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  for(const el of [toolbar,types])el.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()})
  window.addEventListener('resize',scheduleLayout);window.addEventListener('localmd:document-layout',scheduleLayout);window.addEventListener('blur',cancelGesture);window.addEventListener('pagehide',()=>{cache=undefined;cancelGesture()})
  window.addEventListener('scroll',e=>{if(!inUi(e.target))scheduleLayout()},{capture:true,passive:true})
- return {routeMark,close:cancelGesture,invalidate(){cache=undefined;cancelGesture()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
+ return {routeMark,routeStructural,close:cancelGesture,invalidate(){cache=undefined;cancelGesture()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
 }

@@ -131,13 +131,25 @@ async function command(env,cmd,via,positive){
 async function ast(f,md){
  return f.evaluate(src=>{const root=JSON.parse(window.fixtureLute.RenderJSON(src));const walk=n=>n&&typeof n==='object'?[[n.Type,n.Data??null],...(n.Children??[]).flatMap(walk)]:[];return walk(root)},md)
 }
-function oracle(source,cmd,a,z){
+function headingAt(source,i){return /^#{1,6}[ \t]/.test(source.slice(source.lastIndexOf('\n',i-1)+1,i))}
+function eligibleGoldenWords(source,includeHeading=false){return [...source.matchAll(/Alpha|Bravo|Middle|Center/g)].filter(m=>m.index>=source.indexOf('Alpha')&&m.index<=source.lastIndexOf('Bravo')&&(includeHeading||!headingAt(source,m.index)))}
+function oracle(source,cmd,a,z,includeHeading=false){
  const marker=marks[cmd],pair=(s,i,j)=>s.slice(0,i)+marker+s.slice(i,j)+marker+s.slice(j)
- return source.replace(/Alpha|Bravo|Middle|Center/g,(w,i)=>i<source.indexOf('Alpha')||i>source.lastIndexOf('Bravo')?w:pair(w,w==='Alpha'?a:0,w==='Bravo'?z:w.length))
+ return source.replace(/Alpha|Bravo|Middle|Center/g,(w,i)=>i<source.indexOf('Alpha')||i>source.lastIndexOf('Bravo')||!includeHeading&&headingAt(source,i)?w:pair(w,w==='Alpha'?a:0,w==='Bravo'?z:w.length))
 }
 function removeExpected(source,a,z){
  const partial=(word,i,j)=>(i?'**'+word.slice(0,i)+'**':'')+word.slice(i,j)+(j<word.length?'**'+word.slice(j)+'**':'')
  return source.replace(/\*\*(Alpha|Bravo|Middle|Center)\*\*/g,(_,w)=>partial(w,w==='Alpha'?a:0,w==='Bravo'?z:w.length))
+}
+// The new clear rule removes list structure ONLY when both selected logical
+// labels are fully covered. Independent literal goldens retain every unselected
+// sibling and its authored marker. Nested children remain under their parent.
+const completeClearGoldens={
+ unordered:mdBody('Alpha\n\nBravo\n\n- Next'),
+ ordered:mdBody('Alpha\n\nBravo\n\n3. Next'),
+ mixedlist:mdBody('Alpha\n\nBravo'),
+ task:mdBody('Alpha\n\nBravo'),
+ nested:mdBody('- Parent\n\n  Alpha\n\n  Bravo\n- Tail'),
 }
 async function liveProjection({pane,mode}){return pane.evaluate((e,mode)=>{
  if(mode==='sv')return e.value
@@ -164,19 +176,29 @@ async function legalEnv(mode,md){
  return {env:await mount(mode,md),round:1}
 }
 async function legal(cfg){
- const {mode,k,cmd,via,back,a,z}=cfg,src=mdBody(templates[k]),md=cmd==='clear'?oracle(src,'bold',0,5):src
- const want=cmd==='clear'?removeExpected(md,a,z):oracle(md,cmd,a,z)
+ const {mode,k,cmd,via,back,a,z}=cfg,src=mdBody(templates[k]),md=cmd==='clear'?oracle(src,'bold',0,5,true):src
+ const fullClear=cmd==='clear'&&a===0&&z===5&&Object.hasOwn(completeClearGoldens,k)
+ const want=fullClear?completeClearGoldens[k]:cmd==='clear'?removeExpected(md,a,z):oracle(md,cmd,a,z)
  const {env,round}=await legalEnv(mode,md);const before=await pick(env,a,z,back);await settle(env)
  // Preview is read only. Re-parsing the exact fixed expected text is independent of the implementation's source planner.
  assert.deepEqual(await state(),{value:md,events:[]},'selection emitted content')
  const expectedTree=await ast(env.f,want),baseTree=await ast(env.f,md)
  const structural=/^Node(?:Document|Heading|Paragraph|List|ListItem|TaskListItemMarker|Table|TableHead|TableRow|TableCell|Blockquote)$/
  const skeleton=tree=>tree.filter(([t])=>structural.test(t)).map(([t])=>t)
- assert.deepEqual(skeleton(expectedTree),skeleton(baseTree),'golden output itself must preserve block/list/table topology')
+ if(fullClear){
+  const count=(tree,t)=>tree.filter(([name])=>name===t).length
+  assert.equal(count(expectedTree,'NodeListItem'),count(baseTree,'NodeListItem')-(k==='mixedlist'?1:2),'only explicitly selected list structure may be removed')
+  assert.equal(count(expectedTree,'NodeTaskListItemMarker'),count(baseTree,'NodeTaskListItemMarker')-(k==='task'?2:0),'only explicitly selected task states may be removed')
+  assert.equal(count(expectedTree,'NodeParagraph'),count(baseTree,'NodeParagraph'),'structural clear must preserve selected and unselected paragraphs')
+ }else assert.deepEqual(skeleton(expectedTree),skeleton(baseTree),'golden output itself must preserve block/list/table topology')
  const values=tree=>tree.filter(([t])=>t==='NodeText').map(([,v])=>v).join('')
  assert.equal(values(expectedTree),values(baseTree),'golden output itself must preserve all visible characters')
  const typ={bold:'NodeStrong',italic:'NodeEmphasis',strike:'NodeStrikethrough'}[cmd]
- if(typ)assert.ok(expectedTree.filter(([t])=>t===typ).length>=2,'selection must produce marks in multiple independently parsed leaves')
+ if(typ){
+  const count=eligibleGoldenWords(src).length
+  assert.ok(count>=1,'at least one nonheading mark target is required')
+  assert.equal(expectedTree.filter(([t])=>t===typ).length,count,'each independently eligible leaf is marked, headings skipped')
+ }
  const path=await command(env,cmd,via,true);await expectMd(want)
  const result=(await state()).value;assert.equal(result,want);assert.deepEqual(await ast(env.f,result),expectedTree)
  const after=await env.pane.evaluate(selected);assert.equal(after.back,back,'selection direction lost');assert.equal(after.collapsed,false,'selection collapsed after formatting')
@@ -187,7 +209,7 @@ async function legal(cfg){
  await p.keyboard.press('Control+z');await expectMd(md);await p.keyboard.press('Control+y');await expectMd(want)
  previouslyAccepted={env,md,mode,round};return path
 }
-async function safety({mode,k,src,cmd='bold',via='key',back=false,all=false,bothOff=false,mayProve=false}){
+async function safety({mode,k,src,cmd='bold',via='key',back=false,all=false,bothOff=false,mayProve=false,mustProve=false}){
  const md=all?src:mdBody(src);const env=await mount(mode,md,{auto:!bothOff,toolbar:!bothOff})
  await pick(env,1,4,back,{all})
  if(!bothOff)await settle(env);else await frames(env.f,3)
@@ -195,6 +217,18 @@ async function safety({mode,k,src,cmd='bold',via='key',back=false,all=false,both
  if(keys[cmd]?.includes('Shift')){
    assert.equal(await env.f.locator(native+':visible').count(),0,'ambiguous native window')
    await p.keyboard.press(keys[cmd]);await noWrite(md,env,oldView);return 'blocked'
+ }
+ if(mustProve){
+  // Formerly rejected cases now have a declared exact positive oracle.
+  // Require a real enabled command rather than silently accepting refusal.
+  const want=oracle(md,cmd,1,4),before=await env.pane.evaluate(selected)
+  assert.deepEqual(await state(),{value:md,events:[]})
+  await command(env,cmd,via,true);await expectMd(want)
+  assert.deepEqual(await ast(env.f,(await state()).value),await ast(env.f,want))
+  const after=await env.pane.evaluate(selected);assert.equal(after.back,back)
+  if(mode!=='sv')assert.equal(after.text,before.text)
+  await p.keyboard.press('Control+z');await expectMd(md);await p.keyboard.press('Control+y');await expectMd(want)
+  return 'exact required supported scope'
  }
  if(!mayProve){await command(env,cmd,via,false);await noWrite(md,env,oldView);return 'blocked'}
  let on=via==='key'||await isEnabled(env.f.locator(via==='top'?topcmd(cmd):floatcmd(cmd)).first())
@@ -231,7 +265,7 @@ if(test==='matrix'||test==='smoke'){
   for(const cmd of ['up','down','remove'])for(const back of [false,true])for(const bothOff of [false,true])add('safety',{mode:'wysiwyg',k,src,cmd,via:'key',back,bothOff})
  }
  for(const mode of modes)for(const via of ['float','top','key'])for(const back of [false,true]){
-  for(const [k,src] of Object.entries({partialLink:'- [Alpha](note.md)\n- Bravo',middleFence:'Alpha\n\n~~~txt\nmiddle\n~~~\n\nBravo',middleLink:'Alpha\n\n[Middle](note.md)\n\nBravo',middleCode:'Alpha\n\n`code`\n\nBravo',middleRule:'Alpha\n\n---\n\nBravo',middleHtml:'Alpha\n\n<section>Middle</section>\n\nBravo',middleImage:'Alpha\n\n![asset](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==)\n\nBravo',middleFold:'Alpha\n\n- `lmd:toggle` Fold\n  - Hidden\n\nBravo',middleMath:'Alpha\n\n$$\nx^2\n$$\n\nBravo'}))add('safety',{mode,k,src,via,cmd:'bold',back})
+  for(const [k,src] of Object.entries({partialLink:'- [Alpha](note.md)\n- Bravo',middleFence:'Alpha\n\n~~~txt\nmiddle\n~~~\n\nBravo',middleLink:'Alpha\n\n[Middle](note.md)\n\nBravo',middleCode:'Alpha\n\n`code`\n\nBravo',middleRule:'Alpha\n\n---\n\nBravo',middleHtml:'Alpha\n\n<section>Middle</section>\n\nBravo',middleImage:'Alpha\n\n![asset](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==)\n\nBravo',middleFold:'Alpha\n\n- `lmd:toggle` Fold\n  - Hidden\n\nBravo',middleMath:'Alpha\n\n$$\nx^2\n$$\n\nBravo'}))add('safety',{mode,k,src,via,cmd:'bold',back,mustProve:['partialLink','middleLink','middleCode','middleFence'].includes(k)})
   for(const [k,src] of Object.entries({rows:templates.tablerows,cells:templates.tablecols,head:templates.tablehead,heading:templates.heading,items:templates.unordered,overflow:templates.tablerows+'\n\n'+Array.from({length:515},(_,i)=>'Budget '+i).join('\n\n')}))add('safety',{mode,k,src,via,back,cmd:via==='key'?'strike':'bold',mayProve:true})
  }
  add('safety',{mode:'sv',k:'E019-full-table',src:templates.tablerows,via:'key',back:false,all:true,mayProve:true})
@@ -259,7 +293,7 @@ async function closed({mode,k,via,auto,back,cmd}){
  return 'closed palette; same exact source and one history step'
 }
 async function toggle({mode,via,back}){
- const before=mdBody('### **Alpha**\n\nBravo'),mixed=mdBody('### **Alpha**\n\n**Bravo**'),plain=mdBody('### Alpha\n\nBravo')
+ const before=mdBody('### **Alpha**\n\nBravo'),mixed=mdBody('### **Alpha**\n\n**Bravo**'),plain=mdBody('### **Alpha**\n\nBravo')
  const env=await mount(mode,before);await pick(env,0,5,back);await settle(env)
  assert.equal(await env.f.locator(floatcmd('bold')).getAttribute('aria-pressed'),'false')
  await command(env,'bold',via,true);await expectMd(mixed);await settle(env)
@@ -326,8 +360,33 @@ async function chain(mode){
  for(const value of [typed,bold,combined]){await p.keyboard.press('Control+y');await expectMd(value)}
  return '3 exact undo/redo steps'
 }
+async function linkHistory(mode){
+ const src=mdBody('- [Alpha](note.md)\n- Bravo'),typed=src+'Z',want=oracle(typed,'strike',1,4)
+ const env=await mount(mode,src);await env.pane.focus();await p.keyboard.press('Control+End');await p.keyboard.type('Z');await expectMd(typed)
+ await pick(env,1,4,true);await settle(env)
+ await p.keyboard.press('Control+d');await expectMd(want)
+ assert.equal((await env.pane.evaluate(selected)).back,true)
+ for(const value of [typed,src]){await p.keyboard.press('Control+z');await expectMd(value)}
+ for(const value of [typed,want]){await p.keyboard.press('Control+y');await expectMd(value)}
+ return 'partial link now supported; exact history and untouched destination'
+}
+async function clearNoopHistory(mode){
+ // A real enabled Clear click over plain partial text must not manufacture
+ // a document event, DOM rewrite, draft, or undo step.
+ const src=mdBody('Alpha\n\nBravo'),typed=src+'Z',env=await mount(mode,src)
+ await env.pane.focus();await p.keyboard.press('Control+End');await p.keyboard.type('Z');await expectMd(typed)
+ await pick(env,1,4,true);await settle(env)
+ const before=await state(),view=await liveProjection(env)
+ await command(env,'clear','float',true);await p.waitForTimeout(275)
+ assert.deepEqual(await state(),before,'enabled plain clear created a history/write event')
+ assert.equal(await liveProjection(env),view)
+ await p.keyboard.press('Control+z');await expectMd(src);await p.keyboard.press('Control+y');await expectMd(typed)
+ return 'enabled clear no-op consumed no history'
+}
 async function refusedHistory(mode){
- const src=mdBody('- [Alpha](note.md)\n- Bravo'),typed=src+'Z'
+ // Still genuinely unsupported: this noneditable semantic separator must
+ // not disappear, and denial must consume no prior typing history.
+ const src=mdBody('Alpha\n\n---\n\nBravo'),typed=src+'Z'
  const env=await mount(mode,src);await env.pane.focus();await p.keyboard.press('Control+End');await p.keyboard.type('Z');await expectMd(typed)
  await pick(env,1,4,true);await settle(env);const before=await state(),view=await liveProjection(env)
  await p.keyboard.press('Control+d');await frames(env.f,6);assert.deepEqual(await state(),before,'blocked action changed history/value');assert.equal(await liveProjection(env),view)
@@ -389,12 +448,12 @@ if(test==='boundaries')for(const via of ['key','float','top']){
  for(const n of [127,128,129]){const rows=Array.from({length:n},(_,i)=>'r'+i+'x');const md=rows.map(v=>'- '+v).join('\n')+'\n\nAfter';
   add('sourceBoundary',{mode:'sv',k:'parts'+n,md,want:n>128?null:rows.map(v=>'- **'+v+'**').join('\n')+'\n\nAfter',anchors:['r0x','\n\nAfter'],via})}
  for(const n of [511,512,513]){const tail=Array.from({length:n-2},(_,i)=>'tail'+i).join('\n\n');const md='# Alpha\n\nBravo\n\n'+tail;
-  add('sourceBoundary',{mode:'sv',k:'roots'+n,md,want:n>512?null:md.replace('Alpha','**Alpha**').replace('Bravo','**Bravo**'),anchors:['Alpha','\n\ntail'],via})}
+  add('sourceBoundary',{mode:'sv',k:'roots'+n,md,want:n>512?null:md.replace('Bravo','**Bravo**'),anchors:['Alpha','\n\ntail'],via})}
  add('sourceBoundary',{mode:'sv',k:'zero-character-next-heading',md:'Alpha\n\n# Next\n\nAfter',want:'**Alpha**\n\n# Next\n\nAfter',anchors:['Alpha','# Next'],via})
  add('sourceBoundary',{mode:'sv',k:'long-line',md:'# Alpha\n\nBravo'+'x'.repeat(4097)+'\n\nAfter',want:null,anchors:['Alpha','\n\nAfter'],via})
  add('sourceBoundary',{mode:'sv',k:'long-source',md:'# Alpha\n\nBravo\n\n'+Array.from({length:130},(_,i)=>'t'+i+'x'.repeat(1024)).join('\n\n'),want:null,anchors:['Alpha','\n\nt0'],via})
 }
-if(test==='history')for(const mode of modes){add('chain',{mode});add('refusedHistory',{mode})}
+if(test==='history')for(const mode of modes){add('chain',{mode});add('linkHistory',{mode});add('refusedHistory',{mode});add('clearNoopHistory',{mode})}
 if(test==='safety')for(const cmd of ['up','down','remove'])for(const detached of [false,true])add('staleNative',{mode:'wysiwyg',k:'old-button',cmd,detached})
 try{
  if(process.env.LOCALMD_CROSS_MATCH){const wanted=new RegExp(process.env.LOCALMD_CROSS_MATCH);for(let i=list.length-1;i>=0;i--){const {src,...label}=list[i];if(!wanted.test(JSON.stringify(label)))list.splice(i,1)}assert.ok(list.length,'no matching case')}
@@ -402,7 +461,7 @@ try{
  if(process.env.LOCALMD_CROSS_LIMIT){const n=Number(process.env.LOCALMD_CROSS_LIMIT);assert.ok(Number.isInteger(n)&&n>0);list.splice(n);report.limit=n}
  report.casesSelected=list.length;report.filter=filter??null;report.match=process.env.LOCALMD_CROSS_MATCH??null;assert.ok(list.length,'no actual cases after filters and offset');
  for(const [i,c] of list.entries()){
-  const {src,md,want,...label}=c,record={...label},start=performance.now(),fallbackBefore=gestureFallbacks;try{record.result=await ({legal,safety,switch:switching,chain:({mode})=>chain(mode),refusedHistory:({mode})=>refusedHistory(mode),staleNative,sourceBoundary,closed,toggle,special,taskMarkers,overflowWindow,oversizeControls})[c.kind](c)??'pass'}
+  const {src,md,want,...label}=c,record={...label},start=performance.now(),fallbackBefore=gestureFallbacks;try{record.result=await ({legal,safety,switch:switching,chain:({mode})=>chain(mode),linkHistory:({mode})=>linkHistory(mode),refusedHistory:({mode})=>refusedHistory(mode),clearNoopHistory:({mode})=>clearNoopHistory(mode),staleNative,sourceBoundary,closed,toggle,special,taskMarkers,overflowWindow,oversizeControls})[c.kind](c)??'pass'}
   catch(e){record.error=String(e?.message??e).slice(0,1400);try{record.failureState=await state();record.failureDom=await p.frames()[1]?.evaluate(()=>({selection:getSelection()?.toString(),active:document.activeElement?.outerHTML.slice(0,420),pane:[...document.querySelectorAll('.vditor-reset')].map(n=>n.innerHTML.slice(0,1400)),panels:[...document.querySelectorAll('.vditor-panel--none')].filter(e=>e.offsetWidth).map(n=>n.outerHTML.slice(0,1600))}))}catch{};console.error('FAIL',JSON.stringify(label),record.error,JSON.stringify(record.failureState))}
   record.ms=Math.round(performance.now()-start);if(gestureFallbacks!==fallbackBefore)record.caretKeyFallbacks=gestureFallbacks-fallbackBefore;report.gestureFallbacks=gestureFallbacks;report.freshFrames=seq;report.completedAt=new Date().toISOString();report.checks.push(record);if((i+1)%24===0||record.error){if(out)await writeFile(out,JSON.stringify(report,null,2));console.log(i+1+'/'+list.length,'failures',report.checks.filter(x=>x.error).length)}
   if(record.error&&process.env.LOCALMD_CROSS_FAIL_FAST==='1')break

@@ -21,13 +21,13 @@ const ops=[['bold','**'],['italic','*'],['strike','~~']] as const
 const span=(source:string,from:string,to:string):Pick=>({start:source.indexOf(from),end:source.lastIndexOf(to)+to.length})
 const dom=(index:number,text:string,start=0,end=text.length,item=-1,cell?:{row:number;column:number}):InlineRowPick=>({index,item,cell,observed:text,start,end})
 describe('contiguous exact segmented formatting',()=>{
- for(let level=1;level<=6;level++)it.each(ops)('H'+level+' partial, paragraph and OL produce one exact edit with %s',(op,mark)=>{
+ for(let level=1;level<=6;level++)it.each(ops)('H'+level+' partial is preserved while paragraph and OL produce one exact edit with %s',(op,mark)=>{
   const h='#'.repeat(level),s=h+' Alfa\n\nBody\n\n4. Charlie\n4. Tail',a=s.indexOf('lfa'),b=s.indexOf('Charlie')+4
-  const expected=h+' A'+mark+'lfa'+mark+'\n\n'+mark+'Body'+mark+'\n\n4. '+mark+'Char'+mark+'lie\n4. Tail'
+  const expected=h+' Alfa\n\n'+mark+'Body'+mark+'\n\n4. '+mark+'Char'+mark+'lie\n4. Tail'
   const source=run(s,{start:a,end:b},op),rich=run(s,[dom(0,'Alfa',1),dom(1,'Body'),dom(2,'Charlie',0,4,0)],op)
   expect(source?.commit.expectedText).toBe(expected);expect(rich?.commit.expectedText).toBe(expected)
   const selected=rowSelectionAfter(source!.commit,{start:a,end:b})!
-  expect(expected.slice(selected.start,selected.end)).toBe('lfa'+mark+'\n\n'+mark+'Body'+mark+'\n\n4. '+mark+'Char')
+  expect(expected.slice(selected.start,selected.end)).toBe('lfa\n\n'+mark+'Body'+mark+'\n\n4. '+mark+'Char')
  })
  it.each(ops)('table header/body, empty slots, alignment, padding & surrounding bytes: %s',(op,mark)=>{
   const table='| First   |  Last |\r\n| :---- | ---: |\r\n| Alpha |       |\r\n| C     | Omega |'
@@ -48,19 +48,46 @@ describe('contiguous exact segmented formatting',()=>{
   expect(rowFormattingPressed(c.parts,'bold')).toBe(false)
   const r=run(s,sel,'bold')!.commit.expectedText;expect(r).toBe('## **A**\n\n**B**')
   expect(rowFormattingPressed(prep(r,{start:0,end:r.length})!.parts,'bold')).toBe(true)
-  expect(run(r,{start:0,end:r.length},'bold')!.commit.expectedText).toBe('## A\n\nB')
+  expect(run(r,{start:0,end:r.length},'bold')!.commit.expectedText).toBe('## **A**\n\nB')
  })
  it.each([
   ['# A\n\n---\n\nB','A','B'],['### Heading ##\n\nB','Heading','B'],
   ['Title\n===\n\nB','Title','B'],['- Parent\n\n  Second\n- Next','Parent','Next'],
-  ['- [Alpha](link.md)\n- Beta','lpha','Bet'],['- `Alpha`\n- Beta','lpha','Bet'],
   ['# A\n\n| L | R |\n| -- | -- |\n| A |\n\nB','#','B'],
   ['# A\n\n| L | R |\n| -- | -- |\n| A | B | C |\n\nB','#','B'],
   ['# A\n\n| L | R |\n| -- | -- |\n| A\\|B | C |\n\nB','#','B'],
   ['# A\n\n| L | R |\n| -- | -- |\n| `A|B` | C |\n\nB','#','B'],
-  ['# A\n\n> L\n\nB','#','B'],['# A\n\n- `lmd:toggle` Z\n  - Hidden\n\nB','#','B'],
+  ['# A\n\n- `lmd:toggle` Z\n  - Hidden\n\nB','#','B'],
  ])('rejects entire unsupported selection, not just its middle: %s',(s,a,b)=>{
   expect(run(s,span(s,a,b),'bold')).toBeUndefined()
+ })
+ // Updated interaction rules now admit verified link text, skip inline
+ // code, and preserve simple quote containers; the complete range and raw
+ // source still have to prove exact. Do not weaken the neighboring refusals.
+ it('formats partial link labels and list suffixes without touching destination or structure',()=>{
+  const s='- [Alpha](link.md)\n- Beta',expected='- [A**lpha**](link.md)\n- **Bet**a'
+  expect(run(s,span(s,'lpha','Bet'),'bold')?.commit.expectedText).toBe(expected)
+  expect(run(s,[dom(0,'Alpha',1,5,0),dom(0,'Beta',0,3,1)],'bold')?.commit.expectedText).toBe(expected)
+  expect(prep(s,{start:s.indexOf('link.md')+1,end:s.length})).toBeUndefined()
+ })
+ it('skips an inline-code label without adding any marks to its literal',()=>{
+  const s='- `Alpha`\n- Beta',expected='- `Alpha`\n- **Bet**a'
+  expect(run(s,span(s,'lpha','Bet'),'bold')?.commit.expectedText).toBe(expected)
+  expect(run(s,[dom(0,'Alpha',1,5,0),dom(0,'Beta',0,3,1)],'bold')?.commit.expectedText).toBe(expected)
+  expect(run(s,span(s,'lpha','lpha'),'bold')).toBeUndefined()
+ })
+ it('preserves heading and quote markers in a verified heterogeneous selection',()=>{
+  const s='# A\n\n> L\n\nB',expected='# A\n\n> **L**\n\n**B**'
+  const q={...dom(1,'L'),path:[0]}
+  expect(run(s,span(s,'#','B'),'bold')?.commit.expectedText).toBe(expected)
+  expect(run(s,[dom(0,'A'),q,dom(2,'B')],'bold')?.commit.expectedText).toBe(expected)
+  expect(prep(s,[dom(0,'A'),{...q,path:[1]},dom(2,'B')])).toBeUndefined()
+  expect(prep(s,[dom(0,'A'),dom(2,'B')])).toBeUndefined()
+ })
+ it('retains single-heading formatting without enabling cross-heading-only ranges',()=>{
+  const s='# A\n\n## B'
+  expect(run(s,span(s,'A','A'),'bold')?.commit.expectedText).toBe('# **A**\n\n## B')
+  expect(run(s,span(s,'A','B'),'bold')).toBeUndefined()
  })
  it('rejects an elided whole middle root even if endpoints and visible words repeat',()=>{
   const s='First\n\n# Same\n\n- Same\n\nLast'
@@ -111,7 +138,7 @@ describe('regular table/checkbox boundary controls',()=>{
  })
  it.each(['[ ]','[X]','[x]'])('preserves original task marker %s and mandatory separator',state=>{
   const s='- '+state+' Zebra\n\n# Header',a=s.indexOf('Zebra')
-  expect(run(s,{start:a,end:s.length},'bold')?.commit.expectedText).toBe('- '+state+' **Zebra**\n\n# **Header**')
+  expect(run(s,{start:a,end:s.length},'bold')?.commit.expectedText).toBe('- '+state+' **Zebra**\n\n# Header')
  })
  it('single cell inside a duplicate table cannot be substituted by a numerically adjacent invalid column',()=>{
   const s='| A | B |\n| --- | --- |\n| A | B |'

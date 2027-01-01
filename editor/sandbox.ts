@@ -5,6 +5,7 @@ import {selectionIcon,type SelectionIcon} from './selection-icons'
 import {proveReferenceGap,restoreReferenceGap,type ReferenceGap} from './reference-gap'
 import {proveSelectionFoldProjection} from './selection-conversion'
 import {proveBlockMoveProjection,proveParagraphGapProjection} from './block-gap-proof'
+import {proveSelectionProjectionAlias,selectionAliasObserved,selectionAliasViewMarkdown,type SelectionProjectionAlias} from './selection-projection-alias'
 import {previewListProjector,readListStyles,writeListStyles} from './nested-markers'
 import {normalizeTaskHome} from './list-keyboard'
 import {prepareRichFidelity,planPlainHardBreak,pendingIRInline,stripPendingInline,pendingFormatAttr} from './rich-inline-fidelity'
@@ -916,14 +917,31 @@ function blockProjection<T>(read:()=>T):T|undefined{
   catch{return}
   finally{emptyTaskProofFailed=task;emptyTaskSerializationUnsafe=serial}
 }
+// The expensive alias witness belongs only to a sampled revision and its
+// actual serialized rich view. Canonical gestures do not run another parser.
+let selectionAliasSample:{raw:string;view:string;revision:number;epoch:number;mode:Mode;checked:boolean;proof?:SelectionProjectionAlias}|undefined
+function selectionProjectionAlias(){
+  const s=selectionAliasSample
+  if(!s||!editor||s.raw!==source||s.revision!==sourceRevision||s.epoch!==epoch||s.mode!==mode||mode==='sv'||s.raw===s.view||
+     !allowMarkdownConversion||ambiguousTableEdit||emptyTaskProofFailed||emptyTaskSerializationUnsafe||openingReferenceGap||referenceGapFailed||
+     (headingAliases.get(s.view)??(openingConversion?.normalized===s.view?openingConversion.original:s.view))!==source)return
+  if(!s.checked){
+    s.checked=true
+    s.proof=blockProjection(()=>proveSelectionProjectionAlias(s.raw,s.view,s.revision,md=>editor!.vditor.lute.RenderJSON(md)))
+  }
+  return s.proof
+}
 const blockHost:BlockControlsOwner={
   current:blockEditable,visible:()=>historyEditable()&&!navigationHold&&!!historyAuthority,pane:()=>editor?.vditor[mode]?.element,
   notice:message=>editor?.tip(message,3300),
   sample(){
     if(!editor||!blockEditable())return
     if(mode==='sv'&&source.includes('\r')){editor.tip('此文档含特殊换行，块操作未改动原文。',3000);return}
-    flush()
-    if(!blockEditable())return
+    const view=flush()
+    if(!blockEditable()||view===undefined)return
+    const prev=selectionAliasSample
+    if(!prev||prev.raw!==source||prev.view!==view||prev.revision!==sourceRevision||prev.epoch!==epoch||prev.mode!==mode)
+      selectionAliasSample={raw:source,view,revision:sourceRevision,epoch,mode,checked:false}
     const v=editor.vditor
     return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,pane:v[mode]!.element,render:md=>v.lute.RenderJSON(md)}
   },
@@ -982,6 +1000,15 @@ const blockHost:BlockControlsOwner={
     // the live view. No aliases may silently map the expected text elsewhere.
     const seen=text(),resolve=(value:string)=>headingAliases.get(value)??(openingConversion?.normalized===value?openingConversion.original:value)
     if(!exact()||resolve(next)!==next)return false
+    const aliasBase=inline&&seen!==prior&&selectionProjectionAlias()
+    const aliasInline=!!aliasBase&&aliasBase.raw===prior&&aliasBase.projected===seen&&resolve(seen)===prior
+    let aliasCandidate:SelectionProjectionAlias|undefined
+    const candidateAlias=(md:string,projected:string)=>{
+      if(!aliasInline||md!==next)return false
+      if(aliasCandidate?.raw===md&&aliasCandidate.projected===projected)return true
+      aliasCandidate=blockProjection(()=>proveSelectionProjectionAlias(md,projected,owner.revision,owner.render))
+      return !!aliasCandidate
+    }
     let write=next,normalized=false,moveAlias:Map<string,string>|undefined,priorAliases:Map<string,string>|undefined,viewExpected=next,focusAfter=Math.min(plan.start,next.length)
     const formattedMove=mode!=='sv'&&!!(tableLayout?.records.length||foldLayout.length)
     const previousLayout=layoutPair()
@@ -1005,13 +1032,13 @@ const blockHost:BlockControlsOwner={
       const folds=foldSpacing(md,aligned)
       const restored=restoreFoldSpacing(aligned,folds)
       if(restored!==aligned&&v.lute.Md2HTML(restored)!==v.lute.Md2HTML(aligned))return
-      if(restored!==md&&!(scope==='selected-fold'&&md===next&&proveSelectionFoldProjection(plan,restored,owner.render))&&
+      if(restored!==md&&!candidateAlias(md,restored)&&!(scope==='selected-fold'&&md===next&&proveSelectionFoldProjection(plan,restored,owner.render))&&
         !(plan.operation==='move'&&allowMarkdownConversion&&proveBlockMoveProjection(md,restored,owner.revision,owner.render)))return
       return {tables,folds,view:restored}
     }
     if(mode!=='sv'){
       if(formattedMove&&((!inline&&plan.operation!=='move'&&scope!=='selected-content'&&scope!=='selected-fold')||
-        seen!==prior&&!(plan.operation==='move'&&allowMarkdownConversion&&resolve(seen)===prior&&
+        seen!==prior&&!aliasInline&&!(plan.operation==='move'&&allowMarkdownConversion&&resolve(seen)===prior&&
           blockProjection(()=>proveBlockMoveProjection(prior,seen,owner.revision,owner.render)))||
         tableLayout&&!replayable(tableLayout,current.getValue(),tableNodes())))return false
       const projected=blockProjection(()=>{
@@ -1021,14 +1048,23 @@ const blockHost:BlockControlsOwner={
         const detached=inline||formattedMove?document.createElement('template').content.ownerDocument.createElement('div'):undefined
         if(detached)detached.innerHTML=html
         if(inline&&(!detached||!inline.verify(detached,true,false)))return
-        const md=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
+        const serialized=mode==='ir'?v.lute.VditorIRDOM2Md(html):v.lute.VditorDOM2Md(html)
+        // The pinned rich getMarkdown applies code160to32 *after* Lute;
+        // direct Lute serialization retains NBSP. Match the real view only
+        // inside this already witnessed alias path (never change raw source).
+        const md=aliasInline?selectionAliasViewMarkdown(serialized):serialized
         if(formattedMove)return moveLayout(next,md,Array.from(detached!.querySelectorAll('table')))?.view
         return md.replace(/\n+$/,'')+(prior.match(/\n+$/)?.[0]??'')
       })
       // Inline marks have no permission to normalize surrounding gaps, numbering,
       // checkboxes or any other source bytes. Restore verified table layout only.
-      if(inline&&(seen!==prior||projected!==next))return false
-      if(scope==='selected-fold'&&seen===prior&&projected!==undefined&&projected!==next&&proveSelectionFoldProjection(plan,projected,owner.render)){
+      if(inline&&(seen!==prior||projected!==next)){
+        if(!aliasInline||projected===undefined||projected===seen||projected!==next&&!candidateAlias(next,projected))return false
+        // Both alias endpoints are valid raw-source projections. Keep the
+        // source candidate unchanged; register the exact native undo views.
+        try{moveAlias=headingSourceAliases(seen,prior,projected,next)}catch{return false}
+        viewExpected=projected
+      }else if(scope==='selected-fold'&&seen===prior&&projected!==undefined&&projected!==next&&proveSelectionFoldProjection(plan,projected,owner.render)){
         // A split nested list may acquire a canonical blank separator. The
         // plan already covers that root; no surrounding Markdown is changed,
         // and a reopen can render the resulting persisted bytes directly.
@@ -1114,13 +1150,27 @@ function nativeOwnerCurrent(owner:NonNullable<ReturnType<typeof blockHost.sample
  return !!editor&&blockEditable()&&source===owner.source&&sourceRevision===owner.revision&&epoch===owner.epoch&&mode===owner.mode&&historyAuthority?.domain===owner.domain&&editor.vditor[mode]?.element===owner.pane
 }
 const selectionContext=installSelectionToolbar(root,{...blockHost,nativeOwnerCurrent,
+ index(node,model){
+  // Only the selection controller may use this extra positional witness;
+  // block drag/move and unrelated controls retain their original index rule.
+  const proof=selectionProjectionAlias(),pane=editor?.vditor[mode]?.element
+  if(proof&&pane&&node.parentElement===pane&&pane.children.length===model.blocks.length&&model.source===proof.raw&&model.revision===proof.revision){
+   const i=Array.prototype.indexOf.call(pane.children,node) as number,b=model.blocks[i],v=editor!.vditor.lute
+   if(b){
+    const projected=blockProjection(()=>mode==='ir'?v.VditorIRDOM2Md(node.outerHTML):v.VditorDOM2Md(node.outerHTML))
+    if(projected!==undefined&&proof.matchesRoot(i,model.source.slice(b.start,b.end),projected.replace(/\n+$/,'')))return i
+   }
+  }
+  return blockHost.index(node,model)
+ },
  exactInlineBase(owner){
   // Only explicit commands may change source. A known lossy opening alias (such
   // as lowercase checked tasks) cannot authorize subsequent rich mark edits.
-  return nativeOwnerCurrent(owner)&&(mode==='sv'||!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!openingReferenceGap&&
-   !(openingConversion?.original===source&&openingConversion.normalized!==source)&&
-   !Array.from(headingAliases).some(([v,raw])=>raw===source&&v!==source))
+  return nativeOwnerCurrent(owner)&&(mode==='sv'||!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!openingReferenceGap&&!referenceGapFailed&&
+   (!(openingConversion?.original===source&&openingConversion.normalized!==source)&&
+    !Array.from(headingAliases).some(([v,raw])=>raw===source&&v!==source)||!!selectionProjectionAlias()))
  },
+ exactAliasObserved(raw,observed){return raw===observed||!!selectionProjectionAlias()&&selectionAliasObserved(raw,observed)},
  gestureIdentity(){
   if(!editor||!blockEditable())return
   return {pane:editor.vditor[mode]!.element,mode,epoch,domain:historyAuthority!.domain}
@@ -1488,7 +1538,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   editor = new Vditor('editor', {
     mode, value: source, lang: 'zh_CN', i18n: window.VditorI18n, height: '100%', width: '100%', cache:{enable:false},
     cdn:'/offline', undoDelay: 90, placeholder:'开始编辑…',
-    toolbar: ['undo','redo','|','headings','bold','italic','strike','|','list','ordered-list','check',{...foldTool,click:()=>{if(editor && !blocked && !readOnly && !reading && !composing)folds.insert(editor,text,markup=>{
+    toolbar: ['undo','redo','|','headings','bold','italic','strike','|','list','ordered-list','check',{...foldTool,click:()=>{if(selectionContext.routeStructural('fold'))return;if(editor && !blocked && !readOnly && !reading && !composing)folds.insert(editor,text,markup=>{
       const v=editor!.vditor.lute
       return preserveFold(mode==='ir'?v.VditorIRDOM2Md(markup):v.VditorDOM2Md(markup))
     },flush)}},'quote',
@@ -1951,6 +2001,11 @@ function handleCrossFormatting(e:Event,command:string){
   return true
 }
 window.addEventListener('keydown',e=>{
+  // Vditor's existing ?L/?O bindings use Alt+L/O: use the exact same
+  // noncollapsed range proof as the toolbar, not a second list algorithm.
+  if(editor&&!e.isComposing&&e.keyCode!==229&&e.altKey&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&
+     (e.code==='KeyL'||e.code==='KeyO')&&e.target instanceof Node&&editor.vditor[mode]?.element.contains(e.target)&&
+     selectionContext.routeStructural(e.code==='KeyL'?'bullet':'ordered',e))return
   if(e.isComposing||e.keyCode===229||e.altKey||e.shiftKey||(!e.ctrlKey&&!e.metaKey)||!editor)return
   const command=({b:'bold',i:'italic',d:'strike',k:'link',g:'inline-code'} as Record<string,string>)[e.key.toLowerCase()]
   if(command&&e.target instanceof Node&&editor.vditor[mode]?.element.contains(e.target))handleCrossFormatting(e,command)
@@ -1958,6 +2013,9 @@ window.addEventListener('keydown',e=>{
 for(const activation of (navigator.userAgent.includes('iPhone')?['touchstart']:['click']))window.addEventListener(activation,e=>{
   const button=e.target instanceof Element?e.target.closest('#editor .vditor-toolbar button[data-type]'):null
   const command=button?.getAttribute('data-type')
+  if(command==='list'||command==='ordered-list'||command==='lmd-fold'){
+   if(selectionContext.routeStructural(command==='list'?'bullet':command==='ordered-list'?'ordered':'fold',e))return
+  }
   if(command&&['bold','italic','strike','quote','link','inline-code'].includes(command))handleCrossFormatting(e,command)
 },true)
 window.addEventListener('keydown',e=>{
