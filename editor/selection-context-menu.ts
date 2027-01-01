@@ -10,7 +10,8 @@ import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
 import {planWysInlineCode} from './inline-code-selection'
 import {placeSelectionPair,placeTypeMenu,type PopupRect} from './selection-obstacle'
 import {panelGuardRects} from './context-anchor'
-type Host=BlockControlsOwner&{serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
+type Identity={pane:HTMLElement;mode:Owner['mode'];epoch:number;domain:string}
+type Host=BlockControlsOwner&{gestureIdentity:()=>Identity|undefined;settleNative:(pane:HTMLElement,force:boolean,discard?:boolean)=>void;serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
 // DOM Range offsets count every childNode, not just elements. Chromium can
@@ -583,8 +584,16 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  document.body.append(toolbar,types,edgePalette,edgeNative)
  type Proof={live:Owner;model:BlockModel;pick:Pick;base:Conversion[];types?:Conversion[];window?:SelectionWindow;windowBase?:Conversion[]}
  let cache:{live:Owner;model:BlockModel|undefined;last?:Proof;inlineKey?:string;inlinePlans?:Map<RowAction,ReturnType<typeof planRowFormatting>>}|undefined,proof:Proof|undefined,viewOwner:Owner|undefined
- let enabled=true,selected:Selected|undefined,owner:Owner|undefined,timer=0,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
+ let enabled=true,selected:Selected|undefined,owner:Owner|undefined,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
+ let settledFrame=0,settledGeneration=0,cancelledKey:Identity|undefined
+ function cancelSettled(){settledGeneration++;cancelAnimationFrame(settledFrame);settledFrame=0}
  let refreshFrame=0,refreshTask=0,pendingRefresh:Selected|undefined,formatting=false
+ let initialProof=false,initialText:string|undefined,gesture:Identity|undefined,gestureGeneration=0
+ let inertPress:{pointer:number;button:HTMLButtonElement}|undefined
+ function sameGesture(id:Identity|undefined){
+  const live=host.gestureIdentity()
+  return !!id&&!!live&&live.epoch===id.epoch&&live.mode===id.mode&&live.domain===id.domain&&live.pane===id.pane
+ }
  // A settled gesture already flushed this exact source. A one-shot DOM
  // witness makes its native-command preflight reusable only until the
  // first edit, DOM replacement, attribute change or permission/revision
@@ -609,7 +618,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   stopWatching();return host.sample()
  }
  const buttons=new Map<string,HTMLButtonElement>()
- function cancelRefresh(){cancelAnimationFrame(refreshFrame);clearTimeout(refreshTask);refreshFrame=refreshTask=0;pendingRefresh=undefined}
+ function cancelRefresh(){cancelAnimationFrame(refreshFrame);clearTimeout(refreshTask);refreshFrame=refreshTask=0;pendingRefresh=undefined;initialProof=false;initialText=undefined;toolbar.removeAttribute('aria-busy')}
  let typeButton:HTMLButtonElement|undefined
  let frame=0
  // Cache only view geometry for the life of the gesture. A textarea mirror
@@ -690,8 +699,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
  function closeType(){const open=!types.hidden;propertyPanel?.removeAttribute('data-lmd-menu-deferred');toolbar.removeAttribute('data-lmd-menu-drilldown');owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false');if(open)scheduleLayout()}
- function close(){stopWatching();cancelRefresh();buttons.clear();forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';cancelAnimationFrame(timer);timer=0;pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
- function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
+ function close(){gestureGeneration++;gesture=undefined;inertPress=undefined;stopWatching();cancelRefresh();buttons.clear();forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
+ function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&(!gesture||sameGesture(gesture))&&belongs(s)&&(inUi(document.activeElement)||liveSelection(s))}
  function fresh(saved:Owner|undefined){
   if(!saved||!host.current())return false
   if(unchangedView(saved))return true
@@ -725,8 +734,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // for the real DOM mark; run source-dependent capability proofs in a later
  // task, not in the rAF immediately before painting the edit.
  function settleRefresh(){
-  const s=pendingRefresh;cancelRefresh()
-  if(s&&selected===s&&valid(s))show(s)
+  const s=pendingRefresh,first=initialProof,witness=initialText;cancelRefresh()
+  if(s&&selected===s&&valid(s))show(s,first,witness);else if(first)close()
  }
  function afterFormat(s:Selected){
   stopWatching();selected=s;proof=undefined;viewOwner=undefined;closeType();sourceLayout=undefined
@@ -793,7 +802,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function copy(){
   const s=selected
-  if(!valid(s)||!s){close();return}
+  if(!valid(s)||!s||!unchangedInitialSelection(s)){close();return}
   const w=retainSelection(s)
   close()
   if(!restore(s))return
@@ -807,7 +816,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function format(name:NativeFormat,adjusted?:Selected){
   const s=selected
-  if(!valid(s)||!s){close();return}
+  if(!valid(s)||!s||!unchangedInitialSelection(s)){close();return}
   const native=root.querySelector<HTMLButtonElement>('.vditor-toolbar button[data-type="'+name+'"]')
   const live=beforeNative(s,name)
   if(!live||live.pane!==s.pane||selected!==s||!valid(s)){close();return}
@@ -989,14 +998,73 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(visible){menuPosition();paintPairEdges()}else clearPair()
  }
  function scheduleLayout(){if(selected&&!frame)frame=requestAnimationFrame(layout)}
- function show(refresh?:Selected){
-  timer=0
+ // The first shell uses exactly the final controls and fixed dimensions.
+ // No AST parsing, source serialization or speculative structural command
+ // takes place before the final selection's first visible frame.
+ function button(label:string,icon:SelectionIcon,run:()=>void,available:boolean,container:HTMLElement){
+  let b=buttons.get(label)
+  if(!b){b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.append(glyph(icon));container.append(b);buttons.set(label,b)}
+  b.title=available?label:label+' · 此选区不适用';b.disabled=!available;b.onclick=()=>{if(!b!.disabled)run()};return b
+ }
+ function typeControl(current:string,pending=false){
+  const key=currentTypeIcons[current]??'mixed',caption=current==='正文'?'普通文本':current
+  typeButton=button('转换块类型',key,toggleTypes,!pending,toolbar);typeButton.className='lmd-selection-type-button'
+  if(pending)typeButton.title='转换块类型 · 正在检查选区'
+  if(typeButton.textContent!==caption){
+   const title=document.createElement('span');title.className='lmd-selection-type-label';title.textContent=caption
+   const icon=glyph(key);icon.classList.add('lmd-selection-type-icon')
+   const arrow=glyph('chevron');arrow.classList.add('lmd-selection-type-arrow')
+   typeButton.replaceChildren(icon,title,arrow)
+  }
+  typeButton.setAttribute('aria-haspopup','menu');typeButton.setAttribute('aria-expanded','false');typeButton.setAttribute('aria-controls',types.id)
+ }
+ function actionsGroup(){
+  const actions=document.createElement('div')
+  actions.className='lmd-selection-actions';actions.setAttribute('role','group');actions.setAttribute('aria-label','文字格式')
+  return actions
+ }
+ function simpleNative(s:Selected,id:Identity|undefined){
+  return id?.mode==='wysiwyg'&&'range' in s&&s.startNode===s.endNode&&s.startNode instanceof Text&&
+   s.endOffset-s.startOffset<=4096&&parent(s.startNode)?.closest('p')?.parentElement===s.pane
+ }
+ const chosenText=(s:Selected)=>'range' in s?selectedText(s.range):s.value.slice(s.start,s.end)
+ function unchangedInitialSelection(s:Selected){return !initialProof||initialText===chosenText(s)}
+ function firstPaint(s:Selected,pane:HTMLElement,witness:string){
+  const id=gesture
+  if(!id||!sameGesture(id))return close()
+  const current='range' in s&&topBlock(s,s.startNode)!==topBlock(s,s.endNode)?'多种块':blockName(s)
+  typeControl(current,true)
+  const actions=actionsGroup()
+  toolbar.append(actions);toolbar.setAttribute('aria-busy','true')
+  const direct=simpleNative(s,id)
+  for(const name of ['bold','italic','strike','link'] as const){
+   const available=!!direct&&nativeAvailable(s,name,id.mode)
+   const b=button(formatLabels[name],name,()=>format(name),available,actions);b.dataset.format=name
+   if(!available)b.title=formatLabels[name]+' · 正在检查选区'
+   if(name!=='link')b.setAttribute('aria-pressed',String(!!markAt(s,name)))
+  }
+  const code=button('转为行内代码','inline-code',()=>{},false,actions);code.dataset.convert='inline';code.title='正在检查选区'
+  code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
+  const clear=button('清除格式','clear',()=>{},false,actions);clear.dataset.quickConvert='clear';clear.title='正在检查选区'
+  for(const [name,label] of [['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const){
+   const b=button(label,typeGlyph[name],()=>{},false,actions);b.dataset.quickConvert=name;b.title='正在检查选区'
+  }
+  button('复制选中内容','copy',copy,true,actions).dataset.clipboard='copy'
+  toolbar.hidden=false;startGeometry(pane);layout()
+  if(selected!==s||!valid(s))return
+  pendingRefresh=s;initialProof=true;initialText=witness
+  // This rAF is in the *following* frame. Queue the proof as a task after
+  // that rAF, so the painted shell cannot be delayed by the full parse.
+  refreshFrame=requestAnimationFrame(()=>{refreshFrame=0;refreshTask=window.setTimeout(settleRefresh,0)})
+ }
+ function show(refresh?:Selected,fromShell=false,witness?:string){
   const pane=host.pane(),lastPoint=point
   if(!enabled||composing||!host.current()||!pane||!pane.contains(document.activeElement)&&!(refresh&&inUi(document.activeElement)))return close()
   const s=refresh??capture(pane)
-  if(!s||!('range' in s?selectedText(s.range):s.value.slice(s.start,s.end)).trim())return close()
+  const chosen=s?chosenText(s):''
+  if(!s||!chosen.trim()||fromShell&&witness!==chosen)return close()
   if(refresh){if(refresh!==selected||!valid(refresh)||toolbar.hidden)return close()}
-  else{if(selected&&valid(selected)&&liveSelection(selected)&&!toolbar.hidden)return;close();selected=s;point=lastPoint}
+  else{if(selected&&valid(selected)&&liveSelection(selected)&&!toolbar.hidden)return;close();selected=s;point=lastPoint;gesture=host.gestureIdentity();firstPaint(s,pane,chosen);return}
   // During a settled gesture a root may own both endpoints and several
   // list items. Do not serialize the same root once per label or control.
   const indices=new Map<Element,number|undefined>()
@@ -1006,24 +1074,11 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // Maintain a consistent, compact tool order even when some operations
   // do not apply. The current selection (not a stale toolbar icon) is the
   // authority for disabling controls.
-  const actions=(refresh&&toolbar.querySelector<HTMLDivElement>('.lmd-selection-actions'))||document.createElement('div')
-  actions.className='lmd-selection-actions';actions.setAttribute('role','group');actions.setAttribute('aria-label','文字格式')
-  const btn=(label:string,icon:SelectionIcon,run:()=>void,available=true,container:HTMLElement=actions)=>{
-   let b=buttons.get(label)
-   if(!b){b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.append(glyph(icon));container.append(b);buttons.set(label,b)}
-   b.title=available?label:label+' · 此选区不适用';b.disabled=!available;b.onclick=()=>{if(!b.disabled)run()};return b
-  }
+  const actions=toolbar.querySelector<HTMLDivElement>('.lmd-selection-actions')??actionsGroup()
+  const btn=(label:string,icon:SelectionIcon,run:()=>void,available=true,container:HTMLElement=actions)=>button(label,icon,run,available,container)
   const current=blockName(s,proof?.model,proof?.pick)
-  const key=currentTypeIcons[current]??'mixed',caption=current==='正文'?'普通文本':current
-  typeButton=btn('转换块类型',key,toggleTypes,true,toolbar);typeButton.className='lmd-selection-type-button'
-  if(!refresh||typeButton.textContent!==caption){
-   const title=document.createElement('span');title.className='lmd-selection-type-label';title.textContent=caption
-   const icon=glyph(key);icon.classList.add('lmd-selection-type-icon')
-   const arrow=glyph('chevron');arrow.classList.add('lmd-selection-type-arrow')
-   typeButton.replaceChildren(icon,title,arrow)
-  }
-  typeButton.setAttribute('aria-haspopup','menu');typeButton.setAttribute('aria-expanded','false');typeButton.setAttribute('aria-controls',types.id)
-  if(!refresh)toolbar.append(actions)
+  typeControl(current)
+  if(!actions.isConnected)toolbar.append(actions)
   const saved=cache
   let rowParts:ReturnType<typeof prepareInlineRows>,adjusted=s
   try{
@@ -1156,14 +1211,30 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   }
   btn('复制选中内容','copy',copy).dataset.clipboard='copy'
   toolbar.hidden=false
-  if(!refresh)startGeometry(pane);layout()
+  toolbar.removeAttribute('aria-busy')
+  // The first shell already installed geometry for these dimensions. Its
+  // proven action state changes no sizes; after-format still relayouts.
+  if(!fromShell)layout()
  }
- function schedule(p?:{x:number;y:number}){
-  if(!enabled||composing)return
-  cancelAnimationFrame(timer);point=p
-  // Pointerup/keyup precede the kernel's final selection update. Coalesce
-  // those events into one completed gesture, not every selectionchange.
-  timer=requestAnimationFrame(()=>show())
+ function schedule(p?:{x:number;y:number},force=false){
+  if(composing)return
+  const id=host.gestureIdentity()
+  if(!id)return
+  cancelSettled();point=p
+  const nativeGeneration=settledGeneration,generation=++gestureGeneration
+  // Native refresh is not a side effect of a palette being enabled or
+  // having nonempty text. A compact caret strip gets this same real
+  // gesture's frame even when the palette was closed in the interim.
+  settledFrame=requestAnimationFrame(()=>{
+   settledFrame=0
+   if(nativeGeneration!==settledGeneration||!sameGesture(id)||composing||!id.pane.contains(document.activeElement))return
+   host.settleNative(id.pane,force)
+   // Native auto-context-disabled and explicit property input logic settle
+   // in a microtask; don't pair the palette with a temporary native panel.
+   queueMicrotask(()=>{
+    if(nativeGeneration===settledGeneration&&generation===gestureGeneration&&sameGesture(id)&&enabled&&!composing)show()
+   })
+  })
  }
  // Closing on pointerdown must not move a native button out from under the
  // pointer before its real click fires. Hold only the visual translation,
@@ -1187,37 +1258,73 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   window.addEventListener('pointercancel',done,true);window.addEventListener('blur',done);window.addEventListener('pagehide',done)
  }
  document.addEventListener('pointerdown',e=>{
-  if(inUi(e.target))return
+  cancelledKey=undefined;inertPress=undefined;cancelSettled()
+  if(inUi(e.target)){
+   const b=e.target instanceof Element?e.target.closest<HTMLButtonElement>('button'):undefined
+   // Chromium suppresses the disabled button's mousedown, so our normal
+   // mousedown preventDefault never fires. Don't let a still-unproved
+   // control blur the editor before the deferred proof inspects it.
+   if(initialProof&&e.isPrimary&&e.button===0&&b?.disabled){
+    inertPress={pointer:e.pointerId,button:b};e.preventDefault()
+   }
+   return
+  }
   holdNativePress(e.target);close()
   const pane=host.pane()
   if(e.isPrimary&&e.button===0&&pane&&e.target instanceof Node&&pane.contains(e.target))pointerId=e.pointerId
  },true)
  document.addEventListener('pointerup',e=>{
+  if(inertPress?.pointer===e.pointerId){e.preventDefault();return}
   if(pointerId!==e.pointerId)return
   pointerId=undefined
-  if(e.button===0)schedule({x:e.clientX,y:e.clientY})
+  if(e.button===0&&e.isTrusted)schedule({x:e.clientX,y:e.clientY},true)
  },true)
- document.addEventListener('pointercancel',close,true)
+ // A click completes the native WYS handler that queued the 200ms callback.
+ // Coalesce with pointerup, including mouse drag ending on an ancestor.
+ root.addEventListener('click',e=>{
+  const pane=host.pane()
+  if(e.isTrusted&&e.button===0&&pane&&e.target instanceof Node&&pane.contains(e.target)&&!composing)
+   schedule({x:e.clientX,y:e.clientY},true)
+ })
+ const cancelGesture=()=>{cancelSettled();close()}
+ document.addEventListener('pointercancel',cancelGesture,true)
  // Deliberately no preventDefault or stopPropagation on right clicks.
- document.addEventListener('contextmenu',close,true)
+ document.addEventListener('contextmenu',cancelGesture,true)
  document.addEventListener('selectionchange',()=>{
   if(selected&&!inUi(document.activeElement)&&!liveSelection(selected))close()
  })
- root.addEventListener('compositionstart',()=>{composing=true;close()},true)
- root.addEventListener('compositionend',()=>{composing=false;close()},true)
- const onInput=()=>{if(!formatting)close()}
+ root.addEventListener('compositionstart',()=>{composing=true;cancelGesture()},true)
+ root.addEventListener('compositionend',()=>{composing=false;cancelGesture()},true)
+ const onInput=()=>{if(!formatting)cancelGesture()}
  root.addEventListener('beforeinput',onInput,true);root.addEventListener('input',onInput,true)
  document.addEventListener('focusin',e=>{if(!inUi(e.target)&&!(e.target instanceof Node&&host.pane()?.contains(e.target)))close()},true)
  const isSelectionKey=(e:KeyboardEvent)=>e.shiftKey&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)||(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'
  root.addEventListener('keyup',e=>{
   const pane=host.pane()
-  if(!e.isComposing&&e.keyCode!==229&&isSelectionKey(e)&&pane&&e.target instanceof Node&&pane.contains(e.target))schedule()
+  if(e.isTrusted&&!e.isComposing&&e.keyCode!==229&&isSelectionKey(e)&&pane&&e.target instanceof Node&&pane.contains(e.target))schedule(undefined,true)
  },true)
+ // Escape may precede the very first settled frame. Discard only that
+ // gesture's already queued native work, including its native keyup pass;
+ // do not change the ordinary typing/IME debounce or property Escape logic.
+ root.addEventListener('keyup',e=>{
+  if(!cancelledKey)return
+  const id=cancelledKey;cancelledKey=undefined
+  if((e.key==='Escape'||e.key==='ContextMenu'||e.key==='F10')&&sameGesture(id))host.settleNative(id.pane,false,true)
+ })
  document.addEventListener('keydown',e=>{
   if(e.isComposing||e.keyCode===229||composing)return
+  const dismiss=e.key==='Escape'||e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'
+  if(dismiss&&settledFrame){
+   const id=host.gestureIdentity()
+   if(id){host.settleNative(id.pane,false,true);cancelledKey=id}
+   cancelSettled()
+  }else if(!dismiss)cancelledKey=undefined
   if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){close();return}
   if(e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyF'&&selected&&!toolbar.style.visibility&&valid(selected)){
-   e.preventDefault();e.stopPropagation();(toolbar.querySelector('button') as HTMLButtonElement)?.focus({preventScroll:true});return
+   e.preventDefault();e.stopPropagation()
+   if(pendingRefresh)settleRefresh()
+   if(valid(selected)&&!toolbar.hidden)toolbar.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})
+   return
   }
   if(toolbar.hidden)return
   if(['Alt','Shift','Control','Meta','AltGraph'].includes(e.key))return
@@ -1260,9 +1367,15 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // the previous revision's closures. Simple same-text native marks already
  // recheck selection, authority and Vditor command safety on this click.
  toolbar.addEventListener('click',e=>{
+  const b=e.target instanceof Element?e.target.closest<HTMLButtonElement>('button'):null
+  // A disabled press remains a no-op even if its capability becomes
+  // available between pointerdown and the eventual click.
+  if(e.detail>0&&inertPress?.button===b){inertPress=undefined;e.preventDefault();e.stopImmediatePropagation();return}
   if(!pendingRefresh)return
-  const s=selected,b=e.target instanceof Element?e.target.closest<HTMLButtonElement>('button'):null
+  const s=selected
   const name=b?.dataset.format
+  if(b?.dataset.clipboard==='copy')return
+  if(initialProof&&b?.disabled){e.stopImmediatePropagation();return}
   if(s&&'range' in s&&s.startNode===s.endNode&&s.startNode instanceof Text&&
     parent(s.startNode)?.closest('p')?.parentElement===s.pane&&
     (name==='bold'||name==='italic'||name==='strike')){
@@ -1271,7 +1384,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   settleRefresh()
  },true)
  for(const el of [toolbar,types])el.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()})
- window.addEventListener('resize',scheduleLayout);window.addEventListener('localmd:document-layout',scheduleLayout);window.addEventListener('blur',close);window.addEventListener('pagehide',()=>{cache=undefined;close()})
+ window.addEventListener('resize',scheduleLayout);window.addEventListener('localmd:document-layout',scheduleLayout);window.addEventListener('blur',cancelGesture);window.addEventListener('pagehide',()=>{cache=undefined;cancelGesture()})
  window.addEventListener('scroll',e=>{if(!inUi(e.target))scheduleLayout()},{capture:true,passive:true})
- return {close,invalidate(){cache=undefined;close()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
+ return {close:cancelGesture,invalidate(){cache=undefined;cancelGesture()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
 }

@@ -58,7 +58,7 @@ try{
   const md='Alpha beta Gamma\n\nAlpha beta Gamma',t=await mount(mode,md)
   // Repeated label in a different paragraph is a negative control.
   await selectPart(mode,t.pane,'p',1,6,10,true,'Alpha beta Gamma\n\n'.length)
-  await t.bar.waitFor();assert.equal((await selected(t.pane)).text,'beta')
+  await t.bar.waitFor();await t.bar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'});assert.equal((await selected(t.pane)).text,'beta')
   const bold='Alpha beta Gamma\n\nAlpha **beta** Gamma',italic='Alpha beta Gamma\n\nAlpha ***beta*** Gamma',strike='Alpha beta Gamma\n\nAlpha ***~~beta~~*** Gamma'
   await action(t,'[data-format=bold]',bold,'beta',true)
   await action(t,'[data-format=italic]',italic,'beta',true)
@@ -69,13 +69,13 @@ try{
   await p.keyboard.press('Control+y');await waitValue(strike)
   count++;console.log('PASS',mode,'consecutive bold/italic/strike, repeated label, backwards selection, outside click, undo redo')
   const q=await mount(mode,'Alpha beta Gamma')
-  await selectPart(mode,q.pane,'p',0,6,10,false);await q.bar.waitFor()
+  await selectPart(mode,q.pane,'p',0,6,10,false);await q.bar.waitFor();await q.bar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'})
   await action(q,'[data-format=bold]','Alpha **beta** Gamma','beta',false)
   await action(q,'[data-quick-convert=clear]','Alpha beta Gamma','beta',false)
   await action(q,'[data-format=italic]','Alpha *beta* Gamma','beta',false)
   count++;console.log('PASS',mode,'clear-format remains open and permits another mark')
   const r=await mount(mode,'Hello')
-  await selectPart(mode,r.pane,'p',0,0,5,false);await r.bar.waitFor()
+  await selectPart(mode,r.pane,'p',0,0,5,false);await r.bar.waitFor();await r.bar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'})
   // The source proof may select literal Markdown syntax, but the command
   // must retain the exact original label and do no additional writes.
   await r.bar.locator('[data-quick-convert=bullet]').click();await waitValue('- Hello')
@@ -92,7 +92,7 @@ try{
    const b=r.getBoundingClientRect();return [b.x,b.y+b.height/2]
   },end)
   await p.mouse.move(...await point(0,false));await p.mouse.down();await p.mouse.move(...await point(1,true),{steps:8});await p.mouse.up()
-  await t.bar.waitFor()
+  await t.bar.waitFor();await t.bar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'})
   await action(t,'[data-format=bold]','- **Alpha**\n- **Beta**\n- Tail','AlphaBeta',false)
   await action(t,'[data-format=italic]','- ***Alpha***\n- ***Beta***\n- Tail','AlphaBeta',false)
   count++;console.log('PASS',mode,'segmented list marks retain selection across source transaction')

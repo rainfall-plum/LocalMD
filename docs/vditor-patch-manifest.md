@@ -5,7 +5,7 @@
 本轮以隔离候选 `181cedcafab0118a1d961c6d76a139727c37423c` 的 Vditor 清单及 `74ff0ec4bd22e350c57404bdf03af03291d844f4` 独立 DMP 补丁的锁定实现为准。没有替换 Markdown 解析器、重写原生历史或移除正常功能。共同编辑层负责意图、权限、结构证明与动作计划；保留必须在原生生命周期、DOM/选区、序列化或离线加载位置执行的接缝。公开 API 在现有版本中未能证明这些接缝的等价性，**不以猜测的等价性删除补丁**。
 
 - 锁定 `vditor@4.0.1`（package-lock）。机器清单：`editor/vditor-patch-manifest.mjs`，路径相对 `vditor/src/`。
-- 机器统计：**42 个实际改写模块、96 次文本/范围断言、16 个整模块替换**。每个模块在构建图中必须恰好出现一次；未知、遗漏、重复、上游源码摘要或检查数漂移均停止构建。摘要仅折叠 CRLF 为 LF，不忽略空格或注释。
+- 机器统计：**43 个实际改写模块、102 次文本/范围断言、16 个整模块替换**。每个模块在构建图中必须恰好出现一次；未知、遗漏、重复、上游源码摘要或检查数漂移均停止构建。摘要仅折叠 CRLF 为 LF，不忽略空格或注释。
 - 检查数是实际 `expect` 次数，不是浏览器测试数。每次 `edit(...).replace(...)` 在当次待替换文本上检查锚点，默认 1 个匹配；表格两个上下箭头明确允许 2 处。范围替换同时检查边界。检查数 0 仍校验整个上游文件及构建图位置。
 - 下表逐模块明确去留与验证入口；测试名位于 `tests/`（浏览器测试省略 `.browser.mjs`）。这是变更后的必跑回归建议，不把历史结果当成本提交实测。机器清单与文档逐项、总数由 `tests/vditor-build-guards.test.mjs` 校验。
 
@@ -17,6 +17,7 @@
 | `ts/constants.ts` | 1 | CDN 路径本地化 | 保留：离线/CSP 防线，不允许外部 CDN 回退 | editor 构建、diagram-fallback |
 | `ts/hint/index.ts` | 3 | 浮层位置、IR 语言选毕焦点 | 保留：原生完成菜单与定位接缝；定位逻辑已独立 | manual-code-tag、code-rules |
 | `ts/ir/expandMarker.ts` | 1 | 原生反向选区保真 | 保留：marker 展开前的选区身份不能由事后修改推断 | code-paste-fidelity |
+| `ts/ir/highlightToolbarIR.ts` | 3 | 已完成的真实选区提前兑现原生工具栏刷新 | 保留：消费原先的 200ms 回调，普通键入与 IME 的 debounce 不变；将真正的原生可用性先于选区能力证明 | selection-conversions、selection-first-paint、selection-deferred-ready |
 | `ts/ir/index.ts` | 1 | 任务项复制保留必要空白 | 保留：在原生 clipboard 序列化出口调用共同 localTrimTaskClipboard | empty-task-preservation、clipboard-command-contract |
 | `ts/ir/input.ts` | 1 | 重建同一表格的原文身份 | 保留：实际 DOM 替换前后身份传递 | table-edit-fidelity |
 | `ts/ir/process.ts` | 3 | IR 原生历史快照取消/调度/提交 | 保留：原生时间线接缝必须成组，状态逻辑由 native-history 适配 | first-edit-undo、rapid-editor-undo、s5-history-release-gate.mjs |
@@ -48,7 +49,7 @@
 | `ts/util/fixBrowserBehavior.ts` | 18 | 列表移动/退级/Shift+Enter、空任务、表格对齐、表格/代码 Tab、选区保护 | 保留接缝：列表、代码、表格判断已拆至共同模块及 list-keyboard-adapter；实际 DOM 提交由严格 guard 的 native 接缝负责。以后仅在真实后续生命周期等价时缩小注入 | smart-lists、nested-list-settings、table-keyboard、smart-code-table、empty-task-tab-contract |
 | `ts/util/processCode.ts` | 1 | 本地 PlantUML/puml 标签别名 | 保留：统一现有分支，不能引入新 renderer | diagram-fallback |
 | `ts/wysiwyg/afterRenderEvent.ts` | 3 | WYS 原生历史快照取消/调度/提交 | 保留：须同 native-history 调度合同成组 | first-edit-undo、rapid-editor-undo、s5-history-release-gate.mjs |
-| `ts/wysiwyg/highlightToolbarWYSIWYG.ts` | 8 | 持久图片地址、选中面板、语言/表格上下文、历史提交、非空表格维度缩小保护 | 保留：原生控件初始化时绑定共同 geometry/选择策略；非空缩小在原生数字输入更新前拒绝，显式逐行/列删除仍归原生；checkbox 避碰属于本地 context-anchor | image-cross-feature、manual-code-tag、table-keyboard、task-action-strip、frontend-unified-report QA-011 |
+| `ts/wysiwyg/highlightToolbarWYSIWYG.ts` | 11 | 真实已完成选区提前消费原生刷新、持久图片地址、选中面板、语言/表格上下文、历史提交、非空表格维度缩小保护 | 保留：原生控件初始化时绑定共同 geometry/选择策略；非空缩小在原生数字输入更新前拒绝，显式逐行/列删除仍归原生；checkbox 避碰属于本地 context-anchor | image-cross-feature、manual-code-tag、table-keyboard、task-action-strip、frontend-unified-report QA-011 |
 | `ts/wysiwyg/toolbarEvent.ts` | 3 | 已有链接属性、链接标签纯文本、行内代码选区保护 | 完整可证明的字面反引号段落安全转换；无法证明的选区保留原文、提示而非抛出 Range 异常 | link-travel-properties、inline-code-selection、frontend-unified-report QA-018/021 |
 | `ts/wysiwyg/index.ts` | 2 | 行内代码 copy 仅选中字符、任务项复制保留空白 | 保留：真实 copy/cut handler 内部序列化接缝；任务空白处理调用共同 helper | code-paste-fidelity、empty-task-preservation、clipboard-command-contract |
 | `ts/wysiwyg/input.ts` | 1 | 真实输入围栏起始行 | 保留：使用共同 plainFenceOpener，需在原生输入时机拦截 | code-rules |

@@ -34,6 +34,7 @@ try{
     },{mode,md,allow})
     await page.waitForFunction(()=>window.fixture.events.includes('ready'))
   }
+ const settled=()=>frame.locator('.lmd-selection-toolbar:visible:not([aria-busy=true])').waitFor({state:'visible'})
  const toolbar=frame.getByRole('toolbar',{name:'选区编辑工具栏'}),menu=frame.getByRole('menu',{name:'转换选中内容'})
  const getPane=mode=>frame.locator(mode==='sv'?'.vditor-sv textarea:visible,textarea.vditor-sv:visible':'.vditor-'+mode+' > .vditor-reset:visible')
  async function textPoint(loc,end,offset){
@@ -67,7 +68,7 @@ try{
   await execute(cmd)
  }
  async function execute(cmd){
-  await toolbar.waitFor({state:'visible'})
+  await toolbar.waitFor({state:'visible'});await settled()
   if(cmd==='inline')await toolbar.locator('[data-convert="inline"]').click()
   else{
    await toolbar.getByRole('button',{name:'转换块类型'}).click()
@@ -89,7 +90,7 @@ try{
    if(mode==='sv'){await pane.focus();await page.keyboard.press('Control+a')}
    else if(id==='clear'&&mode==='ir'){await pane.locator('p').first().click();await page.keyboard.press('Home');await page.keyboard.press('Shift+End')}
    else await openSelection(pane.locator('p').first(),pane.locator('p').first())
-   await toolbar.waitFor({state:'visible'})
+   await toolbar.waitFor({state:'visible'});await settled()
    const layout=await toolbar.locator('.lmd-selection-actions button').evaluateAll(bs=>bs.map(b=>{const r=b.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}))
    assert.equal(layout.length,10)
    assert.ok(layout.slice(0,5).every(x=>x[1]===layout[0][1])&&layout.slice(5).every(x=>x[1]===layout[5][1])&&layout[5][1]>layout[0][1])
@@ -142,12 +143,12 @@ try{
   console.log('PASS',++count,mode,'wrap list with unrelated noncanonical GFM table, byte-exact undo/redo')
   md='- Parent\n  - Child\n- Outside'
   await mount(mode,md);await openSelection(pane.locator('li').nth(1),pane.locator('li').last())
-  await toolbar.waitFor({state:'visible'});await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'});assert.ok(await menu.locator('[data-convert="fold"]').isDisabled());assert.equal(await value(),md)
+  await toolbar.waitFor({state:'visible'});await settled();await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'});assert.ok(await menu.locator('[data-convert="fold"]').isDisabled());assert.equal(await value(),md)
   await page.keyboard.press('Escape')
   console.log('PASS',++count,mode,'unselected parent not absorbed in cross-branch fold')
   md='Alpha Beta'
   await mount(mode,md);row=pane.locator('p').first()
-  await openSelection(row,row);await toolbar.waitFor({state:'visible'})
+  await openSelection(row,row);await toolbar.waitFor({state:'visible'});await settled()
   await send({type:'state',mode,readOnly:true,history:{domain:'qa-block-'+mode,seq:2,editable:false,requestFloor:0}})
   await toolbar.waitFor({state:'hidden'});await openSelection(row,row,undefined,undefined,'glyph',false,false);await page.waitForTimeout(180);assert.equal(await toolbar.isVisible(),false);assert.equal(await value(),md)
   console.log('PASS',++count,mode,'lost authority closes open menu; read-only text cannot be transformed')
@@ -184,7 +185,7 @@ try{
   const pane=getPane(mode),md='| A | B |\n| --- | --- |\n| Alpha | Beta |'
   await mount(mode,md);const cell=pane.locator('td').first()
   await openSelection(cell,cell)
-  await toolbar.waitFor({state:'visible'});await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'});assert.equal(await menu.locator('button:not(:disabled)').count(),0)
+  await toolbar.waitFor({state:'visible'});await settled();await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'});assert.equal(await menu.locator('button:not(:disabled)').count(),0)
   await toolbar.getByRole('button',{name:'转换块类型'}).click()
   await toolbar.locator('[data-clipboard="copy"]').click()
   await page.evaluate(()=>{let el=document.querySelector('textarea#qa-clipboard');if(!el){el=document.createElement('textarea');el.id='qa-clipboard';document.body.append(el)}el.value='';el.focus()})
@@ -194,12 +195,12 @@ try{
   console.log('PASS',++count,mode,'single table-cell text offers native formatting/copy but no unsafe block transformation')
   await mount(mode,'Alpha Beta Gamma')
   const p=pane.locator('p').first()
-  await openSelection(p,p,6,10);await toolbar.waitFor({state:'visible'})
+  await openSelection(p,p,6,10);await toolbar.waitFor({state:'visible'});await settled()
   assert.equal(await value(),'Alpha Beta Gamma')
   await page.keyboard.press('Control+x');await match('Alpha  Gamma')
   await page.keyboard.press('Control+z');await match('Alpha Beta Gamma')
   // Paste continues via the browser/native editor, not a fabricated event.
-  await openSelection(p,p,0,5);await toolbar.waitFor({state:'visible'})
+  await openSelection(p,p,0,5);await toolbar.waitFor({state:'visible'});await settled()
   await page.keyboard.press('Control+v');await match('Beta Beta Gamma')
   console.log('PASS',++count,mode,'native cut/undo and paste shortcuts while selection toolbar is open')
  }
@@ -208,7 +209,7 @@ try{
   await mount(mode,md)
   const a=await textPoint(pane.locator('p').first(),false,0),b=await textPoint(pane.locator('p').first(),true,5)
   await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:10});await page.mouse.up()
-  await toolbar.waitFor({state:'visible'})
+  await toolbar.waitFor({state:'visible'});await settled()
   const inner=page.frames()[1]
   await inner.evaluate(()=>{window.qaContextPrevented=[];document.addEventListener('contextmenu',e=>window.qaContextPrevented.push(e.defaultPrevented))})
   await page.mouse.click(a.x+2,a.y,{button:'right'})
@@ -245,7 +246,7 @@ try{
     for(let i=0;i<start;i++)await page.keyboard.press('ArrowRight')
     await page.keyboard.down('Shift');for(let i=start;i<end;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
    }else await openSelection(pane.locator('p').first(),pane.locator('p').first(),start,end)
-   await toolbar.waitFor({state:'visible'})
+   await toolbar.waitFor({state:'visible'});await settled()
    assert.equal(await pane.evaluate(el=>document.activeElement===el),true,'automatic toolbar must not steal focus')
   }
   for(const [cmd,marker] of [['bold','**'],['italic','*'],['strike','~~']]){
@@ -268,7 +269,7 @@ try{
    const ib=await page.locator('iframe').boundingBox()
    await page.mouse.move(ib.x+point.x,ib.y+point.y);await page.mouse.down();await page.mouse.move(ib.x+point.right,ib.y+point.y,{steps:8});await page.mouse.up()
   }
-  await toolbar.waitFor({state:'visible'});await toolbar.locator('[data-convert="inline"]').click()
+  await toolbar.waitFor({state:'visible'});await settled();await toolbar.locator('[data-convert="inline"]').click()
   await checkUndo(mixed,'Alpha **strong** '+String.fromCharCode(96)+'Beta'+String.fromCharCode(96))
   console.log('PASS',++count,mode,'native inline code preserves adjacent bold text')
   const md='Alpha Beta\n\nGamma Delta'
@@ -278,7 +279,7 @@ try{
     for(let i=0;i<6;i++)await page.keyboard.press('ArrowRight')
     await page.keyboard.down('Shift');for(let i=0;i<11;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
    }else{await mount(mode,md);await openSelection(pane.locator('p').first(),pane.locator('p').last(),6,5)}
-   await toolbar.waitFor({state:'visible'});await toolbar.locator('[data-format="'+cmd+'"]').click()
+   await toolbar.waitFor({state:'visible'});await settled();await toolbar.locator('[data-format="'+cmd+'"]').click()
    await checkUndo(md,'Alpha '+marker+'Beta'+marker+'\n\n'+marker+'Gamma'+marker+' Delta')
    console.log('PASS',++count,mode,'native',cmd,'partial cross-paragraph selection')
   }
@@ -309,7 +310,7 @@ try{
  for(const mode of ['wysiwyg','ir']){
   const pane=getPane(mode),md='Alpha Beta\n\nGamma Delta'
   await mount(mode,md);await openSelection(pane.locator('p').first(),pane.locator('p').last(),6,5)
-  await toolbar.waitFor({state:'visible'})
+  await toolbar.waitFor({state:'visible'});await settled()
   assert.ok(await toolbar.locator('[data-convert="inline"]').isDisabled())
   assert.ok(await toolbar.locator('[data-format="link"]').isDisabled())
   const disabled=await toolbar.locator('[data-convert="inline"]').boundingBox()
@@ -343,7 +344,7 @@ try{
     }else{
      await openSelection(pane.locator('li').nth(first),pane.locator('li').nth(last),from,to)
     }
-    await toolbar.waitFor({state:'visible'})
+    await toolbar.waitFor({state:'visible'});await settled()
    }
    for(const [name,marker] of [['bold','**'],['italic','*'],['strike','~~']]){
     const md=make(['Alpha','Beta','Tail']);await mount(mode,md)
@@ -358,7 +359,7 @@ try{
     // Entering an IR emphasis node reveals its source markers and changes the
     // old coordinate. Select the now-settled rendered line using real keys.
     await pane.locator('li').nth(1).click();await page.keyboard.press('Home');await page.keyboard.press('Shift+End')
-    await toolbar.waitFor({state:'visible'})
+    await toolbar.waitFor({state:'visible'});await settled()
    }else await selectRows(1,1,marked)
    const clear=toolbar.locator('[data-quick-convert="clear"]');assert.ok(await clear.isEnabled(),mode+' '+family+' marked row clear')
    await clear.click();await checkUndo(marked,make(['Before','Marked','After']));count++
@@ -366,12 +367,12 @@ try{
    await mount(mode,plain)
    if(mode==='sv'){
     await pane.focus();await page.keyboard.press('Control+Home');await page.keyboard.press('ArrowDown');await page.keyboard.press('Home')
-    await page.keyboard.press('Shift+ArrowDown');await toolbar.waitFor({state:'visible'})
+    await page.keyboard.press('Shift+ArrowDown');await toolbar.waitFor({state:'visible'});await settled()
     assert.equal(await pane.evaluate(p=>p.value.slice(p.selectionStart,p.selectionEnd)),tokens[1]+'Middle\n')
    }else{
     const point=await textPoint(pane.locator('li').nth(1),false,2)
     await page.mouse.click(point.x,point.y,{clickCount:3})
-    await toolbar.waitFor({state:'visible'})
+    await toolbar.waitFor({state:'visible'});await settled()
     assert.equal((await pane.evaluate(()=>getSelection().toString())).trim(),'Middle','native full-row selection')
    }
    assert.ok(await toolbar.locator('[data-format="link"]').isEnabled(),mode+' '+family+' row link')
@@ -407,7 +408,7 @@ try{
   }else{
    await page.keyboard.down('Shift');for(let i=0;i<5;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
   }
-  await toolbar.waitFor({state:'visible'})
+  await toolbar.waitFor({state:'visible'});await settled()
   assert.equal(await pane.evaluate(el=>document.activeElement===el),true)
   await page.keyboard.press('Alt+Shift+F')
   assert.equal(await toolbar.evaluate(el=>el.contains(document.activeElement)),true)
@@ -418,15 +419,15 @@ try{
   else await openSelection(pane.locator('p').first(),pane.locator('p').first())
   await page.waitForTimeout(170);assert.equal(await toolbar.isVisible(),false)
   await send({type:'selectionToolbar',enabled:true})
-  await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'})
+  await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'});await settled()
   // Resizing now repositions a retained visible selection instead of closing it.
   const chosen=()=>pane.evaluate(el=>el instanceof HTMLTextAreaElement?el.value.slice(el.selectionStart,el.selectionEnd):getSelection().toString())
   const original=await chosen()
   const fits=el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5}
-  await page.setViewportSize({width:320,height:520});await toolbar.waitFor({state:'visible'})
+  await page.setViewportSize({width:320,height:520});await toolbar.waitFor({state:'visible'});await settled()
   await page.frames()[1].evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
   assert.equal(await toolbar.evaluate(fits),true);assert.equal(await chosen(),original);assert.equal(await value(),md)
-  await page.keyboard.press('Control+Home');await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'})
+  await page.keyboard.press('Control+Home');await page.keyboard.press('Control+a');await toolbar.waitFor({state:'visible'});await settled()
   assert.equal(await toolbar.evaluate(fits),true)
   await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
   assert.equal(await menu.evaluate(fits),true)
@@ -443,7 +444,7 @@ try{
    await pane.focus();await page.keyboard.press('Control+Home')
    await page.keyboard.down('Shift');for(let i=0;i<5;i++)await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift')
   }else await openSelection(pane.locator('p').first(),pane.locator('p').first(),6,10)
-  await toolbar.waitFor({state:'visible'})
+  await toolbar.waitFor({state:'visible'});await settled()
   const layout=await toolbar.evaluate(el=>{
    const r=el.getBoundingClientRect(),row=el.querySelector('.lmd-selection-type-button').getBoundingClientRect()
    const buttons=[...el.querySelectorAll('.lmd-selection-actions button')].map(b=>{const q=b.getBoundingClientRect();return {x:q.left,y:q.top,w:q.width,h:q.height}})
@@ -473,7 +474,7 @@ try{
   await mount(mode,md);await page.setViewportSize({width:320,height:520})
   if(mode==='sv'){await pane.focus();await page.keyboard.press('Control+a')}
   else await openSelection(pane.locator('p').first(),pane.locator('p').first(),0,5)
-  await toolbar.waitFor({state:'visible'})
+  await toolbar.waitFor({state:'visible'});await settled()
   // Observe the two actual rendered boxes together; independently reading
   // boundingBox() can mix a pre-resize layout with a later frame.
   await toolbar.evaluate(t=>{
@@ -511,15 +512,15 @@ try{
    const r=getSelection().getRangeAt(0).getBoundingClientRect(),b=el.getBoundingClientRect()
    return {side:el.dataset.side,x:b.left,y:b.top,dx:b.left-r.right,dy:b.top-r.bottom,topDelta:b.top-r.top}
   })
-  await openSelection(first,first,0,5);await toolbar.waitFor({state:'visible'})
+  await openSelection(first,first,0,5);await toolbar.waitFor({state:'visible'});await settled()
   const forward=await measure()
   assert.equal(forward.side,'below');assert.ok(Math.abs(forward.dx-16)<=1&&Math.abs(forward.dy-14)<=1)
   await page.keyboard.press('Escape');await page.mouse.click(...Object.values(await textPoint(last,false,0)))
-  await openSelection(first,first,0,5,'glyph',true);await toolbar.waitFor({state:'visible'})
+  await openSelection(first,first,0,5,'glyph',true);await toolbar.waitFor({state:'visible'});await settled()
   const backward=await measure()
   assert.ok(Math.abs(backward.x-forward.x)<=1&&Math.abs(backward.y-forward.y)<=1)
   await page.keyboard.press('Escape');await page.mouse.click(...Object.values(await textPoint(last,false,0)))
-  await openSelection(first,last,0,20);await toolbar.waitFor({state:'visible'})
+  await openSelection(first,last,0,20);await toolbar.waitFor({state:'visible'});await settled()
   const multi=await measure()
   assert.equal(multi.side,'right');assert.ok(multi.dx>=15&&multi.topDelta<=1,mode+' '+JSON.stringify(multi))
   assert.equal(await value(),md)
@@ -529,7 +530,7 @@ try{
  await page.setViewportSize({width:640,height:600})
  await mount('wysiwyg','Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu')
  const pane=getPane('wysiwyg'),row=pane.locator('p').first()
- await openSelection(row,row,48,54);await toolbar.waitFor({state:'visible'})
+ await openSelection(row,row,48,54);await toolbar.waitFor({state:'visible'});await settled()
  await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
  const pbox=await toolbar.boundingBox(),mbox=await menu.boundingBox(),side=await menu.getAttribute('data-side')
  assert.equal(side,'left');assert.ok(mbox.x+mbox.width<=pbox.x-4)
@@ -539,7 +540,7 @@ try{
  await mount('wysiwyg','Alpha **Beta** Gamma')
  await send({type:'appearance',theme:'dark',toolbar:'compact'})
  await openSelection(getPane('wysiwyg').locator('strong'),getPane('wysiwyg').locator('strong'))
- await toolbar.waitFor({state:'visible'})
+ await toolbar.waitFor({state:'visible'});await settled()
  const bold=toolbar.locator('[data-format="bold"]')
  assert.equal(await bold.getAttribute('aria-pressed'),'true')
  assert.equal(await bold.evaluate(el=>getComputedStyle(el).color),'rgb(125, 186, 255)')

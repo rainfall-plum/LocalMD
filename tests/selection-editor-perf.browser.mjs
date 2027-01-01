@@ -67,7 +67,7 @@ try{
   const select=async()=>{
    if(point){await p.mouse.click(...point);await p.mouse.dblclick(...point)}else{
     await pane.focus();await p.keyboard.press('Control+Home');await p.keyboard.press('Control+Shift+ArrowRight')
-   }await bar.waitFor()
+   }await bar.waitFor();await bar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'})
   }
   const phase=async(name,fn)=>{await reset();const t=performance.now();await fn();report.phases[name]={...await take(),wallMs:+(performance.now()-t).toFixed(1)}}
   await phase('coldSelection',select)

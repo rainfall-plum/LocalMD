@@ -67,6 +67,8 @@ const bridge = window as Window & typeof globalThis & {
   localRestoreTableHistory?: (pane:HTMLElement)=>void
   localTableReplacement?: (old:Element,replacement:Element)=>void
   localFitSuggestion?: typeof fitSuggestion
+  localSettleWysToolbar?: (owner:Vditor['vditor'],allowMissing:boolean,discardOnly?:boolean)=>void
+  localSettleIRToolbar?: (owner:Vditor['vditor'],allowMissing:boolean,discardOnly?:boolean)=>void
   localContextPanel?: typeof annotateContextPanel
   localPreserveSelectedImagePanel?: typeof preserveSelectedImagePanel
   localLute?: (lute: LuteMethods) => LuteMethods
@@ -1078,6 +1080,30 @@ function nativeOwnerCurrent(owner:NonNullable<ReturnType<typeof blockHost.sample
  return !!editor&&blockEditable()&&source===owner.source&&sourceRevision===owner.revision&&epoch===owner.epoch&&mode===owner.mode&&historyAuthority?.domain===owner.domain&&editor.vditor[mode]?.element===owner.pane
 }
 const selectionContext=installSelectionToolbar(root,{...blockHost,nativeOwnerCurrent,
+ gestureIdentity(){
+  if(!editor||!blockEditable())return
+  return {pane:editor.vditor[mode]!.element,mode,epoch,domain:historyAuthority!.domain}
+ },
+ settleNative(pane,force,discard=false){
+  if(!editor||!blockEditable()||mode==='sv'||editor.vditor[mode]?.element!==pane)return
+  const settle=mode==='wysiwyg'?bridge.localSettleWysToolbar:bridge.localSettleIRToolbar
+  if(discard){settle?.(editor.vditor,false,true);return}
+  if(!pane.isContentEditable||!pane.contains(document.activeElement))return
+  const selection=document.getSelection()
+  if(selection?.rangeCount!==1)return
+  const range=selection.getRangeAt(0)
+  if(!pane.contains(range.commonAncestorContainer))return
+  const target=range.startContainer instanceof Element?range.startContainer:range.startContainer.parentElement
+  // A plain caret click consumes only an already queued compact-strip
+  // refresh. Never manufacture another link/image/properties operation.
+  if(range.collapsed){
+    const block=target?.closest('p,li,blockquote')
+    const special=target?.closest('a,img,input,pre,code,h1,h2,h3,h4,h5,h6,table,.vditor-wysiwyg__block,[contenteditable=false],[data-type="link-ref"],[data-type="footnotes-ref"],[data-type="footnotes-block"],.vditor-toc')
+    // Ancestors *outside* the editable pane are not its selected content.
+    if(mode==='ir'||!block||!pane.contains(block)||special&&special!==pane&&pane.contains(special))return
+  }
+  settle?.(editor.vditor,force&&!range.collapsed)
+ },
  serializeInlineProbe(html){
   if(!editor||mode==='sv'||!blockEditable())return
   const lute=editor.vditor.lute

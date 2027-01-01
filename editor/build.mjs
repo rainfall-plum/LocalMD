@@ -585,6 +585,25 @@ const offline = {
         ].join('\n')
         return result('import {planWysInlineCode} from "localmd:inline-code-selection";\n'+edit(original.replace(/\r\n/g,'\n')).replace("let commandName = actionBtn.getAttribute(\"data-type\");","let commandName = actionBtn.getAttribute(\"data-type\");\n    // A caret inside a real existing link edits that link. Never insert an\n    // empty nested anchor or run unlink at a collapsed caret.\n    if(commandName===\"link\"&&range.collapsed){\n        const start=range.startContainer instanceof Element?range.startContainer:range.startContainer.parentElement;\n        const link=start?.closest(\"a[href]\");\n        if(link instanceof HTMLAnchorElement&&vditor.wysiwyg.element.contains(link)){\n            genAPopover(vditor,link,range);\n            vditor.wysiwyg.popover.querySelectorAll(\"input\")[1]?.focus();\n            return;\n        }\n    }").replace('node.innerHTML = range.toString();','node.textContent = range.toString();').replace(inlineSelection,inlineReplacement).value)
       }
+      // Retain Vditor's normal debounce for typing/IME/undo. A real settled
+      // editor gesture may consume the *same* pending callback before paint.
+      // No duplicate 200ms pass may overwrite its native panel afterwards.
+      const settledToolbar=(source,mode,bridge)=>{
+        const start='export const highlightToolbar'+(mode==='ir'?'IR':'WYSIWYG')+' = (vditor: IVditor) => {'
+        const timer='    vditor.'+mode+'.hlToolbarTimeoutId = window.setTimeout(() => {'
+        const end='    }, 200);\n};'
+        const normalized=source.replace(/\r\n/g,'\n')
+        const pending='localmdPendingToolbar'
+        return edit(normalized).replace(start,'const '+pending+' = new WeakMap<IVditor, () => void>();\n'+start)
+          .replace(timer,'    const refresh = () => {\n        if ('+pending+'.get(vditor) !== refresh) return;\n        '+pending+'.delete(vditor);')
+          .replace(end,'    };\n    '+pending+'.set(vditor,refresh);\n    vditor.'+mode+'.hlToolbarTimeoutId = window.setTimeout(refresh,200);\n};\n'+
+            'window.'+bridge+' = (vditor: IVditor, allowMissing: boolean, discardOnly = false) => {\n'+
+            '    if (allowMissing && !'+pending+'.has(vditor)) highlightToolbar'+(mode==='ir'?'IR':'WYSIWYG')+'(vditor);\n'+
+            '    const pending = '+pending+'.get(vditor); if (!pending) return;\n'+
+            '    clearTimeout(vditor.'+mode+'.hlToolbarTimeoutId);\n'+
+            '    if (discardOnly) { '+pending+'.delete(vditor); return; } pending();\n};').value
+      }
+      if (file === 'highlightToolbarIR') return result(settledToolbar(original,'ir','localSettleIRToolbar'))
       if (file === 'highlightToolbarWYSIWYG') {
         // The image popover must edit the durable reference, never a sandbox blob URL.
         const hook = 'vditor.wysiwyg.popover.setAttribute("data-top", (targetElement.offsetTop - 21).toString());'
@@ -614,12 +633,12 @@ const offline = {
         // stale row in Vditor's debounced toolbar. Keep upstream notifications.
         const tableMoves = /gen(Up|Down)\(range, tableElement, vditor\);/g
         if ((original.match(tableMoves) || []).length !== 2) throw new Error('Vditor table move adapter has changed')
-        return result(edit(original).replace(beforeContext,'if (window.localPreserveSelectedImagePanel(vditor.wysiwyg.popover, typeElement)) return;\n        '+beforeContext).replace(tableMoves,'', 2).replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) });')
+        return result(settledToolbar(edit(original).replace(beforeContext,'if (window.localPreserveSelectedImagePanel(vditor.wysiwyg.popover, typeElement)) return;\n        '+beforeContext).replace(tableMoves,'', 2).replace(langInput, langTarget).replace(hook, hook + '\n window.localContextPanel(vditor.wysiwyg.popover, targetElement, () => { afterRenderEvent(vditor); highlightToolbarWYSIWYG(vditor) });')
           .replace('imgElement.getAttribute("src")', 'imgElement.getAttribute("data-lmd-src")')
           .replace(imageHistory, '$1\n        afterRenderEvent(vditor, {enableAddUndoStack:true,enableHint:false,enableInput:false});$2')
           .replace("const row = parseInt(input.value, 10) || oldRow;\n                const column = parseInt(input2.value, 10) || oldColumn;","const row = parseInt(input.value, 10) || oldRow;\n                const column = parseInt(input2.value, 10) || oldColumn;\n                // Dimension fields are convenient for growth and empty-cell\n                // shrinkage, but typing a smaller number must not silently\n                // discard authored data. Deliberate per-row/column delete\n                // remains available with the normal table history.\n                if (row < 1 || column < 1 || Array.from(tableElement.rows).some((tr, ri) =>\n                    Array.from(tr.cells).some((cell, ci) => (ri >= row || ci >= column) &&\n                    ((cell.textContent || \"\").replace(/\\u200b/g,\"\").trim() ||\n                     cell.querySelector(\"img,input,svg,video,audio,math,[data-type]\"))))) {\n                    input.value = oldRow.toString();\n                    input2.value = oldColumn.toString();\n                    vditor.tip.show(\"行或列包含正文，已保留数据。确需删除请使用表格的逐行或逐列删除按钮。\", 4000);\n                    return;\n                }")
           .replace('imgElement.setAttribute("src", inputElement.value);',
-            'if (imgElement.getAttribute("data-lmd-src") !== inputElement.value) { imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value); }').value)
+            'if (imgElement.getAttribute("data-lmd-src") !== inputElement.value) { imgElement.removeAttribute("src"); imgElement.setAttribute("data-lmd-src", inputElement.value); }').value,'wysiwyg','localSettleWysToolbar'))
       }
       if (file === 'fixBrowserBehavior' && /[\\/]util[\\/]fixBrowserBehavior\.ts$/.test(path)) {
         const from = 'export const setTableAlign = (tableElement: HTMLTableElement, type: string) => {'

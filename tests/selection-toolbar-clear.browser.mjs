@@ -69,7 +69,7 @@ try{
      await p.mouse.dblclick((xy[0].x+xy[1].x)/2,xy[0].y)
     }else{await p.mouse.move(xy[0].x,xy[0].y);await p.mouse.down();await p.mouse.move(xy[1].x,xy[1].y,{steps:5});await p.mouse.up()}
    }
-   await bar.waitFor({timeout:3500})
+   await bar.waitFor({timeout:3500});await bar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'})
    const bold=bar.locator('[data-format=bold]'),italic=bar.locator('[data-format=italic]'),clear=bar.locator('[data-quick-convert=clear]')
    const before=await p.evaluate(()=>fx.md)
    if(name.startsWith('existing')){
