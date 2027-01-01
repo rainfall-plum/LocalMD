@@ -192,7 +192,6 @@
 #lmd-fence-language > .lmd-code-rule:is(:hover,[aria-expanded=true]){
   background:var(--bg-hover);color:var(--text-primary);
 }
-#lmd-fence-language > .lmd-code-custom{min-height:24px;height:24px;max-width:100%}
 #lmd-fence-language .lmd-code-language-menu{border-radius:6px}
 #lmd-fence-language .lmd-code-language-option[aria-selected=true]{background:var(--bg-hover);color:var(--text-primary)}
 #lmd-fence-language .lmd-code-language-option[aria-selected=true]::after{color:var(--text-muted)}

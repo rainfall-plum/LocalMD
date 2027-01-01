@@ -70,14 +70,17 @@ export function languagePicker(input:HTMLInputElement,target?:HTMLElement,extern
   const name=document.createElement('span');name.id='lmd-code-language-value-'+instance
   trigger.setAttribute('aria-describedby',name.id);trigger.append(name)
   input.setAttribute('aria-label','手动输入代码语言');input.hidden=true
-  // Manual entry is a draft in the selector's own slot. Vditor's hidden input
-  // remains the only writer of the fence tag; Escape never alters Markdown.
-  const draft=document.createElement('input')
-  draft.type='text';draft.className='lmd-code-custom';draft.hidden=true
-  draft.autocomplete='off';draft.spellcheck=false
-  draft.setAttribute('aria-label','手动输入代码语言')
-  draft.title='输入语言标签，Enter 确定，Esc 取消'
-  wrap.insertBefore(trigger,input);wrap.insertBefore(draft,input)
+  // Keep the compact code-header chooser focused on known/current languages.
+  // The advanced native property panel still owns its manual tag draft.
+  const draft=external?undefined:document.createElement('input')
+  wrap.insertBefore(trigger,input)
+  if(draft){
+    draft.type='text';draft.className='lmd-code-custom';draft.hidden=true
+    draft.autocomplete='off';draft.spellcheck=false
+    draft.setAttribute('aria-label','手动输入代码语言')
+    draft.title='输入语言标签，Enter 确定，Esc 取消'
+    wrap.insertBefore(draft,input)
+  }
   const flyout=document.createElement('div');flyout.className='lmd-code-language-menu';flyout.hidden=true
   const search=document.createElement('input')
   search.type='search';search.className='lmd-code-search';search.placeholder='搜索语言…';search.autocomplete='off'
@@ -87,8 +90,10 @@ export function languagePicker(input:HTMLInputElement,target?:HTMLElement,extern
   list.setAttribute('role','listbox');list.setAttribute('aria-label','语言列表')
   trigger.setAttribute('aria-controls',list.id);search.setAttribute('aria-controls',list.id)
   const status=document.createElement('div');status.className='lmd-code-language-empty';status.setAttribute('role','status');status.hidden=true
-  const manual=document.createElement('button');manual.type='button';manual.className='lmd-code-manual';manual.textContent='手动输入标签…'
-  flyout.append(search,list,status,manual);wrap.append(flyout)
+  const manual=external?undefined:document.createElement('button')
+  flyout.append(search,list,status)
+  if(manual){manual.type='button';manual.className='lmd-code-manual';manual.textContent='手动输入标签…';flyout.append(manual)}
+  wrap.append(flyout)
   let items:Language[]=[],rows:HTMLElement[]=[],active=-1
   let scope:AbortController|undefined
   let watch:MutationObserver|undefined
@@ -224,26 +229,28 @@ export function languagePicker(input:HTMLInputElement,target?:HTMLElement,extern
       if(items[active])choose(items[active].tag)
     }
   })
-  function finishManual(apply:boolean,restore=false){
-    if(draft.hidden)return
-    const tag=draft.value.trim()
-    trigger.hidden=false;draft.hidden=true
-    if(apply)choose(tag)
-    if(restore)restoreFocus()
+  if(draft&&manual){
+    const finishManual=(apply:boolean,restore=false)=>{
+      if(draft.hidden)return
+      const tag=draft.value.trim()
+      trigger.hidden=false;draft.hidden=true
+      if(apply)choose(tag)
+      if(restore)restoreFocus()
+    }
+    manual.addEventListener('click',()=>{
+      close();draft.value=input.value;trigger.hidden=true;draft.hidden=false
+      draft.focus({preventScroll:true});draft.select()
+    })
+    pendingManual.set(draft,()=>finishManual(true,true))
+    draft.addEventListener('blur',()=>finishManual(true))
+    draft.addEventListener('keydown',ev=>{
+      if(ev.isComposing||ev.keyCode===229)return
+      if(ev.key!=='Enter'&&ev.key!=='Escape')return
+      ev.preventDefault();ev.stopPropagation()
+      finishManual(ev.key==='Enter',true)
+      if(ev.altKey&&ev.key==='Enter')input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',altKey:true,cancelable:true}))
+    })
   }
-  manual.addEventListener('click',()=>{
-    close();draft.value=input.value;trigger.hidden=true;draft.hidden=false
-    draft.focus({preventScroll:true});draft.select()
-  })
-  pendingManual.set(draft,()=>finishManual(true,true))
-  draft.addEventListener('blur',()=>finishManual(true))
-  draft.addEventListener('keydown',ev=>{
-    if(ev.isComposing||ev.keyCode===229)return
-    if(ev.key!=='Enter'&&ev.key!=='Escape')return
-    ev.preventDefault();ev.stopPropagation()
-    finishManual(ev.key==='Enter',true)
-    if(ev.altKey&&ev.key==='Enter')input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',altKey:true,cancelable:true}))
-  })
   if(target)activeInputs.set(target,new WeakRef(input))
   input.addEventListener('localmd:language-label',()=>{
     if(!target||!input.isConnected)return
@@ -254,7 +261,7 @@ export function languagePicker(input:HTMLInputElement,target?:HTMLElement,extern
   display()
   return {
     setValue(tag:string){input.value=tag;display()},
-    reset(){close();draft.hidden=true;trigger.hidden=false},
+    reset(){close();if(draft)draft.hidden=true;trigger.hidden=false},
     reposition(){if(!flyout.hidden)place()},
   }
 }

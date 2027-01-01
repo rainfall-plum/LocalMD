@@ -8,7 +8,7 @@ import {chromium} from 'playwright'
 import {createServer} from '../dist/server/server.js'
 import {loadConfig} from '../dist/server/config.js'
 const dir=await mkdtemp(path.join(tmpdir(),'LocalMD-code-header-')), docs=path.join(dir,'notes'), file=path.join(docs,'qa.md')
-const fence=String.fromCharCode(96).repeat(3),body='printf "alpha"\n  printf "beta"\n',original='# QA\n\n'+fence+'bash\n'+body+fence+'\n\nOther\n\n'+fence+'js\n'+body+fence+'\n'
+const fence=String.fromCharCode(96).repeat(3),body='printf "alpha"\n  printf "beta"\n',original='# QA\n\n'+fence+'bash\n'+body+fence+'\n\nOther\n\n'+fence+'js\n'+body+fence+'\n\nCustom language\n\n'+fence+'custom-grammar\n'+body+fence+'\n'
 let app,browser
 const results=[]
 try{
@@ -59,6 +59,8 @@ try{
   await badge.click()
   const flyout=f.locator('#lmd-fence-language .lmd-code-language-menu')
   await flyout.waitFor()
+  assert.equal(await flyout.locator('.lmd-code-manual').count(),0,'compact header has no manual tag footer')
+  assert.equal(await f.locator('#lmd-fence-language .lmd-code-custom').count(),0,'compact header has no manual tag field')
   const menu=await flyout.boundingBox()
   assert.ok(menu&&Math.abs(menu.x-button.x)<1,'the header menu left edge aligns with its trigger')
   if(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS){
@@ -66,7 +68,13 @@ try{
    await page.screenshot({path:path.join(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS,mode+'-menu.png'),clip:{x,y,width:Math.max(box.x+box.width,menu.x+menu.width)-x,height:Math.max(box.y+box.height,menu.y+menu.height)-y}})
   }
   const search=f.locator('#lmd-fence-language').getByRole('combobox',{name:'搜索代码语言'})
+  await search.fill('__localmd_missing_tag__')
+  await flyout.locator('.lmd-code-language-empty').waitFor()
+  assert.equal(await flyout.getByRole('option').count(),0,'searching an arbitrary new tag does not create an option')
   await search.fill('python')
+  await f.locator('#lmd-fence-language').getByRole('option',{name:'Python',exact:true}).waitFor()
+  assert.ok(await search.getAttribute('aria-activedescendant'),'keyboard list navigation remains available')
+  await search.press('ArrowDown');await search.press('ArrowUp')
   await f.locator('#lmd-fence-language').getByRole('option',{name:'Python',exact:true}).click()
   await first.locator(':scope > pre > code.language-python').first().waitFor({state:'attached'})
   assert.equal(await source.textContent(),body);assert.deepEqual(await readSelection(),before)
@@ -75,6 +83,33 @@ try{
   await page.keyboard.press('Control+s');await disk(original)
   results.push(mode+': native menu, exact caret/body/other fence, save and single undo')
  }
+ // The narrower header still shows a searchable existing arbitrary tag,
+ // without exposing the manual-entry control or modifying this source.
+ await page.setViewportSize({width:390,height:844})
+ await page.getByRole('button',{name:'所见即所得',exact:true}).click()
+ const custom=f.locator('.vditor-wysiwyg > .vditor-reset div[data-type=code-block]').nth(2)
+ const customPreview=custom.locator(':scope > .vditor-wysiwyg__preview > code')
+ const customEdit=custom.locator(':scope > .vditor-wysiwyg__pre > code')
+ if(await customEdit.isVisible())await customEdit.click({position:{x:70,y:49}});else await customPreview.click({position:{x:70,y:49}})
+ await badge.waitFor();assert.equal(await badge.textContent(),'custom-grammar')
+ await badge.click()
+ const compact=f.locator('#lmd-fence-language .lmd-code-language-menu')
+ await compact.waitFor()
+ assert.equal(await compact.locator('.lmd-code-manual').count(),0)
+ const fit=await compact.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})
+ assert.ok(fit,'compact menu remains entirely in the narrow viewport')
+ const customSearch=compact.getByRole('combobox',{name:'搜索代码语言'})
+ await customSearch.fill('custom-grammar')
+ const current=compact.locator('[role=option][aria-selected=true]')
+ assert.equal(await current.textContent(),'custom-grammar')
+ if(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS){
+  await page.screenshot({path:path.join(process.env.LOCALMD_CODE_STYLE_SCREENSHOTS,'narrow-current-custom-tag.png')})
+ }
+ await customSearch.press('Escape');await compact.waitFor({state:'hidden'})
+ assert.equal(await customEdit.textContent(),body)
+ assert.equal(await readFile(file,'utf8'),original)
+ results.push('narrow compact menu: existing arbitrary tag is retained and searchable, no manual footer')
+ await page.setViewportSize({width:1180,height:840})
  await page.getByRole('button',{name:'分屏预览',exact:true}).click()
  const area=f.locator('textarea.vditor-sv');assert.equal(await area.inputValue(),original)
  await f.locator('.vditor-preview pre > code').first().hover()
