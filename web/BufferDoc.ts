@@ -52,7 +52,7 @@ const definitiveDraftRefusal=(error:unknown)=>error instanceof ApiError&&error.s
 export type ClosingLeaseTicket={docId:string;tabId:string;token:string}
 export type ClosingLeaseResult='released'|'retry'|'auth'
 export const closingLeaseMessage=(state:ClosingLeaseResult)=>state==='auth'
-  ? '会话已失效，无法核对上次编辑权。请通过启动脚本重新打开。'
+  ? '会话已失效，无法核对上次编辑权。请保留未保存内容后重新连接。'
   : '标签已关闭，但编辑权释放尚未确认。网络恢复后请重试。'
 export async function releaseClosingTicket(ticket:ClosingLeaseTicket,attempts=2):Promise<ClosingLeaseResult>{
   for(let attempt=0;attempt<attempts;attempt++){

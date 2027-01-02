@@ -430,7 +430,7 @@ function App(){
           <LayoutMenu doc={doc} documentDensity={documentDensity} setDocumentDensity={updateDocumentDensity} full={full} outline={outline} reading={reading} toggleFull={()=>updateWidthPreference(!full)} toggleOutline={()=>setOutline(!outline)} toggleReading={toggleReading}/>
         </div>
       </header>
-      {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再通过启动脚本打开新页面。' : ws.eventReconnectRequired ? '服务已重新启动或浏览器会话已更新，可安全重新连接。请先保留本页未保存的文字。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span>
+      {ws.eventStreamInterrupted&&<div className="watch-warning" role="status"><AlertTriangle size={15} aria-hidden="true"/><span>{ws.eventSessionExpired ? '当前会话已失效。请先保留本页未保存的文字，再重新连接或打开新页面。' : ws.eventReconnectRequired ? '服务已重新启动或浏览器会话已更新，可安全重新连接。请先保留本页未保存的文字。' : '文件变更监听暂时中断，正在重连。外部修改可能尚未显示。'}</span>
         {ws.sessionBoundary&&<button type="button" className="plain" disabled={ws.reconnectingSession} onClick={()=>void ws.reconnectAuthorizedPage()}>重新连接</button>}</div>}
       {!!ws.catalog.pathConflicts?.length&&<PathConflictNotice rows={ws.catalog.pathConflicts}/>}
       {!focusMode&&<Tabs/>}

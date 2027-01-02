@@ -74,22 +74,30 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
       return
     }
     if(!route.startsWith('/api/'))return
+    // The desktop owner API is intentionally open to local programs, but
+    // never to remote peers, cross-origin pages (including other local
+    // ports), or DNS-rebound hostnames. Native clients omit Fetch Metadata.
+    const peer=req.raw.socket.remoteAddress,site=req.headers['sec-fetch-site']
+    if((peer!=='127.0.0.1'&&peer!=='::ffff:127.0.0.1')||
+        (site!==undefined&&site!=='same-origin'&&site!=='none'))
+      fail(403,'ORIGIN','仅允许本机同源访问')
     const writing=!['GET','HEAD'].includes(req.method)
     if(writing && req.headers.origin!==origin)fail(403,'ORIGIN','缺少有效来源')
     if(route==='/api/health'||route==='/api/session')return
     const csrf=sessions.get(req.cookies[cookieName]??'')
-    if(!csrf)fail(401,'AUTH','请通过启动脚本打开')
+    if(!csrf)fail(401,'AUTH','本机会话已失效，请重新连接')
     if(writing && req.headers['x-csrf-token']!==csrf)fail(403,'CSRF','令牌无效')
   })
   await app.register(serve,{root:web,cacheControl:false,index:'index.html'})
   app.get('/api/health',async()=>({ready:true}))
   app.post('/api/session',async(req,res)=>{
-    const {ticket}=z.object({ticket:z.string().max(128).default('')}).parse(req.body)
+    const {ticket,resumeOnly}=z.object({ticket:z.string().max(128).default(''),resumeOnly:z.boolean().default(false)}).parse(req.body)
+    if(ticket&&resumeOnly)fail(400,'BAD_REQUEST','恢复会话请求不能携带启动票据')
     let sid=req.cookies[cookieName]??''
     if(ticket){
       const expires=tickets.get(ticket)
       tickets.delete(ticket)
-      if(!expires || expires<Date.now())fail(401,'EXPIRED','启动链接已失效，请重新运行启动脚本')
+      if(!expires || expires<Date.now())fail(401,'EXPIRED','启动链接已失效，请直接打开本机地址')
       if(!sessions.has(sid)){
         // A valid remembered browser may retain its SID; an unknown/expired
         // cookie is never accepted or fixed by the client inventing it.
@@ -105,7 +113,17 @@ export async function createServer(cfg:Config,log?:DiagnosticLog,logDir?:string,
       // the active CSRF again while resuming this same process.
       sessions.set(sid,secret())
     }
-    if(!sessions.has(sid))fail(401,'AUTH','请通过启动脚本打开')
+    if(!sessions.has(sid)){
+      // An authority probe must never create a replacement session for a
+      // revoked/stale page. Only opening/reloading a local page (or an
+      // explicit local API bootstrap) creates a fresh, independent session.
+      if(resumeOnly)fail(401,'AUTH','本机会话已失效，请重新连接')
+      sid=secret()
+      sessions.set(sid,secret())
+      // Fresh localhost sessions require no persisted browser grant. Never
+      // reuse a caller-supplied SID or silently create a durable grant.
+      res.setCookie(cookieName,sid,{httpOnly:true,sameSite:'strict',path:'/'})
+    }
     // Only expose the effective, non-sensitive policy values shown in Settings.
     // Filenames/patterns, local storage paths and tool commands are not needed.
     return {csrf:sessions.get(sid),instanceId,ui:cfg.ui,save:cfg.save,lease:cfg.lease,

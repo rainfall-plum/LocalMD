@@ -192,7 +192,7 @@ async function main(){
     }
     // Each Windows user, exact config/profile, loopback origin and configured
     // document/storage policy has its own bounded browser authorization.
-    // If ACLs or the store cannot be verified, preserve launcher-only auth.
+    // If ACLs or the store cannot be verified, only disable durable restoration.
     const browserGrants=openWindowsBrowserGrants(controlDir,JSON.stringify({
       config:configFile.toLowerCase(),origin:'http://127.0.0.1:'+cfg.server.port,
       roots:cfg.roots.map(r=>({id:r.id,path:r.path.toLowerCase(),access:r.access})),

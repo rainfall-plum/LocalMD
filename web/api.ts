@@ -52,7 +52,7 @@ let pendingLaunchTicket = '', launchAttempted = false
 // Do not replace the live page's CSRF on an authority probe. A previous
 // editor belongs to its original session/instance until a safe reload.
 export function probeSession(signal?:AbortSignal){
-  return api<Session>('/session','POST',{ticket:''},false,signal)
+  return api<Session>('/session','POST',{ticket:'',resumeOnly:true},false,signal)
 }
 export async function startSession() {
   const incoming = location.hash.slice(1)
@@ -69,7 +69,7 @@ export async function startSession() {
   }
   if (pendingLaunchTicket && launchAttempted) {
     // The response may have been lost after Chrome accepted its cookie.
-    try { return accepted(await api<Session>('/session', 'POST', { ticket: '' })) }
+    try { return accepted(await probeSession()) }
     catch (error) { if (!(error instanceof ApiError && error.status === 401)) throw error }
   }
   const ticket = pendingLaunchTicket
@@ -81,6 +81,11 @@ export async function startSession() {
       pendingLaunchTicket = ''
       launchAttempted = false
     }
+    // Expired/spent legacy launch URLs no longer prevent a legitimate
+    // same-origin localhost startup. Explicit stale tickets are still
+    // rejected by the server, then discarded before a normal bootstrap.
+    if (ticket && error instanceof ApiError && error.status === 401 && error.code === 'EXPIRED')
+      return accepted(await api<Session>('/session', 'POST', { ticket: '' }))
     throw error
   }
 }
@@ -127,6 +132,6 @@ export function sizeOf(bytes: number) {
 }
 export function message(error: unknown) {
   if (error instanceof TypeError && error.message === 'Failed to fetch') return '连接已中断，请检查本机服务。'
-  if (error instanceof ApiError && error.status === 401) return '会话已失效，请通过启动脚本重新打开。'
+  if (error instanceof ApiError && error.status === 401) return '会话已失效，请保留未保存内容后重新连接。'
   return error instanceof Error ? error.message : String(error)
 }

@@ -210,7 +210,7 @@ java -Djava.awt.headless=true -DPLANTUML_SECURITY_PROFILE=SANDBOX -Xmx256m -jar 
 
 ### 10.1 限制服务与文件能力
 
-仅监听 127.0.0.1，Host 精确匹配地址及端口。启动器从本机进程获取 30 秒单次随机票据，放在打开地址的 fragment，页面立即清除并经同源 POST 换取随机 HttpOnly、SameSite=Strict、Path=/ 会话 Cookie。写操作还需准确 Origin、CSRF 请求头与正确 Content-Type，不开放 CORS。SSE 和图片同样鉴权。拒绝外站嵌入、未知 Host、跨站请求和未认证访问。票据、路径、正文与图表源码不进入访问日志。会话过期重新通过脚本打开。
+仅监听 127.0.0.1，Host 精确匹配地址及端口，API 核对真实回环连接。服务运行时信任本机程序，任何本机浏览器首次打开均可通过准确 Origin 的同源 POST 建立独立随机 HttpOnly、SameSite=Strict、Path=/ 会话 Cookie，无需预先配对。启动器的 30 秒单次随机票据仍兼容；页面立即清除 fragment。被动会话探测只恢复既有会话，不签发新 SID。写操作还需准确 Origin、CSRF 请求头与正确 Content-Type，不开放 CORS；拒绝跨站或同站不同源 API 请求。SSE 和图片同样鉴权。拒绝外站嵌入、未知 Host、跨站请求和未经会话交换的 API 访问。票据、路径、正文与图表源码不进入访问日志。会话过期须保留未保存内容后显式重新连接；局域网访客权限不变。
 
 所有接口只接受服务端登记的 ID。每次访问重新解析根和目标，比较 Windows 最终路径、卷及边界分隔符，拒绝 UNC、设备名、备用数据流、短名绕过、重解析点、多硬链及越界。用 Win32 句柄检查最终路径和文件标识，保存前再次验证父目录。遇到目录替换立即中止。Windows ACL 和只读属性优先。图片库只允许对象读写，永不提供任意路径静态服务。该边界防范恶意文档和网页，无法防御拥有同一 Windows 账户权限的恶意程序。
 
@@ -232,11 +232,11 @@ base-uri 'none'; form-action 'none'; worker-src 'self'
 
 ## 11. API 和事件契约
 
-以下均以 /api 为前缀。除健康状态与票据交换外均要求会话。写操作包括草稿、租约、上传和渲染请求，统一校验来源与请求大小。
+以下均以 /api 为前缀。除健康状态、会话交换和独立 Agent 搜索能力外均要求会话。写操作包括草稿、租约、上传和渲染请求，统一校验来源与请求大小。
 
 | 方法与路径 | 输入及返回 |
 |---|---|
-| GET /health，POST /session | 最小就绪状态；一次性票据换会话与 CSRF 值 |
+| GET /health，POST /session | 最小就绪状态；同源本机客户端建立或恢复会话与 CSRF 值 |
 | GET /catalog，GET /events | 快照含 generation、eventSeq、根状态及文档行；SSE 增量 |
 | GET /docs/:id | text、baseRev、format、access、leaseState、draftHints |
 | POST /docs/:id/lease | acquire、renew、release、takeover，返回 token、epoch、到期时间 |

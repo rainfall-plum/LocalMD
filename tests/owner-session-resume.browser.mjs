@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process'
 import {randomBytes} from 'node:crypto'
 import fs from 'node:fs/promises'
 import net from 'node:net'
+import http from 'node:http'
 import path from 'node:path'
 import os from 'node:os'
 import {chromium} from 'playwright'
@@ -16,7 +17,7 @@ import {openWindowsBrowserGrants,windowsOwnerSid,BROWSER_GRANT_TTL,BROWSER_GRANT
 assert.equal(process.platform,'win32')
 const temp=await fs.mkdtemp(path.join(os.tmpdir(),'LocalMD-owner-session-resume-'))
 const result={passed:[],failureStage:'initial',cleanup:false}
-let svc,browser,visitor
+let svc,browser,visitor,attackServer
 const mark=name=>{result.passed.push(name);console.log('PASS '+name)}
 const stage=name=>{result.failureStage=name}
 const owner=windowsOwnerSid()
@@ -169,17 +170,49 @@ try{
   const fresh=await pageIn(ctx);await fresh.goto(origin);await area(fresh).waitFor();assert.equal(await area(fresh).inputValue(),primary)
   assert.equal(writes.length,writeFloor)
   mark('same original browser resumes after restart without ticket, clean old page reconnects, dirty old page remains exact and does not replay writes')
-  stage('new context denial, fresh CSRF/lease, LAN boundary and revoke')
-  const other=await context(),otherPage=await pageIn(other);await otherPage.goto(origin)
-  await otherPage.getByRole('alert').filter({hasText:'授权此浏览器'}).waitFor()
-  const denied=await otherPage.evaluate(async()=> (await fetch('/api/catalog')).status)
-  assert.equal(denied,401)
+  stage('fresh local context direct access, fresh CSRF/lease, LAN boundary and revoke')
+  const other=await context(),otherPage=await pageIn(other)
+  assert.equal((await other.request.get(origin+'/api/catalog')).status(),401)
+  await otherPage.goto(origin);await area(otherPage).waitFor();assert.equal(await area(otherPage).inputValue(),primary)
+  const otherCookie=(await other.cookies(origin)).find(c=>c.name===cookie.name)
+  assert.ok(otherCookie?.httpOnly&&otherCookie.sameSite==='Strict'&&otherCookie.expires===-1)
+  assert.notEqual(otherCookie.value,cookie.value)
+  const otherAuth=await otherPage.evaluate(async()=>await (await fetch('/api/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({resumeOnly:true})})).json())
+  const unauthProbe=await fetch(origin+'/api/session',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{"resumeOnly":true}'})
+  assert.equal(unauthProbe.status,401);assert.equal(unauthProbe.headers.get('set-cookie'),null)
+  const forgedSid=randomSid()
+  const native=await fetch(origin+'/api/session',{method:'POST',headers:{origin,'content-type':'application/json',cookie:cookie.name+'='+forgedSid},body:'{}'})
+  assert.equal(native.status,200);const nativeAuth=await native.json(),nativeCookie=native.headers.get('set-cookie').split(';')[0]
+  assert.ok(nativeAuth.csrf&&nativeCookie);assert.notEqual(nativeAuth.csrf,otherAuth.csrf)
+  assert.notEqual(nativeCookie,cookie.name+'='+forgedSid,'user-provided SID must never be installed')
+  const remote=await svc.app.inject({method:'POST',url:'/api/session',headers:{host:headers.host,origin},remoteAddress:'192.0.2.10',payload:{}})
+  assert.equal(remote.statusCode,403);assert.equal(remote.headers['set-cookie'],undefined)
+  assert.equal((await fetch(origin+'/api/session',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,403)
+  const freshCatalog=await fetch(origin+'/api/catalog',{headers:{cookie:nativeCookie}});assert.equal(freshCatalog.status,200)
   const newSession=await request('POST','/api/session',{ticket:''})
   assert.equal(newSession.statusCode,200);const auth2=newSession.json()
   assert.ok(auth2.csrf!==auth1.csrf&&auth2.instanceId!==auth1.instanceId,'per-process identity and CSRF must rotate')
+  assert.notEqual(otherAuth.csrf,auth2.csrf);assert.equal(otherAuth.instanceId,auth2.instanceId)
+  assert.equal(JSON.parse(await fs.readFile(stored,'utf8')).grants.length,1,'ordinary bootstrap must not create a durable grant')
   assert.equal((await request('POST','/api/session',{ticket:''})).json().csrf,auth2.csrf,'same-session concurrent reconnect must not rotate CSRF')
   assert.equal((await request('POST','/api/session/revoke',{all:false},{'x-csrf-token':auth1.csrf})).statusCode,403)
   assert.equal((await request('POST','/api/session',{ticket:''},{origin:'http://example.invalid'})).statusCode,403)
+  for(const site of ['cross-site','same-site']){
+    assert.equal((await request('POST','/api/session',{ticket:''},{'sec-fetch-site':site})).statusCode,403)
+    assert.equal((await request('GET','/api/catalog',undefined,{'sec-fetch-site':site})).statusCode,403)
+  }
+  const rejected=await fetch(origin+'/api/session',{method:'POST',headers:{origin:'http://example.invalid','content-type':'application/json'},body:'{}'})
+  assert.equal(rejected.status,403);assert.equal(rejected.headers.get('set-cookie'),null)
+  // A real browser on a different local origin has no owner API access even
+  // when using the same host's existing cookie. Native HTTP checks above also
+  // verify that absence of Origin cannot bypass the Fetch Metadata guard.
+  attackServer=http.createServer((_req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><title>Different origin fixture</title>'))
+  await new Promise((resolve,reject)=>attackServer.once('error',reject).listen(0,'127.0.0.1',resolve))
+  const hostile=await browser.newContext({serviceWorkers:'block'}),hostilePage=await hostile.newPage()
+  await hostile.addCookies([otherCookie]);await hostilePage.goto('http://127.0.0.1:'+attackServer.address().port+'/attacker')
+  const observed=[];hostilePage.on('response',r=>{if(r.url()===origin+'/api/catalog')observed.push(r.status())})
+  const readable=await hostilePage.evaluate(url=>fetch(url,{credentials:'include'}).then(r=>r.ok).catch(()=>false),origin+'/api/catalog')
+  assert.equal(readable,false);assert.ok(observed.every(status=>status===403));await hostile.close()
   assert.equal((await request('GET','/api/catalog',undefined,{host:'example.invalid'})).statusCode,403)
   assert.equal((await request('POST','/api/docs/'+aid+'/lease',{action:'renew',tabId:'aux-fixture',token:auxLease.token},{'x-csrf-token':auth2.csrf})).statusCode,423)
   visitor=await createVisitorRoutes({files:{},policy:{read(){throw Error('owner route must not touch visitor policy')}}})
@@ -187,15 +220,21 @@ try{
   assert.equal(lanPost.statusCode,405);assert.equal(lanPost.headers['set-cookie'],undefined)
   assert.equal((await visitor.inject({method:'GET',url:'/api/catalog',headers:headers})).statusCode,404)
   assert.equal((await request('POST','/api/session/revoke',{all:false},{'x-csrf-token':auth2.csrf})).statusCode,200)
-  assert.equal((await request('POST','/api/session',{ticket:''})).statusCode,401)
+  assert.equal((await request('GET','/api/catalog')).statusCode,401)
+  const passive=await request('POST','/api/session',{resumeOnly:true});assert.equal(passive.statusCode,401);assert.equal(passive.headers['set-cookie'],undefined)
+  const replacement=await request('POST','/api/session',{ticket:''});assert.equal(replacement.statusCode,200)
+  const replacementCookie=String(replacement.headers['set-cookie']).split(';')[0]
+  assert.notEqual(replacementCookie,headers.cookie);assert.notEqual(replacement.json().csrf,auth2.csrf)
+  assert.equal((await request('POST','/api/session',{resumeOnly:true})).statusCode,401,'old revoked SID is never restored')
   assert.equal(openWindowsBrowserGrants(runtime,profile)?.restore(cookie.value),false,'persistent grant revocation must survive reboot')
   await unchanged(file);assert.equal(writes.length,writeFloor)
   assert.deepEqual(external,[]);assert.deepEqual(errors,[])
-  mark('fresh private context denied, new CSRF and instance, old CSRF/lease refused, LAN owner access blocked, persisted revoke and original bytes exact')
+  mark('independent direct local profile and native program, cross-origin/Host denial, new CSRF and instance, old CSRF/lease refused, LAN owner access blocked, revoke and original bytes exact')
   result.failureStage=null
 }finally{
   await visitor?.close()
   await browser?.close()
+  if(attackServer)await new Promise(resolve=>attackServer.close(resolve))
   await svc?.close()
   const resolved=path.resolve(temp)
   if(path.dirname(resolved)!==path.resolve(os.tmpdir())||!path.basename(resolved).startsWith('LocalMD-owner-session-resume-'))throw Error('Unsafe fixture cleanup')

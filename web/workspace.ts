@@ -496,7 +496,7 @@ class Workspace {
 
     } catch (error) {
       this.fatal = !this.session && error instanceof ApiError && error.status === 401
-        ? '请在本机运行启动脚本授权此浏览器。默认浏览器使用 start.bat，Edge 可使用 start-edge.bat，其他浏览器或独立配置使用 authorize-browser.bat 获取一次性授权链接。授权后可点击“重新连接”。'
+        ? '本机会话未能建立，请确认 LocalMD 服务已启动，然后点击“重新连接”。'
         : message(error)
     }
     finally { this.loading = false; this.update() }
@@ -526,15 +526,20 @@ class Workspace {
     if(this.hasUnfinishedSessionWork()){keep();return}
     this.reconnectingSession=true;this.update()
     try{
-      const next=await probeSession(AbortSignal.timeout(4000))
-      if(!next.instanceId||!next.csrf)throw Error('会话回执不完整')
+      // A 401 from the passive probe means this clean page must bootstrap
+      // on reload. Keep the old page's CSRF unchanged until then.
+      const next=await probeSession(AbortSignal.timeout(4000)).catch(error=>{
+        if(error instanceof ApiError&&error.status===401)return undefined
+        throw error
+      })
+      if(next&&(!next.instanceId||!next.csrf))throw Error('会话回执不完整')
       if(this.hasUnfinishedSessionWork()){keep();return}
       this.rememberSession()
       // Clean page only; fresh init will obtain a new per-instance CSRF,
       // catalog and lease. No previously submitted write is replayed.
       location.reload()
     }catch(error){
-      this.notify(error instanceof ApiError&&error.status===401?'此浏览器尚未授权，请在本机运行 start.bat 后重试。':message(error),true)
+      this.notify(message(error),true)
     }finally{this.reconnectingSession=false;this.update()}
   }
 

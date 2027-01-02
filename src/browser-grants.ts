@@ -15,7 +15,7 @@ export type GrantDisk = {read():string|undefined; write(value:string):void}
 export interface BrowserGrants {
   /** Only called after a genuine, consumed launcher ticket. */
   remember(sid:string):boolean
-  /** An empty-ticket request can prove its existing grant, never mint one. */
+  /** An empty-ticket request can restore an existing durable grant, never mint one. */
   restore(sid:string):boolean
   revoke(sid?:string):boolean
 }
