@@ -93,10 +93,19 @@ try{
   near(parent.x-child.x-child.width,6,'horizontal gap')
   // Compare painted border-box edges; no guessed target alignment.
   near(child.y,row.y,'strict top edge alignment')
-  near(child.y+child.height,parent.y+parent.height,'strict bottom edge alignment')
+  const intrinsic=await sub().evaluate(e=>{const s=getComputedStyle(e),g=e.querySelector(':scope > [role=group]');return g.getBoundingClientRect().height+['paddingTop','paddingBottom','borderTopWidth','borderBottomWidth'].reduce((n,k)=>n+parseFloat(s[k]),0)})
+  const available=parent.y+parent.height-row.y
+  near(child.height,Math.min(available,intrinsic),'natural or constrained height')
+  if(available<intrinsic)near(child.y+child.height,parent.y+parent.height,'constrained bottom edge alignment')
+  const bridge=await p.locator('.density-menu-bridge').boundingBox()
+  assert.ok(bridge);near(bridge.y,child.y,'bridge top');near(bridge.height,child.height,'bridge actual height')
+  const scroll=await sub().evaluate(e=>({scroll:e.scrollHeight,client:e.clientHeight,top:e.scrollTop,overflow:getComputedStyle(e).overflowY}))
+  assert.equal(scroll.overflow,'auto')
+  if(available>=intrinsic){assert.equal(scroll.scroll,scroll.client,'natural menu cannot scroll');assert.equal(scroll.top,0,'natural menu has no residual scroll')}
+  else if(intrinsic-available>=1)assert.ok(scroll.scroll>scroll.client,'constrained menu must scroll')
   const vp=p.viewportSize()
   for(const v of [parent,row,child])assert.ok(v.x>=0&&v.y>=0&&v.x+v.width<=vp.width+1&&v.y+v.height<=vp.height+1,'menu clipped at viewport boundary')
-  return {parent,row,child}
+  return {parent,row,child,intrinsic,available,scroll}
  }
  async function crossGap(){
   const g=await geometry(),y=g.row.y+g.row.height/2
@@ -140,7 +149,7 @@ try{
   else await p.keyboard.press('Escape')
   await list.waitFor({state:'hidden'});await p.keyboard.press('Escape');await d.waitFor({state:'hidden'})
  }
- await page(1440,900,'light')
+ await page(1440,450,'light')
  const clean=await rich().innerText(),startWrites=writes.length
  await openMenu();await hover();let rows=await verifyOptions('default','side'),g=await geometry();await crossGap()
  // Menu must scroll INDEPENDENTLY; the parent and underlying note do not move.
@@ -151,7 +160,38 @@ try{
  assert.equal(await menu().evaluate(e=>e.scrollTop),beforeScroll)
  const last=await option('kai').boundingBox(),clip=await sub().boundingBox()
  assert.ok(last&&clip&&last.y>=clip.y&&last.y+last.height<=clip.y+clip.height+1,'last option reachable by actual wheel scrolling')
+ if(process.env.QA_DENSITY_SHOTS)await p.screenshot({path:path.join(process.env.QA_DENSITY_SHOTS,'density-constrained.png')})
  await choose('kai')
+ await p.setViewportSize({width:1440,height:900})
+ // On the actual parent menu, scroll just enough to put the trigger higher
+ // and make the content fit. Open explicitly so viewport changes preserve
+ // focus, even while the pointer is physically over the parent.
+ await openMenu();await trigger().click();await sub().waitFor()
+ let fit=await geometry()
+ if(fit.available<fit.intrinsic+12){
+  const parentBox=fit.parent,old=await menu().evaluate(e=>e.scrollTop)
+  await p.mouse.move(parentBox.x+parentBox.width-22,parentBox.y+parentBox.height-18)
+  await p.mouse.wheel(0,Math.ceil(fit.intrinsic+12-fit.available))
+  await p.waitForFunction(v=>document.querySelector('.layout-menu[aria-label="文档操作"]')?.scrollTop>v,old)
+  await tick();fit=await geometry()
+ }
+ assert.ok(fit.available>=fit.intrinsic+1,'real parent scroll must expose sufficient room')
+ assert.ok(fit.child.y+fit.child.height<fit.parent.y+fit.parent.height,'no bottom filler')
+ if(process.env.QA_DENSITY_SHOTS)await p.screenshot({path:path.join(process.env.QA_DENSITY_SHOTS,'density-natural.png')})
+ // Resize across the intrinsic threshold. The parent can have fractional
+ // coordinates, so use the two nearby integer viewports and record actual
+ // room rather than assuming a fixed desktop header height.
+ const threshold=fit.row.y+fit.intrinsic+8
+ const boundary=[]
+ for(const h of [Math.floor(threshold)-1,Math.round(threshold),Math.ceil(threshold)+1,900]){
+  await p.setViewportSize({width:1440,height:h});await tick()
+  const state=await geometry();boundary.push({h,available:state.available,intrinsic:state.intrinsic,height:state.child.height,scroll:state.scroll})
+ }
+ assert.ok(boundary[0].available<fit.intrinsic&&Math.abs(boundary[0].available-fit.intrinsic)<2.1,'near threshold below')
+ assert.ok(boundary[2].available>=fit.intrinsic&&Math.abs(boundary[2].available-fit.intrinsic)<2.1,'near threshold above')
+ assert.ok(boundary.at(-1).available>=fit.intrinsic,'resize back to natural')
+ evidence.push({natural:fit,boundary})
+ await p.keyboard.press('Escape');await sub().waitFor({state:'hidden'});await p.keyboard.press('Escape');await menu().waitFor({state:'hidden'})
  // Every mode is actually selected through the quick menu, not just inspected.
  let prior='kai'
  for(const id of Object.keys(labels).filter(id=>id!=='kai')){

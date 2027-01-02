@@ -5,7 +5,7 @@ import type { BufferDoc } from './workspace'
 import { workspace as ws } from './workspace'
 import { DocumentActions } from './documentActions'
 import { DocumentInfo, Shortcuts } from './Dialogs'
-import { DocumentDensityMenu, placeDensityMenu, sameDensityPlacement, type DensityPlacement } from './DocumentDensityMenu'
+import { DocumentDensityMenu, densityNaturalHeight, placeDensityMenu, sameDensityPlacement, type DensityPlacement } from './DocumentDensityMenu'
 import { hoverLeaveGrace, hoverMotionFresh, hoverTransitLimit, inDensityTransit } from './density-hover'
 import { watchContextPointer } from './contextPointerWatch'
 
@@ -72,6 +72,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   // Pointer enter/leave can be delivered before React paints the just-opened
   // flyout. Keep the requested geometry available to that brief native event.
   const densityIntent=useRef<DensityPlacement|undefined>(undefined)
+  const densityContentHeight=useRef<number|undefined>(undefined)
   const open=!!placement, densityOpen=!!density
   const transitionBusy=ws.navigationPending||!!ws.modeReview
 
@@ -82,7 +83,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   function releaseFrameWatch(){stopFrameWatch.current?.();stopFrameWatch.current=undefined}
   function noteHostMotion(event:Pick<PointerEvent,'timeStamp'>){lastHostMotion.current=performance.timeOrigin+event.timeStamp}
   function closeDensityLayer(){
-    cancelClose();releaseFrameWatch();densityFocus.current=false;enterDensity.current=false;densityExplicit.current=false;densityIntent.current=undefined;setDensity(undefined)
+    cancelClose();releaseFrameWatch();densityFocus.current=false;enterDensity.current=false;densityExplicit.current=false;densityIntent.current=undefined;densityContentHeight.current=undefined;setDensity(undefined)
   }
   const dismiss=()=>{returnDensityFocus.current=false;closeDensityLayer();setPlacement(undefined)}
   const restore=()=>{dismiss();trigger.current?.focus()}
@@ -95,7 +96,7 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
 
   function densityGeometry(){
     if(!list.current||!densityTrigger.current)return
-    return placeDensityMenu(list.current.getBoundingClientRect(),densityTrigger.current.getBoundingClientRect(),window.visualViewport?.offsetLeft??0)
+    return placeDensityMenu(list.current.getBoundingClientRect(),densityTrigger.current.getBoundingClientRect(),window.visualViewport?.offsetLeft??0,densityContentHeight.current)
   }
   function revealDensity(focus:boolean) {
     if(!doc||transitionBusy||!densityTrigger.current||!list.current)return
@@ -214,6 +215,9 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
     }
     if(densityOpen){
       const menu=densityList.current
+      // The first side render is intrinsically sized by CSS; settle the actual
+      // border-box height before paint so its bridge and hover corridor agree.
+      if(menu&&densityContentHeight.current===undefined)densityContentHeight.current=densityNaturalHeight(menu)
       const selected=menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')
       // A side flyout opened by pointer hover never steals the parent's focus.
       // If switched to inline on resize, however, the parent is visually hidden.
@@ -229,10 +233,17 @@ export function LayoutMenu({doc,full,outline,reading,toggleFull,toggleOutline,to
   // the trigger out of view, is also handled by its own scroll event.
   useEffect(()=>{
     if(!densityOpen||!list.current||!densityTrigger.current)return
-    const observer=new ResizeObserver(()=>{if(densityList.current)syncDensity()})
+    const menu=densityList.current,items=menu?.querySelector(':scope > [role=group]')
+    const observer=new ResizeObserver(entries=>{
+      if(!densityList.current)return
+      if(entries.some(entry=>entry.target===menu||entry.target===items))densityContentHeight.current=densityNaturalHeight(densityList.current)
+      syncDensity()
+    })
     observer.observe(list.current);observer.observe(densityTrigger.current)
+    if(menu)observer.observe(menu)
+    if(items)observer.observe(items)
     return ()=>observer.disconnect()
-  },[densityOpen])
+  },[densityOpen,density?.kind])
   // The browser may not dispatch any host pointerout/leave for a direct jump
   // into its isolated editor iframe. Subscribe to the existing authenticated
   // context sampler only for a pointer-opened side submenu. Explicit keyboard

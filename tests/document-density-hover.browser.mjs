@@ -66,14 +66,25 @@ try{
   if(await sub().isVisible()){await p.keyboard.press('Escape');await sub().waitFor({state:'hidden'})}
   if(await menu().isVisible()){await p.keyboard.press('Escape');await menu().waitFor({state:'hidden'})}
  }
- async function open(from=[.5,.5]){
+ async function open(from=[.5,.5],natural=false){
   await more().click();await menu().waitFor()
+  if(natural){
+   // Move the trigger up through the real scrollable parent. No synthetic
+   // hover or injected styling: test the newly shorter pointer corridor.
+   const box=await menu().boundingBox(),before=await menu().evaluate(e=>e.scrollTop)
+   await p.mouse.move(box.x+box.width-20,box.y+box.height-18)
+   await p.mouse.wheel(0,38)
+   await p.waitForFunction(v=>document.querySelector('.layout-menu[aria-label="文档操作"]')?.scrollTop>v,before)
+  }
   const row=await anchor().boundingBox(),start=point(row,from)
   await p.mouse.move(start.x,start.y);await sub().waitFor()
   assert.equal(await sub().getAttribute('data-placement'),'side')
   const child=await sub().boundingBox(),parent=await menu().boundingBox()
   assert.ok(child&&parent&&row)
-  assert.ok(Math.abs(child.y-row.y)<.02&&Math.abs(child.y+child.height-parent.y-parent.height)<.02,'flyout geometry changed before move')
+  const intrinsic=await sub().evaluate(e=>{const s=getComputedStyle(e);return e.querySelector(':scope > [role=group]').getBoundingClientRect().height+['paddingTop','paddingBottom','borderTopWidth','borderBottomWidth'].reduce((n,k)=>n+parseFloat(s[k]),0)})
+  const available=parent.y+parent.height-row.y
+  assert.ok(Math.abs(child.y-row.y)<.02&&Math.abs(child.height-(baseline?available:Math.min(available,intrinsic)))<.02,'flyout geometry changed before move')
+  if(natural){assert.ok(available>intrinsic&&Math.abs(child.height-intrinsic)<.02,'natural flyout witness');const bridge=await p.locator('.density-menu-bridge').boundingBox();assert.ok(bridge&&Math.abs(bridge.height-child.height)<.02)}
   await p.evaluate(()=>{const q=window.hoverWitness;q.trace=[];q.visibility=[];q.last=null})
   return {row,start,child,parent}
  }
@@ -85,8 +96,8 @@ try{
   }
   return performance.now()-start
  }
- async function run(caseName,theme,spec,index){
-  const {row,start,child,parent}=await open(spec.from),end=point(child,spec.to)
+ async function run(caseName,theme,spec,index,natural=false){
+  const {row,start,child,parent}=await open(spec.from,natural),end=point(child,spec.to)
   const travel=await move(start,end,spec.steps,spec.delay)
   // Hold on the arrived child longer than the old close timer.
   await p.waitForTimeout(230)
@@ -126,6 +137,7 @@ try{
  // React pointer events or using synthetic hover handlers.
  await page(1440,900,'light')
  for(let repetition=0;repetition<2;repetition++)for(const spec of trajectories)await run('1440x900','light',spec,repetition)
+ if(!baseline)for(const spec of trajectories.filter(s=>['instant-horizontal','normal-diagonal-last','slow-diagonal-from-right','child-bottom-border'].includes(s.name)))await run('1440x900-natural','light',spec,0,true)
  await ctx.close()
  // Compact desktop geometry and dark theme, fewer targeted paths.
  await page(1024,768,'dark')
@@ -163,6 +175,7 @@ try{
   await dismiss()
  }
  // Wheel inside the child must not alter the parent scroll or close the menu.
+ await p.setViewportSize({width:1024,height:450})
  let g=await open();const pointer=point(g.child,[.5,.5]);await p.mouse.move(pointer.x,pointer.y)
  const prior=await menu().evaluate(e=>e.scrollTop)
  await p.mouse.wheel(0,480);await p.waitForFunction(()=>document.querySelector('.density-menu')?.scrollTop>0)
@@ -172,6 +185,7 @@ try{
  await p.keyboard.press('Escape');await sub().waitFor({state:'hidden'});assert.ok(await menu().isVisible())
  assert.ok(await anchor().evaluate(e=>document.activeElement===e))
  await p.keyboard.press('Escape');await menu().waitFor({state:'hidden'})
+ await p.setViewportSize({width:1024,height:768})
  g=await open();await p.mouse.click(25,23);await menu().waitFor({state:'hidden'});await sub().waitFor({state:'hidden'})
  // Grace across sibling rows must not eat real clicks on existing actions.
  g=await open([.9,.6]);const images=menu().getByRole('menuitem',{name:'文档图片',exact:true})

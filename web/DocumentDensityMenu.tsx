@@ -15,22 +15,33 @@ const submenuWidth = 168, gap = 6, inset = 8
 // itself as a scrollable subpage rather than making a tiny, separate target.
 const minimumSideHeight = 58
 
-export function placeDensityMenu(parent:Box, anchor:Box, viewportLeft:number):DensityPlacement|undefined {
+export function placeDensityMenu(parent:Box, anchor:Box, viewportLeft:number, naturalHeight=Infinity):DensityPlacement|undefined {
   // A parent-menu scroll may take the trigger out of view; never keep a detached
   // flyout around an invisible/clipped row. Inline navigation doesn't scroll the
   // hidden parent, and scrollIntoView is performed before an explicit open.
   if(anchor.top < parent.top || anchor.bottom > parent.bottom || parent.height <= 0) return
   const left = parent.left - gap - submenuWidth
-  const height = parent.bottom - anchor.top
-  return left >= viewportLeft + inset && height >= minimumSideHeight
-    ? {kind:'side',left,top:anchor.top,width:submenuWidth,height}
+  const room = parent.bottom - anchor.top
+  return left >= viewportLeft + inset && room >= minimumSideHeight
+    ? {kind:'side',left,top:anchor.top,width:submenuWidth,height:Math.min(room,naturalHeight)}
     : {kind:'inline',left:parent.left,top:parent.top,width:parent.width,height:parent.height}
 }
 export function sameDensityPlacement(a:DensityPlacement|undefined,b:DensityPlacement|undefined):boolean {
   return a===b || !!a&&!!b&&a.kind===b.kind&&a.left===b.left&&a.top===b.top&&a.width===b.width&&a.height===b.height
 }
+// Read the intrinsic group, not the clipped scrolling menu or duplicated row
+// constants. This also works after switching between side/inline layouts.
+export function densityNaturalHeight(menu:HTMLDivElement):number|undefined {
+  const group=menu.querySelector<HTMLElement>(':scope > [role=group]')
+  if(!group)return
+  const styles=getComputedStyle(menu)
+  const chrome=[styles.paddingTop,styles.paddingBottom,styles.borderTopWidth,styles.borderBottomWidth]
+    .reduce((sum,value)=>sum+Number.parseFloat(value),0)
+  const height=group.getBoundingClientRect().height+chrome
+  return Number.isFinite(height)&&height>0?height:undefined
+}
 export function densityStyle(placement:DensityPlacement):CSSProperties {
-  return {left:placement.left,top:placement.top,width:placement.width,height:placement.height,maxHeight:placement.height}
+  return {left:placement.left,top:placement.top,width:placement.width,height:placement.kind==='inline'?placement.height:undefined,maxHeight:placement.height}
 }
 
 type Props = {

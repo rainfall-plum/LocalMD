@@ -106,7 +106,7 @@
 .layout-menu .density-trigger[aria-expanded=true]{background:var(--bg-hover)}
 .layout-menu .density-next{margin-inline-start:auto;flex:none}
 .density-menu{z-index:7;box-sizing:border-box;overflow-y:auto;overflow-x:hidden}
-.density-menu[data-placement=side]{overflow-y:scroll;scrollbar-width:auto;scrollbar-color:auto}
+.density-menu[data-placement=side]{overflow-y:auto;scrollbar-width:auto;scrollbar-color:auto}
 .density-menu[data-placement=side]::-webkit-scrollbar{width:7px}
 .density-menu[data-placement=side]::-webkit-scrollbar-thumb{background:var(--border-divider);border:1px solid var(--bg-primary);border-radius:7px}
 .density-menu .density-option{height:34px;min-height:34px;gap:8px;text-align:start}
