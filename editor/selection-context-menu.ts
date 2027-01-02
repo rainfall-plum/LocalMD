@@ -399,6 +399,19 @@ function skippedFencedRoots(s:Extract<Selected,{range:Range}>,m:BlockModel,host:
 }
 // Return the owner's label, not the whole LI (which can contain another
 // list). Table cells use a physical row/column address, never their text.
+// A loose item may expose multiple direct P children. Do not count nested
+// paragraphs, or accept a paragraph after a non-primary subtree.
+function directListParagraphs(li:Element):Element[]|undefined{
+ const paragraphs=Array.from(li.children).filter(c=>c.matches('p'))
+ if(!paragraphs.length)return []
+ let nested=false
+ for(const c of Array.from(li.children)){
+  if(c.matches('ol,ul'))nested=true
+  else if(!c.matches('wbr')&&(!c.matches('p')||nested))return
+ }
+ if(Array.from(li.childNodes).some(n=>n instanceof Text&&n.data.replace(/[\u200b\r\n]/g,'').trim()!==''))return
+ return paragraphs
+}
 function rowLabel(top:Element,p:InlineRowPick):Element|undefined{
  if(p.cell){
   const table=top instanceof HTMLTableElement?top:top.querySelector(':scope > table')
@@ -417,6 +430,12 @@ function rowLabel(top:Element,p:InlineRowPick):Element|undefined{
  if(p.item<0)return top.matches('p,h1,h2,h3,h4,h5,h6')?top:undefined
  if(!top.matches('ol,ul'))return
  const li=top.querySelectorAll('li')[p.item]
+ if(p.paragraphOrdinal!==undefined){
+  if(!li)return
+  const ps=directListParagraphs(li)
+  if(!ps||p.paragraphCount!==(ps.length||1))return
+  return ps.length?ps[p.paragraphOrdinal]:p.paragraphOrdinal===0?li:undefined
+ }
  return li?.firstElementChild?.matches('p')?li.firstElementChild:li
 }
 function labelRange(label:Element){
@@ -427,13 +446,15 @@ function labelRange(label:Element){
  }
  return whole
 }
-function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof inlineRange>,m:BlockModel,host:Host):InlineRowPick[]|undefined{
+function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof inlineRange>,m:BlockModel,host:Host,extended=false):InlineRowPick[]|undefined{
  if(!hit)return
  const groups:{el:Element;first:typeof hit.leaves[number];last:typeof hit.leaves[number]}[]=[]
  for(const leaf of hit.leaves){
   const el=leaf.node.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,li,td,th')
   if(!el||!s.pane.contains(el))return
-  const li=el.closest('li'),cell=el.closest('td,th'),owner=cell??li??el
+  const li=el.closest('li'),cell=el.closest('td,th')
+  if(extended&&li&&!cell&&el!==li&&(!el.matches('p')||el.parentElement!==li))return
+  const owner=cell??(extended&&li&&el.matches('p')&&el.parentElement===li?el:li)??el
   if(groups.at(-1)?.el===owner)groups.at(-1)!.last=leaf
   else groups.push({el:owner,first:leaf,last:leaf})
   if(groups.length>128)return
@@ -446,7 +467,16 @@ function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof in
    const index=host.index(top,m);if(index===undefined)return
    rec={index,items:new Map(top.matches('ul,ol')?Array.from(top.querySelectorAll('li'),(e,i)=>[e,i]):[])};roots.set(top,rec)
   }
-  const item=el.matches('li')?rec.items.get(el)??-1:-1
+  const itemEl=el.matches('li')?el:extended&&el.matches('p')&&el.parentElement?.matches('li')?el.parentElement:undefined
+  const item=itemEl?rec.items.get(itemEl)??-1:-1
+  let paragraphOrdinal:number|undefined,paragraphCount:number|undefined
+  if(extended&&itemEl){
+   if(item<0)return
+   const ps=directListParagraphs(itemEl);if(!ps)return
+   paragraphOrdinal=ps.length?ps.indexOf(el):el===itemEl?0:-1
+   paragraphCount=ps.length||1
+   if(paragraphOrdinal<0)return
+  }
   const row=el.parentElement
   const cell=el instanceof HTMLTableCellElement&&row instanceof HTMLTableRowElement?{row:row.rowIndex,column:el.cellIndex}:undefined
   let path:number[]|undefined
@@ -461,14 +491,25 @@ function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof in
     const i=children.indexOf(n);if(i<0)return;path.unshift(i);n=quote
    }
   }
-  const pick:InlineRowPick={index:rec.index,item,cell,path,start:0,end:0}
-  const label=el.matches('li')?(el.firstElementChild?.matches('p')?el.firstElementChild:el):el
+  const pick:InlineRowPick={index:rec.index,item,cell,path,start:0,end:0,paragraphOrdinal,paragraphCount}
+  const label=extended&&item>=0?rowLabel(top,pick):el.matches('li')?(el.firstElementChild?.matches('p')?el.firstElementChild:el):el
+  if(!label||extended&&item>=0&&label!==el)return
   if(cell||path?rowLabel(top,pick)!==el:item<0&&!(top===el&&el.matches('p,h1,h2,h3,h4,h5,h6')))return
   const whole=labelRange(label)
   if(whole.comparePoint(first.node,first.a)!==0||whole.comparePoint(last.node,last.b)!==0)return
   const pre=whole.cloneRange();pre.setEnd(first.node,first.a)
   const tail=whole.cloneRange();tail.setEnd(last.node,last.b)
   pick.observed=selectedText(whole);pick.start=selectedText(pre).length;pick.end=selectedText(tail).length
+  if(extended&&item>=0&&label.textContent?.includes('\n')&&!label.querySelector('br')){
+   pick.observedLF=selectedText(whole,true)
+   pick.startLF=selectedText(pre,true).length;pick.endLF=selectedText(tail,true).length
+   // If a real endpoint included an unselectable LF seam that the generic
+   // visible collector trimmed away, its direction cannot be restored
+   // with exact coordinates by this initial implementation.
+   if(pick.observedLF.includes('\n')&&(
+     first===hit.leaves[0]&&(s.startNode!==first.node||s.startOffset!==first.a)||
+     last===hit.leaves.at(-1)&&(s.endNode!==last.node||s.endOffset!==last.b)))return
+  }
   out.push(pick)
  }
  return out
@@ -530,6 +571,10 @@ function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|
    }
    if(text!==p.observed||p.observedLF!==undefined&&selectedText(whole,true)!==p.observedLF)return false
    const start=ends.length===0,point=logicalPoint(leaves,start?p.start:p.end,start);if(!point)return false
+   if(p.observedLF!==undefined){
+    const before=whole.cloneRange();before.setEnd(...point)
+    if(selectedText(before,true).length!==(start?p.startLF:p.endLF))return false
+   }
    ends.push(point)
   }
   if(apply){const sel=pane.ownerDocument.getSelection();if(!sel)return false
@@ -1447,19 +1492,15 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // A fallback source-map proof only authorizes B/I/S. Existing structural
   // conversion, clear-format and single-line behavior see the old rows.
   let parts=structuralParts
-  if(!parts&&exact&&model&&!win&&(picks||raw)){
-   // Only the failed old proof pays for the additional LF projection.
-   // Reuse its ordered LI/text picks rather than walking the selection again.
-   const witnessed=picks&&picks.map(p=>{
-    if(p.item<0)return p
-    const top=s.pane.children[p.index],label=top&&rowLabel(top,p)
-    return label?.textContent?.includes('\n')&&!label.querySelector('br')
-     ?{...p,observedLF:selectedText(labelRange(label),true)}:p
-   })
-   const possible=witnessed?.some(p=>p.observedLF?.includes('\n'))||
+  if(!parts&&exact&&model&&!win){
+   const possible=range&&hit?.leaves.some(leaf=>leaf.node.parentElement?.closest('li'))||
     raw&&model.blocks.some(b=>b.type==='NodeList'&&b.start<raw.end&&b.end>raw.start&&/\n/.test(model.source.slice(b.start,b.end)))
    if(possible){
-    const next=prepareInlineRows(model,(witnessed??raw)!,host.exactAliasObserved,skipped?.indices,true)
+    // The ordinary DOM collector remains unchanged. Only an otherwise
+    // failed list proof needs direct (LI, P ordinal) and LF coordinates.
+    const witnessed=range&&hit?richRowPicks(range,hit,model,indexer,true):undefined
+    const selected=witnessed??raw
+    const next=selected&&prepareInlineRows(model,selected,host.exactAliasObserved,skipped?.indices,true)
     if(next){parts=next;picks=witnessed}
    }
   }

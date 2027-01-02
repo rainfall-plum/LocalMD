@@ -466,9 +466,9 @@ export function selectionClearFormat(m:BlockModel,index:number,pick:Pick,render:
 // One line of visible inline content has its own owner. A list marker is
 // structure, never part of that line's text range. Keep repeated labels
 // distinct by (proved root, preorder list-item ordinal), not a text search.
-export type InlineRowPick={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;observed?:string;observedLF?:string}
+export type InlineRowPick={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;observed?:string;observedLF?:string;startLF?:number;endLF?:number;paragraphOrdinal?:number;paragraphCount?:number}
 export type RowAction='bold'|'italic'|'strike'|'clear'
-type Row={node:AstJsonObject;from:number;to:number;tree:ClearNode[];visible:string;prefix:AstJsonObject[];slot:number;kind:'paragraph'|'heading'|'list'|'cell'|'quote';cell?:{row:number;column:number;alignment:string};path?:number[];continuation?:{segments:Row[];breaks:AstJsonObject[]}}
+type Row={node:AstJsonObject;from:number;to:number;tree:ClearNode[];visible:string;prefix:AstJsonObject[];slot:number;kind:'paragraph'|'heading'|'list'|'cell'|'quote';cell?:{row:number;column:number;alignment:string};path?:number[];item?:number;paragraphOrdinal?:number;paragraphCount?:number;continuation?:{segments:Row[];breaks:AstJsonObject[]}}
 type RowPart={row:Row;a:number;b:number;index:number;item:number}
 const rowMarker={bold:'**',italic:'*',strike:'~~'}
 const rowKind={bold:'NodeStrong',italic:'NodeEmphasis',strike:'NodeStrikethrough'}
@@ -554,47 +554,63 @@ function makeRows(m:BlockModel,index:number,continuations=false):(Row|undefined)
  if(root.Type!=='NodeList')return
  const g=mapListSource(root,raw,true);if(!g)return
  const rows:(Row|undefined)[]=[]
- let complete=true,previousEnd=0
+ let complete=true,previousEnd=0,itemOrdinal=0
  function walk(group:ListGroup){
   for(const row of group.items){
-   // Account for the entire item, not just its first paragraph. The richer
-   // multi-paragraph, fence or quote case needs a distinct source owner.
-   const ct=kids(row.node)
-   if(ct[0]?.Type!=='NodeParagraph'||ct.slice(1).some(n=>n.Type!=='NodeList')||
-      raw.slice(previousEnd,row.start).trim()!==''){complete=false;return}
-   const lf=raw.indexOf('\n',row.start),stop=Math.min(lf<0?row.end:lf,row.end),end=stop-(raw[stop-1]==='\r'?1:0)
+   const ct=kids(row.node),item=itemOrdinal++
+   if(ct[0]?.Type!=='NodeParagraph'||raw.slice(previousEnd,row.start).trim()!==''){complete=false;return}
    const width=row.indent+row.marker.length+row.pad.length,from=row.start+width
-   const soft=continuations&&kids(ct[0]).some(n=>n.Type==='NodeSoftBreak')?splitSoftParagraph(ct[0]):undefined
-   if(soft){
-    // Only canonical, explicit LF continuations. The physical segment
-    // source spelling, exact indentation and break node all own proof.
-    // A mark which crosses a LF cannot be split by clearNode, and is refused.
-    if(raw.includes('\r')||Number((group.node.ListData as {Typ?:number})?.Typ??0)===3||
-       kids(ct[0]).some(n=>n.Type==='NodeTaskListItemMarker')||raw.includes('<!-- localmd:ol:')||
-       soft.segments.length>128){complete=false;return}
-    const segments:Row[]=[]
-    let a=from,z=end
-    for(let i=0;i<soft.segments.length;i++){
-     if(i){
-      if(raw[z]!=='\n'||raw.slice(z+1,z+1+width)!==' '.repeat(width)){complete=false;return}
-      a=z+1+width
-      const lf=raw.indexOf('\n',a)
-      z=Math.min(lf<0?row.end:lf,row.end)
-     }
-     if(a>=z||raw[a]===' '||raw[z-1]===' '){complete=false;return}
-     const v=label(soft.segments[i],block.start+a,block.start+z,'list',rows.length)
-     if(!v||!v.visible.length){complete=false;return}
-     segments.push(v)
-    }
-    rows.push({node:ct[0],from:block.start+from,to:block.start+z,tree:segments.flatMap(v=>v.tree),
-      visible:segments.map(v=>v.visible).join(''),prefix:[],kind:'list',slot:rows.length,
-      continuation:{segments,breaks:soft.breaks}})
-    previousEnd=z
-   }else{
+   const lf=raw.indexOf('\n',row.start),stop=Math.min(lf<0?row.end:lf,row.end),end=stop-(raw[stop-1]==='\r'?1:0)
+   if(!continuations){
+    // Existing single-label path is unchanged.
+    if(ct.slice(1).some(n=>n.Type!=='NodeList')){complete=false;return}
     rows.push(label(ct[0],block.start+from,block.start+end,'list',rows.length))
-    previousEnd=end
+    previousEnd=end;row.children.forEach(walk);continue
    }
-   row.children.forEach(walk)
+   let paragraphs=0
+   while(paragraphs<ct.length&&ct[paragraphs].Type==='NodeParagraph')paragraphs++
+   if(ct.slice(paragraphs).some(n=>n.Type!=='NodeList')||paragraphs>128){complete=false;return}
+   const task=Number((group.node.ListData as {Typ?:number})?.Typ??0)===3
+   const ordinary=!(raw.includes('\r')||task||raw.includes('<!-- localmd:ol:'))
+   if(paragraphs>1&&!ordinary){complete=false;return}
+   let a=from,z=end
+   for(let ordinal=0;ordinal<paragraphs;ordinal++){
+    const node=ct[ordinal]
+    if(ordinal){
+     // An exact authored empty LF line separates independent paragraph
+     // owners; indentation belongs to the LI, not its selected text.
+     if(raw.slice(z,z+2)!=='\n\n'||raw.slice(z+2,z+2+width)!==' '.repeat(width)){complete=false;return}
+     a=z+2+width
+     const next=raw.indexOf('\n',a);z=Math.min(next<0?row.end:next,row.end)
+    }
+    const address={item,paragraphOrdinal:ordinal,paragraphCount:paragraphs}
+    const soft=kids(node).some(n=>n.Type==='NodeSoftBreak')?splitSoftParagraph(node):undefined
+    if(soft){
+     if(!ordinary||kids(node).some(n=>n.Type==='NodeTaskListItemMarker')||soft.segments.length>128){complete=false;return}
+     const segments:Row[]=[],beginning=a
+     for(let i=0;i<soft.segments.length;i++){
+      if(i){
+       if(raw[z]!=='\n'||raw.slice(z+1,z+1+width)!==' '.repeat(width)){complete=false;return}
+       a=z+1+width
+       const next=raw.indexOf('\n',a);z=Math.min(next<0?row.end:next,row.end)
+      }
+      if(a>=z||raw[a]===' '||raw[z-1]===' '){complete=false;return}
+      const v=label(soft.segments[i],block.start+a,block.start+z,'list',rows.length)
+      if(!v||!v.visible.length){complete=false;return}
+      segments.push({...v,...address})
+     }
+     rows.push({node,from:block.start+beginning,to:block.start+z,tree:segments.flatMap(v=>v.tree),
+       visible:segments.map(v=>v.visible).join(''),prefix:[],kind:'list',slot:rows.length,...address,
+       continuation:{segments,breaks:soft.breaks}})
+    }else{
+     if(paragraphs>1&&(a>=z||raw[a]===' '||raw[z-1]===' ')){complete=false;return}
+     const v=label(node,block.start+a,block.start+z,'list',rows.length)
+     if(!v){complete=false;return}
+     rows.push({...v,...address})
+    }
+    if(rows.length>128){complete=false;return}
+   }
+   previousEnd=z;row.children.forEach(walk)
   }
  }
  walk(g);return complete&&!raw.slice(previousEnd).trim()?rows:undefined
@@ -646,6 +662,16 @@ function exactRowSelection(xs:ClearNode[],a:number,b:number,base=0):boolean{
 }
 const preparedOwner=new WeakMap<RowPart[],BlockModel>()
 const preparedContinuations=new WeakSet<RowPart[]>()
+const itemOrdinal=(r:Row)=>r.item??r.slot
+const extendedRoot=(rows:(Row|undefined)[])=>rows.some(r=>r?.continuation||(r?.paragraphCount??1)>1)
+function lfOffset(r:Row,at:number,end:boolean){
+ let visible=0,physical=0
+ for(const line of r.continuation?.segments??[r]){
+  const next=visible+line.visible.length
+  if(end?at>visible&&at<=next:at>=visible&&at<next)return physical+at-visible
+  visible=next;physical+=line.visible.length+1
+ }
+}
 function sliceRowSource(r:Row,start:number,end:number){
  const rows=r.continuation?.segments??[r]
  let visible=0,first:number|undefined,last:number|undefined
@@ -685,6 +711,7 @@ function physicalParts(parts:RowPart[]):RowPart[]{
 // merely by identifying the first and last labels or by matching their text.
 export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,aliasObserved?:(raw:string,observed:string)=>boolean,skippedCodeRoots?:ReadonlySet<number>,continuations=false):RowPart[]|undefined{
  const parts:RowPart[]=[],skipped:number[]=[]
+ let extendedWitness=false
  const validFence=(i:number)=>Number.isSafeInteger(i)&&!m.blocks[i]?.protected&&m.blocks[i]?.type==='NodeCodeBlock'&&blockWitnesses(m)?.[i]?.Type==='NodeCodeBlock'
  if(Array.isArray(selection)){
   if(!selection.length||selection.length>128)return
@@ -695,11 +722,16 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
    if(rc&&(!Array.isArray(aligns)||!Number.isSafeInteger(rc.row)||rc.row<0||
      !Number.isSafeInteger(rc.column)||rc.column<0||rc.column>=aligns.length))return
    const r=rc&&Array.isArray(aligns)?rows?.[rc.row*aligns.length+rc.column]:
-     p.path?rows?.find(r=>r?.kind==='quote'&&equal(r.path,p.path)):rows?.[Math.max(p.item,0)]
+     p.path?rows?.find(r=>r?.kind==='quote'&&equal(r.path,p.path)):
+     p.paragraphOrdinal!==undefined?rows?.find(r=>r?.kind==='list'&&itemOrdinal(r)===p.item&&r.paragraphOrdinal===p.paragraphOrdinal):
+     rows?.[Math.max(p.item,0)]
    if(rc&&(r?.cell?.row!==rc.row||r.cell.column!==rc.column))return
    if(!Number.isSafeInteger(p.index)||!Number.isSafeInteger(p.item)||!r||
-    (r.kind==='cell')!==!!p.cell||(r.kind==='quote')!==!!p.path||(r.kind==='list'?p.item!==r.slot:p.item!==-1)||
-    (r.continuation&&p.observedLF!==r.continuation.segments.map(x=>x.visible).join('\n'))||
+    (r.kind==='cell')!==!!p.cell||(r.kind==='quote')!==!!p.path||(r.kind==='list'?p.item!==itemOrdinal(r):p.item!==-1)||
+    (continuations&&r.kind==='list'&&(p.paragraphOrdinal===undefined||p.paragraphCount===undefined))||
+    (p.paragraphOrdinal!==undefined&&(r.paragraphOrdinal!==p.paragraphOrdinal||r.paragraphCount!==p.paragraphCount))||
+    (r.continuation&&(p.observedLF!==r.continuation.segments.map(x=>x.visible).join('\n')||
+      p.startLF!==lfOffset(r,p.start,false)||p.endLF!==lfOffset(r,p.end,true)))||
     (p.observed!==r.visible&&!(typeof p.observed==='string'&&p.observed.length===r.visible.length&&aliasObserved?.(r.visible,p.observed)))||!Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||
     p.start<0||p.end>r.visible.length||p.start>=p.end||
     !glyphBoundary(r.visible,p.start)||!glyphBoundary(r.visible,p.end)||
@@ -712,6 +744,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   for(let i=first.index;i<=last.index;i++){
    if(skippedCodeRoots?.has(i))continue // exactly one witnessed complete intervening fence
    const rows=labelRows(m,i,continuations);if(!rows)return
+   if(continuations&&extendedRoot(rows))extendedWitness=true
    for(let j=i===first.index?first.row.slot:0;j<=(i===last.index?last.row.slot:rows.length-1);j++){
     const row=rows[j];if(!row)return
     if(!row.visible.length)continue
@@ -730,6 +763,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
    if(validFence(block.index)&&start<block.start&&block.end<end){skipped.push(block.index);continue}
    const rows=labelRows(m,block.index,continuations)
    if(!rows||rows.some(r=>!r))return
+   if(continuations&&extendedRoot(rows))extendedWitness=true
    for(const r of rows){
     if(!r)return
     const a=Math.max(start,r.from),b=Math.min(end,r.to)
@@ -740,14 +774,14 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
     // never a non-empty slice of inline syntax (e.g. half of a delimiter).
     if(!visible)return
     if(!glyphBoundary(r.visible,visible.start)||!glyphBoundary(r.visible,visible.end))return
-    parts.push({row:r,a:visible.start,b:visible.end,index:block.index,item:r.kind==='list'?r.slot:-1})
+    parts.push({row:r,a:visible.start,b:visible.end,index:block.index,item:r.kind==='list'?itemOrdinal(r):-1})
     if(parts.length>128)return
    }
   }
  }
  if(!parts.length||skipped.some(i=>i<=parts[0].index||i>=parts.at(-1)!.index))return
  if(continuations){
-  if(!parts.some(p=>p.row.continuation)||parts.at(-1)!.row.to-parts[0].row.from>16384)return
+  if(!extendedWitness||parts.at(-1)!.row.to-parts[0].row.from>16384)return
   preparedContinuations.add(parts)
   if(physicalParts(parts).length>128)return
  }
