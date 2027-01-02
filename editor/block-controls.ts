@@ -14,7 +14,7 @@ type Owner=OwnerIdentity&{render:(md:string)=>string}
 // A segmented edit restores its directional selection before the native
 // history snapshot, including when the selection palette is not enabled.
 type SelectionVerifier={verify:(pane:HTMLElement,next:boolean,apply:boolean)=>boolean}
-export type InlineSelectionProof=SelectionVerifier&({kind:'inline-marks'}|{kind:'whole-blocks';
+export type InlineSelectionProof=SelectionVerifier&({kind:'inline-marks';requireExact?:true}|{kind:'whole-blocks';
  before:SelectionWitness;after:SelectionWitness})
 export type BlockControlsOwner={
   current:()=>boolean; visible:()=>boolean; sample:()=>Owner|undefined

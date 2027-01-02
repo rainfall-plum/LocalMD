@@ -6,7 +6,7 @@ import {describeWindow,selectionPlanningWindow,type SelectionWindow} from './sel
 import {provedPlainWindow,rebasePlainPlan,type PlainWindow} from './selection-plain-window'
 import {sourceInlineUnitAllowed} from './selection-inline-unit'
 import {mapListSource} from './list-item-move'
-import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,rowFormattingNeedsExactProjection,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
 import {planSelectionStructuralRules,structuralSelectionAfter} from './selection-structural-rules'
 import type {AstJsonObject} from './ast-view'
 import type {BlockControlsOwner,InlineSelectionProof} from './block-controls'
@@ -15,7 +15,7 @@ import {planWysInlineCode} from './inline-code-selection'
 import {placeSelectionPair,placeTypeMenu,type PopupRect} from './selection-obstacle'
 import {panelGuardRects} from './context-anchor'
 type Identity={pane:HTMLElement;mode:Owner['mode'];epoch:number;domain:string}
-type Host=BlockControlsOwner&{gestureIdentity:()=>Identity|undefined;exactInlineBase:(owner:Owner)=>boolean;exactAliasObserved?:(raw:string,observed:string)=>boolean;settleNative:(pane:HTMLElement,force:boolean,discard?:boolean)=>void;serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
+type Host=BlockControlsOwner&{gestureIdentity:()=>Identity|undefined;exactInlineBase:(owner:Owner)=>boolean;exactInlineProjection:(owner:Owner)=>boolean;exactInlineCandidate:(owner:Owner,next:string)=>boolean;exactAliasObserved?:(raw:string,observed:string)=>boolean;settleNative:(pane:HTMLElement,force:boolean,discard?:boolean)=>void;serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
 // DOM Range offsets count every childNode, not just elements. Chromium can
@@ -27,10 +27,34 @@ function elementAtBoundary(host:Element,at:number,end:boolean){
   if(child.nodeType===Node.TEXT_NODE&&child.textContent?.replace(/[\u200b\s]/g,''))return
  }
 }
-function selectedText(r:Range,preserveLF=false){
+function selectedText(r:Range){
  const copy=r.cloneContents()
  copy.querySelectorAll('.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable="false"]').forEach(n=>n.remove())
- return (copy.textContent??'').replace(preserveLF?/[\u200b]/g:/[\u200b\r\n]/g,'')
+ return (copy.textContent??'').replace(/[\u200b\r\n]/g,'')
+}
+// Exact LF/BR provenance, used only by the extended mark planner, never
+// the native/structural paths. A browser placeholder BR is not a break.
+function breakProjection(r:Range){
+ const copy=r.cloneContents()
+ copy.querySelectorAll('.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable="false"]').forEach(n=>n.remove())
+ const walk=document.createTreeWalker(copy,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT)
+ let text='',breaks='',count=0
+ for(let n=walk.nextNode();n;n=walk.nextNode()){
+  if(++count>2048)return
+  if(n instanceof Text){
+   const data=n.data.replace(/[\u200b]/g,'')
+   text+=data;breaks+=(data.match(/\n/g)??[]).map(()=> 'S').join('')
+  }else if(n instanceof Element&&n.matches('br')){
+   if(n.getAttribute('data-lmd-hard-break')!=='1')return
+   text+='\n';breaks+='H'
+  }
+  if(text.length>16384)return
+ }
+ return {text,breaks}
+}
+function directHardBreak(br:Element){
+ const p=br.parentElement
+ return br.matches('br[data-lmd-hard-break="1"]')&&!!p&&p.matches('li,li > p')&&p.isContentEditable
 }
 function listPoint(owner:Owner,m:BlockModel,index:number,top:Element,node:Node,offset:number,end:boolean):{offset:number;exact:boolean}|undefined{
  if(node instanceof Element&&node.matches('ol,ul')){
@@ -338,11 +362,11 @@ function nativeSafe(s:Selected,name:NativeFormat,mode:Owner['mode']){
 // Chromium may leave an endpoint on LI/UL, the next line at offset zero,
 // or an IR marker. For inline commands compare the actual selected visible
 // text nodes; never mistake those structural endpoints for a second label.
-function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element>){
+function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element>,hardLists=false){
  const r=s.range,common=r.commonAncestorContainer
- const denied='pre,[data-type="code-block"],img,textarea,br,hr,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[hidden],[contenteditable=false]:not(input[type=checkbox])'
+ const denied='pre,[data-type="code-block"],img,textarea,'+(hardLists?'':'br,')+'hr,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[hidden],[contenteditable=false]:not(input[type=checkbox])'
  const protectedAt=(n:Node)=>{const e=parent(n)?.closest(denied);return e&&e!==s.pane&&s.pane.contains(e)}
- if(protectedAt(s.startNode)||protectedAt(s.endNode))return
+ if(protectedAt(s.startNode)||protectedAt(s.endNode)||hardLists&&[s.startNode,s.endNode].some(n=>n instanceof Element&&n.matches('br')))return
  const next=(node:Node):Node|null=>{while(node!==common&&node.parentNode){if(node.nextSibling)return node.nextSibling;node=node.parentNode}return null}
  let n:Node|null=s.startNode instanceof Text?s.startNode:s.startNode.childNodes[s.startOffset]??next(s.startNode),steps=0
  const leaves:{node:Text;a:number;b:number}[]=[],accounted:string[]=[]
@@ -360,7 +384,7 @@ function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element
     if(skippedChars>131072)return
     accounted.push(visible);skipped++;n=next(n);continue
    }
-   if(r.intersectsNode(n)&&n.matches(denied))return
+   if(r.intersectsNode(n)&&(n.matches(denied)||hardLists&&n.matches('br')&&!directHardBreak(n)))return
    if(n.matches('.vditor-ir__marker,input[type=checkbox]')){n=next(n);continue}
   }else if(n instanceof Text&&r.intersectsNode(n)&&!n.parentElement?.closest(ignoredSelectionText)){
    let a=n===s.startNode?s.startOffset:0,b=n===s.endNode?s.endOffset:n.length
@@ -500,9 +524,12 @@ function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof in
   const pre=whole.cloneRange();pre.setEnd(first.node,first.a)
   const tail=whole.cloneRange();tail.setEnd(last.node,last.b)
   pick.observed=selectedText(whole);pick.start=selectedText(pre).length;pick.end=selectedText(tail).length
-  if(extended&&item>=0&&label.textContent?.includes('\n')&&!label.querySelector('br')){
-   pick.observedLF=selectedText(whole,true)
-   pick.startLF=selectedText(pre,true).length;pick.endLF=selectedText(tail,true).length
+  if(extended&&item>=0&&(label.textContent?.includes('\n')||label.querySelector('br'))){
+   if(Array.from(label.querySelectorAll('br')).some(n=>whole.intersectsNode(n)&&(!directHardBreak(n)||n.parentElement!==label)))return
+   const lf=breakProjection(whole),startLF=breakProjection(pre),endLF=breakProjection(tail)
+   if(!lf||!startLF||!endLF)return
+   pick.observedLF=lf.text;pick.observedBreaks=lf.breaks
+   pick.startLF=startLF.text.length;pick.endLF=endLF.text.length
    // If a real endpoint included an unselectable LF seam that the generic
    // visible collector trimmed away, its direction cannot be restored
    // with exact coordinates by this initial implementation.
@@ -542,10 +569,10 @@ function markDecision(s:Selected,mode:Owner['mode'],command:RowAction,cheap=fals
  if(s.startNode!==s.endNode&&s.range.cloneContents().querySelector('strong,b,em,i,s,strike,del,a,code,li,p,h1,h2,h3,h4,h5,h6,td,th,img,br,pre,[contenteditable=false]'))return 'prove'
  return cheap||command==='clear'||nativeSafe(s,command,mode)?'native':'prove'
 }
-function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|undefined,nextPicks?:InlineRowPick[]):InlineSelectionProof|undefined{
+function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|undefined,nextPicks?:InlineRowPick[],requireExact=false):InlineSelectionProof|undefined{
  if(!('range' in s)){
   if(!after)return
-  return {kind:'inline-marks',verify(pane,isNext,apply){
+  return {kind:'inline-marks',...(requireExact?{requireExact:true as const}:{}),verify(pane,isNext,apply){
    if(!(pane instanceof HTMLTextAreaElement))return false
    const {start,end}=isNext?after:s
    if(start<0||start>=end||end>pane.value.length)return false
@@ -555,7 +582,7 @@ function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|
  }
  if(!picks?.length)return
  const picksCopy=picks.map(p=>({...p}))
- return {kind:'inline-marks',verify(pane,isNext,apply){
+ return {kind:'inline-marks',...(requireExact?{requireExact:true as const}:{}),verify(pane,isNext,apply){
   const endpoints=isNext&&nextPicks?.length?nextPicks:picksCopy
   const ends:[Text,number][]=[]
   for(const p of [endpoints[0],endpoints[endpoints.length-1]]){
@@ -569,11 +596,16 @@ function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|
     const v=selectionChars(n.data);if(!v)continue
     leaves.push({node:n,start:text.length,end:text.length+v.length});text+=v
    }
-   if(text!==p.observed||p.observedLF!==undefined&&selectedText(whole,true)!==p.observedLF)return false
+   if(text!==p.observed)return false
+   if(p.observedLF!==undefined){
+    if(Array.from(label.querySelectorAll('br')).some(n=>whole.intersectsNode(n)&&(n.getAttribute('data-lmd-hard-break')!=='1'||n.parentElement!==label)))return false
+    const projection=breakProjection(whole)
+    if(projection?.text!==p.observedLF||projection.breaks!==p.observedBreaks)return false
+   }
    const start=ends.length===0,point=logicalPoint(leaves,start?p.start:p.end,start);if(!point)return false
    if(p.observedLF!==undefined){
     const before=whole.cloneRange();before.setEnd(...point)
-    if(selectedText(before,true).length!==(start?p.startLF:p.endLF))return false
+    if(breakProjection(before)?.text.length!==(start?p.startLF:p.endLF))return false
    }
    ends.push(point)
   }
@@ -1493,15 +1525,19 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // conversion, clear-format and single-line behavior see the old rows.
   let parts=structuralParts
   if(!parts&&exact&&model&&!win){
-   const possible=range&&hit?.leaves.some(leaf=>leaf.node.parentElement?.closest('li'))||
+   let extendedHit=hit
+   if(!extendedHit&&range&&host.exactInlineProjection(live)&&Array.from(range.pane.children).some(n=>
+     n.matches('ol,ul')&&range.range.intersectsNode(n)&&n.querySelector('br[data-lmd-hard-break="1"]')))
+    extendedHit=inlineRange(range,skipped?.nodes,true)
+   const possible=range&&extendedHit?.leaves.some(leaf=>leaf.node.parentElement?.closest('li'))||
     raw&&model.blocks.some(b=>b.type==='NodeList'&&b.start<raw.end&&b.end>raw.start&&/\n/.test(model.source.slice(b.start,b.end)))
    if(possible){
-    // The ordinary DOM collector remains unchanged. Only an otherwise
-    // failed list proof needs direct (LI, P ordinal) and LF coordinates.
-    const witnessed=range&&hit?richRowPicks(range,hit,model,indexer,true):undefined
+    const witnessed=range&&extendedHit?richRowPicks(range,extendedHit,model,indexer,true):undefined
     const selected=witnessed??raw
     const next=selected&&prepareInlineRows(model,selected,host.exactAliasObserved,skipped?.indices,true)
-    if(next){parts=next;picks=witnessed}
+    if(next&&(!rowFormattingNeedsExactProjection(next)||host.exactInlineProjection(live))){
+     parts=next;picks=witnessed // unrelated native link/code routes retain the original adjusted range
+    }
    }
   }
   if('value' in s&&parts?.length===1){
@@ -1514,7 +1550,13 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    if(!key||!model||!parts)return
    if(saved.inlineKey!==key){saved.inlineKey=key;saved.inlinePlans=new Map()}
    const plans=saved.inlinePlans!
-   if(!plans.has(name))plans.set(name,planRowFormatting(model,parts,name,live.render,true))
+   if(!plans.has(name)){
+    const plan=planRowFormatting(model,parts,name,live.render,true)
+    // An extended hard-break button may not advertise a candidate which
+    // the rich serializer would normalize. This extra bounded projection
+    // is only for the explicit hard-break scope, not P0/P1 or ordinary rows.
+    plans.set(name,plan&&rowFormattingNeedsExactProjection(parts)&&!host.exactInlineCandidate(live,plan.expectedText)?undefined:plan)
+   }
    return plans.get(name)
   }
   return {model,parts,structuralParts,structuralKey:structuralParts?key:undefined,picks,adjusted,route,routeFor,preview,win,raw,key,exact,s,indexer}
@@ -1529,7 +1571,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const win=state.win,delta=win?.offset??0
   const edit=win?rebasePlainPlan(win,full,live.render):full;if(!edit)return false
   const after=state.raw&&rowSelectionAfter(full,state.raw)
-  const w=selectionWitness(s,win?picks?.map(p=>({...p,index:p.index+win.rootOffset})):picks,after&&{start:after.start+delta,end:after.end+delta})
+  const w=selectionWitness(s,win?picks?.map(p=>({...p,index:p.index+win.rootOffset})):picks,after&&{start:after.start+delta,end:after.end+delta},undefined,rowFormattingNeedsExactProjection(parts))
   if(!w||!w.verify(s.pane,false,false)||!host.nativeOwnerCurrent(live)||!liveOrMenu(s))return false
   const keep=!toolbar.hidden&&selected!==undefined&&valid(selected)
   if(keep)holdPalette()

@@ -1023,14 +1023,14 @@ const blockHost:BlockControlsOwner={
   apply(owner,plan,scope){
     if(!editor||!blockEditable()||source!==plan.baseText||sourceRevision!==plan.baseRevision||
       epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||owner.pane!==editor.vditor[mode]?.element)return false
-    const inline=typeof scope==='object'?scope:undefined,whole=inline?.kind==='whole-blocks'
+    const inline=typeof scope==='object'?scope:undefined,whole=inline?.kind==='whole-blocks',strictInline=inline?.kind==='inline-marks'&&inline.requireExact
     const current=editor,v=current.vditor,pane=owner.pane,prior=source,next=plan.expectedText
     const baseAstSnapshot=!scope&&plan.operation==='move'?commandAstSnapshot():undefined
     const exact=()=>!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!referenceGapFailed
     // Match getMarkdown + the persisted terminal LF policy before touching
     // the live view. No aliases may silently map the expected text elsewhere.
     const seen=text(),resolve=(value:string)=>headingAliases.get(value)??(openingConversion?.normalized===value?openingConversion.original:value)
-    if(!exact()||resolve(next)!==next)return false
+    if(!exact()||resolve(next)!==next||strictInline&&seen!==prior)return false
     const aliasBase=inline&&seen!==prior&&selectionProjectionAlias()
     const aliasInline=!!aliasBase&&aliasBase.raw===prior&&aliasBase.projected===seen&&resolve(seen)===prior
     let aliasCandidate:SelectionProjectionAlias|undefined
@@ -1089,7 +1089,7 @@ const blockHost:BlockControlsOwner={
         return md.replace(/\n+$/,'')+(prior.match(/\n+$/)?.[0]??'')
       })
       // A group move has no permission to normalize any existing Markdown.
-      if(whole&&projected!==next)return false
+      if((whole||strictInline)&&projected!==next)return false
       // Inline marks have no permission to normalize surrounding gaps, numbering,
       // checkboxes or any other source bytes. Restore verified table layout only.
       if(inline&&(seen!==prior||projected!==next)){
@@ -1222,6 +1222,27 @@ const selectionContext=installSelectionToolbar(root,{...blockHost,nativeOwnerCur
   return nativeOwnerCurrent(owner)&&(mode==='sv'||!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!openingReferenceGap&&!referenceGapFailed&&
    (!(openingConversion?.original===source&&openingConversion.normalized!==source)&&
     !Array.from(headingAliases).some(([v,raw])=>raw===source&&v!==source)||!!selectionProjectionAlias()))
+ },
+ exactInlineProjection(owner){
+  if(!nativeOwnerCurrent(owner))return false
+  if(mode==='sv')return owner.pane instanceof HTMLTextAreaElement&&owner.pane.value===source
+  const sample=selectionAliasSample
+  return source.length<=32768&&!tableLayout?.records.length&&!foldLayout.length&&
+    !!sample&&sample.raw===source&&sample.view===source&&sample.revision===sourceRevision&&sample.epoch===epoch&&sample.mode===mode
+ },
+ exactInlineCandidate(owner,next){
+  if(!nativeOwnerCurrent(owner))return false
+  if(mode==='sv')return owner.pane instanceof HTMLTextAreaElement&&owner.pane.value===source
+  if(!editor||source.length>32768||next.length>32768||tableLayout?.records.length||foldLayout.length)return false
+  const v=editor.vditor.lute,currentMode=mode,terminal=source.match(/\n+$/)?.[0]??''
+  // Same detached rich projection as the existing transaction. This is a
+  // capability only; apply() independently repeats source and view checks.
+  const projected=blockProjection(()=>{
+    const html=currentMode==='ir'?v.Md2VditorIRDOM(next):v.Md2VditorDOM(next)
+    const md=currentMode==='ir'?v.VditorIRDOM2Md(html):v.VditorDOM2Md(html)
+    return md.replace(/\n+$/,'')+terminal
+  })
+  return projected===next&&nativeOwnerCurrent(owner)
  },
  exactAliasObserved(raw,observed){return raw===observed||!!selectionProjectionAlias()&&selectionAliasObserved(raw,observed)},
  gestureIdentity(){

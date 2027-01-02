@@ -466,7 +466,7 @@ export function selectionClearFormat(m:BlockModel,index:number,pick:Pick,render:
 // One line of visible inline content has its own owner. A list marker is
 // structure, never part of that line's text range. Keep repeated labels
 // distinct by (proved root, preorder list-item ordinal), not a text search.
-export type InlineRowPick={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;observed?:string;observedLF?:string;startLF?:number;endLF?:number;paragraphOrdinal?:number;paragraphCount?:number}
+export type InlineRowPick={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;observed?:string;observedLF?:string;observedBreaks?:string;startLF?:number;endLF?:number;paragraphOrdinal?:number;paragraphCount?:number}
 export type RowAction='bold'|'italic'|'strike'|'clear'
 type Row={node:AstJsonObject;from:number;to:number;tree:ClearNode[];visible:string;prefix:AstJsonObject[];slot:number;kind:'paragraph'|'heading'|'list'|'cell'|'quote';cell?:{row:number;column:number;alignment:string};path?:number[];item?:number;paragraphOrdinal?:number;paragraphCount?:number;continuation?:{segments:Row[];breaks:AstJsonObject[]}}
 type RowPart={row:Row;a:number;b:number;index:number;item:number}
@@ -484,12 +484,12 @@ function labelRows(m:BlockModel,index:number,continuations=false){
  if(!cache.has(index))cache.set(index,makeRows(m,index,continuations))
  return cache.get(index)
 }
-function splitSoftParagraph(node:AstJsonObject):{segments:AstJsonObject[];breaks:AstJsonObject[]}|undefined{
+function splitPhysicalParagraph(node:AstJsonObject):{segments:AstJsonObject[];breaks:AstJsonObject[]}|undefined{
  const segments:AstJsonObject[]=[],breaks:AstJsonObject[]=[]
  let content:AstJsonObject[]=[]
  const push=()=>{if(!content.length)return false;segments.push({Type:'NodeParagraph',Children:content});content=[];return true}
  for(const child of kids(node)){
-  if(child.Type==='NodeSoftBreak'){
+  if(child.Type==='NodeSoftBreak'||child.Type==='NodeHardBreak'){
    if(child.Data!=='\n'||!push())return
    breaks.push(child)
   }else content.push(child)
@@ -584,7 +584,7 @@ function makeRows(m:BlockModel,index:number,continuations=false):(Row|undefined)
      const next=raw.indexOf('\n',a);z=Math.min(next<0?row.end:next,row.end)
     }
     const address={item,paragraphOrdinal:ordinal,paragraphCount:paragraphs}
-    const soft=kids(node).some(n=>n.Type==='NodeSoftBreak')?splitSoftParagraph(node):undefined
+    const soft=kids(node).some(n=>n.Type==='NodeSoftBreak'||n.Type==='NodeHardBreak')?splitPhysicalParagraph(node):undefined
     if(soft){
      if(!ordinary||kids(node).some(n=>n.Type==='NodeTaskListItemMarker')||soft.segments.length>128){complete=false;return}
      const segments:Row[]=[],beginning=a
@@ -594,8 +594,14 @@ function makeRows(m:BlockModel,index:number,continuations=false):(Row|undefined)
        a=z+1+width
        const next=raw.indexOf('\n',a);z=Math.min(next<0?row.end:next,row.end)
       }
-      if(a>=z||raw[a]===' '||raw[z-1]===' '){complete=false;return}
-      const v=label(soft.segments[i],block.start+a,block.start+z,'list',rows.length)
+      // Hard breaks are admitted only with the exact canonical backslash
+      // spelling. Two spaces may render identically but do not authorize
+      // rewriting the Markdown. The slash stays outside the segment edit.
+      const hard=soft.breaks[i]?.Type==='NodeHardBreak'
+      if(hard&&(raw[z-1]!=='\\'||raw[z-2]==='\\')){complete=false;return}
+      const contentEnd=z-(hard?1:0)
+      if(a>=contentEnd||raw[a]===' '||raw[contentEnd-1]===' '){complete=false;return}
+      const v=label(soft.segments[i],block.start+a,block.start+contentEnd,'list',rows.length)
       if(!v||!v.visible.length){complete=false;return}
       segments.push({...v,...address})
      }
@@ -662,8 +668,12 @@ function exactRowSelection(xs:ClearNode[],a:number,b:number,base=0):boolean{
 }
 const preparedOwner=new WeakMap<RowPart[],BlockModel>()
 const preparedContinuations=new WeakSet<RowPart[]>()
+const preparedHardBreaks=new WeakSet<RowPart[]>()
+export function rowFormattingNeedsExactProjection(parts:RowPart[]){return preparedHardBreaks.has(parts)}
 const itemOrdinal=(r:Row)=>r.item??r.slot
 const extendedRoot=(rows:(Row|undefined)[])=>rows.some(r=>r?.continuation||(r?.paragraphCount??1)>1)
+const hardRoot=(rows:(Row|undefined)[])=>rows.some(r=>r?.continuation?.breaks.some(b=>b.Type==='NodeHardBreak'))
+const breakKinds=(row:Row)=>row.continuation?.breaks.map(b=>b.Type==='NodeHardBreak'?'H':'S').join('')
 function lfOffset(r:Row,at:number,end:boolean){
  let visible=0,physical=0
  for(const line of r.continuation?.segments??[r]){
@@ -711,7 +721,7 @@ function physicalParts(parts:RowPart[]):RowPart[]{
 // merely by identifying the first and last labels or by matching their text.
 export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,aliasObserved?:(raw:string,observed:string)=>boolean,skippedCodeRoots?:ReadonlySet<number>,continuations=false):RowPart[]|undefined{
  const parts:RowPart[]=[],skipped:number[]=[]
- let extendedWitness=false
+ let extendedWitness=false,hardWitness=false
  const validFence=(i:number)=>Number.isSafeInteger(i)&&!m.blocks[i]?.protected&&m.blocks[i]?.type==='NodeCodeBlock'&&blockWitnesses(m)?.[i]?.Type==='NodeCodeBlock'
  if(Array.isArray(selection)){
   if(!selection.length||selection.length>128)return
@@ -730,7 +740,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
     (r.kind==='cell')!==!!p.cell||(r.kind==='quote')!==!!p.path||(r.kind==='list'?p.item!==itemOrdinal(r):p.item!==-1)||
     (continuations&&r.kind==='list'&&(p.paragraphOrdinal===undefined||p.paragraphCount===undefined))||
     (p.paragraphOrdinal!==undefined&&(r.paragraphOrdinal!==p.paragraphOrdinal||r.paragraphCount!==p.paragraphCount))||
-    (r.continuation&&(p.observedLF!==r.continuation.segments.map(x=>x.visible).join('\n')||
+    (r.continuation&&(p.observedLF!==r.continuation.segments.map(x=>x.visible).join('\n')||p.observedBreaks!==breakKinds(r)||
       p.startLF!==lfOffset(r,p.start,false)||p.endLF!==lfOffset(r,p.end,true)))||
     (p.observed!==r.visible&&!(typeof p.observed==='string'&&p.observed.length===r.visible.length&&aliasObserved?.(r.visible,p.observed)))||!Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||
     p.start<0||p.end>r.visible.length||p.start>=p.end||
@@ -744,7 +754,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   for(let i=first.index;i<=last.index;i++){
    if(skippedCodeRoots?.has(i))continue // exactly one witnessed complete intervening fence
    const rows=labelRows(m,i,continuations);if(!rows)return
-   if(continuations&&extendedRoot(rows))extendedWitness=true
+   if(continuations&&extendedRoot(rows)){extendedWitness=true;hardWitness||=hardRoot(rows)}
    for(let j=i===first.index?first.row.slot:0;j<=(i===last.index?last.row.slot:rows.length-1);j++){
     const row=rows[j];if(!row)return
     if(!row.visible.length)continue
@@ -763,7 +773,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
    if(validFence(block.index)&&start<block.start&&block.end<end){skipped.push(block.index);continue}
    const rows=labelRows(m,block.index,continuations)
    if(!rows||rows.some(r=>!r))return
-   if(continuations&&extendedRoot(rows))extendedWitness=true
+   if(continuations&&extendedRoot(rows)){extendedWitness=true;hardWitness||=hardRoot(rows)}
    for(const r of rows){
     if(!r)return
     const a=Math.max(start,r.from),b=Math.min(end,r.to)
@@ -783,6 +793,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
  if(continuations){
   if(!extendedWitness||parts.at(-1)!.row.to-parts[0].row.from>16384)return
   preparedContinuations.add(parts)
+  if(hardWitness)preparedHardBreaks.add(parts)
   if(physicalParts(parts).length>128)return
  }
  preparedOwner.set(parts,m);return parts
@@ -1126,7 +1137,7 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
   const owner=multiline.get(before)?.continuation
   if(owner){
    if(!equal(shell(before),shell(after)))return false
-   const actual=splitSoftParagraph(after)
+   const actual=splitPhysicalParagraph(after)
    if(!actual||!equal(owner.breaks,actual.breaks)||owner.segments.length!==actual.segments.length)return false
    // Only changed physical segments may differ; exact unselected segment
    // AST and every paragraph/list ancestor remain part of the full proof.
