@@ -1077,7 +1077,48 @@ export function rowFormattingPressed(parts:RowPart[],action:Exclude<RowAction,'c
  }
  return count>0
 }
-type MarkVariant=0|1|2|3
+type MarkVariant=0|1|2|3|4|5
+const punctuationEdge=(value:string)=>/^[\p{P}\p{S}]$/u.test(value)
+function strikeAlternative(p:RowPart){
+ const sig=signatureFor(p.row)
+ return sig.slice(p.a,p.b).some(v=>v.marks.some(strikeMark))&&
+  (rowOpaque(p.row).code||rowOpaque(p.row).escape||punctuationEdge(p.row.visible[p.a]??'')||punctuationEdge(p.row.visible[p.b-1]??''))
+}
+// Last resort only on adding strike: Lute may consume an existing * / **
+// next to ~ when the fully selected emphasis ends in punctuation.
+// Preserve every unselected byte and opaque node. Only the exact complete
+// selected wrapper may change its own two delimiters to equivalent _ / __.
+function hasPartialNonTargetWrapper(row:Row,ranges:{a:number;b:number}[],target:string){
+ let at=0,partial=false
+ const walk=(nodes:ClearNode[])=>{for(const n of nodes){
+  const a=at,b=a+n.text.length
+  const overlaps=ranges.some(r=>r.a<b&&a<r.b),complete=ranges.some(r=>r.a<=a&&r.b>=b)
+  if(n.mark&&!n.mark.startsWith(target+':')&&overlaps&&!complete){partial=true;return}
+  if(n.mark&&!isOpaqueMark(n))walk(n.children);else at=b
+  if(partial)return
+ }}
+ walk(row.tree);return partial
+}
+function rewriteCompleteStar(row:Row,ranges:{a:number;b:number}[]){
+ let at=0,changed=false
+ const walk=(nodes:ClearNode[]):ClearNode[]=>nodes.map(n=>{
+  const a=at,b=a+n.text.length
+  if(!n.mark||isOpaqueMark(n)){at=b;return n}
+  const children=walk(n.children)
+  const complete=ranges.some(r=>r.a<=a&&r.b>=b)
+  const kind=n.mark.split(':')[0]
+  const edge=punctuationEdge(n.text[0]??'')||punctuationEdge(n.text.at(-1)??'')||
+    punctuationEdge(n.children[0]?.raw[0]??'')||punctuationEdge(n.children.at(-1)?.raw.at(-1)??'')
+  const marker=complete&&edge&&n.open===n.close?
+   kind==='NodeStrong'&&n.open==='**'?'__':kind==='NodeEmphasis'&&n.open==='*'?'_':undefined:undefined
+  if(marker)changed=true
+  if(!marker&&children.every((c,i)=>c===n.children[i]))return n
+  const open=marker??n.open,close=marker??n.close
+  return {...n,children,open,close,mark:marker?kind+':'+marker+':'+marker:n.mark,raw:open+children.map(c=>c.raw).join('')+close}
+ })
+ const tree=walk(row.tree)
+ return changed&&at===row.visible.length?{...row,tree}:undefined
+}
 const fallbackPlans=new WeakMap<RowPart[],Map<RowAction,MarkVariant>>()
 export function planRowFormatting(m:BlockModel,parts:RowPart[],action:RowAction,render:RenderAstJson,preview=false):Edit|undefined{
  if(preparedOwner.get(parts)!==m||action==='clear'&&specialParts(parts))return
@@ -1099,8 +1140,9 @@ export function planRowFormatting(m:BlockModel,parts:RowPart[],action:RowAction,
  // asterisk+terminal punctuation as literal. Only that proven context may
  // also try the equivalent underscore spelling for the NEW B/I mark.
  const variants:MarkVariant[]=[1]
- if((action==='bold'||action==='italic')&&physicalParts(parts).some(p=>rowOpaque(p.row).code&&
-  signatureFor(p.row).slice(p.a,p.b).some(v=>v.marks.some(strikeMark)&&!v.marks.some(codeMark))))variants.push(2)
+ if((action==='bold'||action==='italic')&&physicalParts(parts).some(strikeAlternative))variants.push(2,5)
+ if(action==='strike'&&physicalParts(parts).some(p=>signatureFor(p.row).slice(p.a,p.b).some(v=>
+  v.marks.some(m=>m==='NodeStrong:**:**'||m==='NodeEmphasis:*:*'))))variants.push(4)
  for(const variant of variants){
   const next=rowFormattingCandidate(m,parts,action,render,preview,variant)
   if(!next)continue
@@ -1118,24 +1160,33 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  if(!spans.length||spans.some(p=>p.ranges.some(({a,b})=>!glyphBoundary(p.row.visible,a)||!glyphBoundary(p.row.visible,b))))return
  const remove=action!=='clear'&&spans.every(p=>p.ranges.every(({a,b})=>allTarget(p.sig,a,b,kind)))
  const changes=new Map<AstJsonObject,VerifiedChange>()
- let at=spans[0].row.from,replacement='',end=at
- for(const {row,sig,index,ranges} of spans){
+ let at=spans[0].row.from,replacement='',end=at,rewrittenMarkers=false
+ for(const span of spans){
+  const {row,index,ranges}=span
+  let sig=span.sig,working=row
   if(row.from<end||changes.has(row.node))return
   if(action==='clear'&&!ranges.some(({a,b})=>sig.slice(a,b).some(x=>x.marks.some(m=>clearable(x.marks,m)))))continue
   if(!remove&&action!=='clear'&&ranges.every(({a,b})=>allTarget(sig,a,b,kind)))continue
   let raw:string,alternative:ReturnType<typeof fallbackRowFormat>
   // Keep the measured homogeneous/simple row path unchanged.
   const opaque=rowOpaque(row)
-  const alternate=variant===2&&opaque.code&&ranges.some(({a,b})=>sig.slice(a,b).some(v=>v.marks.some(strikeMark)&&!v.marks.some(codeMark)))
+  const alternate=(variant===2||variant===5)&&ranges.some(({a,b})=>strikeAlternative({row,a,b,index,item:row.item??row.slot}))
   const marker=alternate&&action==='bold'?'__':alternate&&action==='italic'?'_':baseMarker
-  if(variant===1||variant===2){alternative=fallbackRowFormat(row,ranges,kind,marker,remove);if(!alternative)return;raw=alternative.raw}
-  else if(ranges.length===1&&!opaque.code&&!opaque.link&&!opaque.escape){
+  if(variant===4&&!remove&&action==='strike'){
+   // The new equivalence permission must not split a partially selected
+   // non-target wrapper or rewrite its unselected marker spelling.
+   if(hasPartialNonTargetWrapper(row,ranges,kind))return
+   const rewritten=rewriteCompleteStar(row,ranges)
+   if(rewritten){working=rewritten;sig=clearSignature(working.tree);rewrittenMarkers=true}
+  }
+  if(variant===1||variant===2){alternative=fallbackRowFormat(working,ranges,kind,marker,remove);if(!alternative)return;raw=alternative.raw}
+  else if(variant!==4&&ranges.length===1&&!opaque.code&&!opaque.link&&!opaque.escape){
    const {a,b}=ranges[0]
-   const head=clearSlice(row.tree,0,a,false),tail=clearSlice(row.tree,b,row.visible.length,false)
-   const middle=action==='clear'?row.visible.slice(a,b):remove?clearSlice(stripMark(row.tree,kind),a,b,false):
-    marker+clearSlice(stripMark(row.tree,kind),a,b,false)+marker
+   const head=clearSlice(working.tree,0,a,false),tail=clearSlice(working.tree,b,working.visible.length,false)
+   const middle=action==='clear'?working.visible.slice(a,b):remove?clearSlice(stripMark(working.tree,kind),a,b,false):
+    marker+clearSlice(stripMark(working.tree,kind),a,b,false)+marker
    raw=head+middle+tail
-  }else raw=complexRowFormat(row,ranges,action,remove,kind,marker,variant===3)
+  }else raw=complexRowFormat(working,ranges,action,remove,kind,marker,variant===3)
   replacement+=m.source.slice(end,row.from)+raw;end=row.to
   let ri=0
   const expect=alternative?.expect??sig.map((v,i)=>{
@@ -1147,7 +1198,7 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
   })
   changes.set(row.node,{row,index,expect,raw})
  }
- if(!changes.size)return
+ if(!changes.size||variant===4&&!rewrittenMarkers)return
  const edit=newEdit(m,at,end,replacement)
  const tableData=new Map<AstJsonObject,string>()
  const rows=[...changes.values()]
