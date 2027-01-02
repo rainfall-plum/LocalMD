@@ -186,6 +186,22 @@ export function restoreSelectionWitness(mode:EditMode,pane:HTMLElement,source:st
  pane.focus({preventScroll:true});s.setBaseAndExtent(a.node,a.offset,f.node,f.offset)
  return s.anchorNode===a.node&&s.anchorOffset===a.offset&&s.focusNode===f.node&&s.focusOffset===f.offset
 }
+// The whole-paragraph drag uses the same ordered source projection as the
+// history owner, but never a structured/alias fallback. For the inert target,
+// prove only; for the actual live target, restore the exact direction.
+export function verifyPlainParagraphSelection(pane:HTMLElement,source:string,selection:SelectionWitness,apply:boolean):boolean{
+ if(selection.kind!=='source'||selection.mode==='sv'||selection.anchor===selection.focus||
+    !boundary(source,selection.anchor)||!boundary(source,selection.focus)||apply&&!pane.isConnected)return false
+ const blocks=plainBlocks(pane,source,apply,false)
+ if(!blocks||blocks.some(b=>!b.paragraph))return false
+ const a=sourcePoint(blocks,selection.anchor),f=sourcePoint(blocks,selection.focus)
+ if(!a||!f)return false
+ if(!apply)return true
+ const s=pane.ownerDocument.getSelection();if(!s)return false
+ pane.focus({preventScroll:true});s.setBaseAndExtent(a.node,a.offset,f.node,f.offset)
+ return s.anchorNode===a.node&&s.anchorOffset===a.offset&&s.focusNode===f.node&&s.focusOffset===f.offset
+}
+
 // Off-DOM target proof, once per cross-mount command, never on every input.
 // The inert template does not load resources or install live event handlers.
 export function proveSelectionProjection(mode:EditMode,source:string,selection:SelectionWitness,project?:()=>string,allowGapHistory=false):boolean{

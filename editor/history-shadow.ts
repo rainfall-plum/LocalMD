@@ -8,12 +8,16 @@ type Snapshot=Extract<NativeHistoryReceipt,{kind:'snapshot'}>
 type Apply=Extract<NativeHistoryReceipt,{kind:'apply';phase:'before'}>
 const batchId=(step:NativeHistoryStep)=>step.instance+':'+step.generation+':'+step.mode+':'+step.id
 const unknown=(mode:EditMode):HistorySelection=>({kind:'unknown',mode})
+const sameSelection=(a:HistorySelection,b:HistorySelection)=>a.kind==='source'&&b.kind==='source'&&a.mode===b.mode&&a.anchor===b.anchor&&a.focus===b.focus
+type WholeMoveIntent={token:object;expectedSource:string;selection:HistorySelection}
 
 export class HistoryShadow {
  readonly ledger=new EditHistory()
- private before?:{state:HistoryState;selection:HistorySelection;epoch:number;listTab?:object}
+ private before?:{state:HistoryState;selection:HistorySelection;epoch:number;listTab?:object;wholeMove?:WholeMoveIntent}
  private readonly listTabBatches=new Set<string>()
- constructor(private readonly restoreListTabCaret?:(selection:HistorySelection,src:Source)=>void){}
+ private readonly wholeMoveBatches=new Set<string>()
+ constructor(private readonly restoreListTabCaret?:(selection:HistorySelection,src:Source)=>void,
+   private readonly restoreWholeMoveSelection?:(selection:HistorySelection,src:Source)=>void){}
  private push?:Snapshot
  private apply?:{plan?:HistoryPlan;source:Source;receipt:Apply;finished:boolean}
  private domain?:string
@@ -25,7 +29,7 @@ export class HistoryShadow {
  }
  private clearObservation(){
   const plan=this.apply?.plan;if(plan)this.ledger.abort(plan)
-  this.before=undefined;this.push=undefined;this.apply=undefined;this.listTabBatches.clear()
+  this.before=undefined;this.push=undefined;this.apply=undefined;this.listTabBatches.clear();this.wholeMoveBatches.clear()
  }
  barrier(src:Source,reason:string){
   const current=this.state();this.clearObservation()
@@ -64,6 +68,17 @@ export class HistoryShadow {
  cancelListTab(token:object){
   if(this.before?.listTab===token)this.before=undefined
  }
+ // Only the explicit, independently proved whole-paragraph move may ask
+ // native replay to restore a directional range instead of a WBR caret.
+ captureWholeMove(src:Source,selection:HistorySelection,token:object,expectedSource:string,after:HistorySelection):boolean{
+  const state=this.state()
+  if(!state||this.push||this.apply||selection.kind!=='source'||after.kind!=='source'||selection.anchor===selection.focus||
+     after.anchor===after.focus||selection.mode!==src.mode||after.mode!==src.mode||
+     state.source!==src.source||state.sourceRevision!==src.sourceRevision||expectedSource===src.source)return false
+  this.before={state,selection,epoch:src.epoch,wholeMove:{token,expectedSource,selection:after}}
+  return true
+ }
+ cancelWholeMove(token:object){if(this.before?.wholeMove?.token===token)this.before=undefined}
  hasPendingListTab(token?:object){return !!this.push&&!!this.before?.listTab&&(!token||this.before.listTab===token)}
  awaitingApply(){return !!this.apply}
  hasPendingPush(){return !!this.push}
@@ -82,12 +97,22 @@ export class HistoryShadow {
   if(!before||before.epoch!==src.epoch||before.state.stateId!==current.stateId||
      before.state.segment!==current.segment||before.state.sourceRevision!==current.sourceRevision||
      receipt.after.mode!==src.mode){this.barrier(src,'unknownSelection');return}
+  let observed=selection()
+  const whole=before.wholeMove&&src.source===before.wholeMove.expectedSource&&src.sourceRevision===current.sourceRevision+1?before.wholeMove:undefined
+  // Some native snapshots rewrite selection bookkeeping. Repair only this
+  // exact known command's range before recording its observed after-state.
+  if(whole&&!sameSelection(observed,whole.selection)){
+   this.restoreWholeMoveSelection?.(whole.selection,src);observed=selection()
+  }
   const result=this.ledger.prepareRecord(current,src.source,{...current,kind:'native',token:receipt.step,mode:src.mode,batchId:batchId(receipt.step),
-   beforeSelection:before.selection,afterSelection:selection()})
+   beforeSelection:before.selection,afterSelection:observed})
   if(!result.ok){this.barrier(src,result.reason);return}
   const commit=this.ledger.commit(result.plan,src.source,src.sourceRevision)
   if(!commit.ok){this.ledger.abort(result.plan);this.barrier(src,commit.reason)}
   else if(before.listTab){this.listTabBatches.add(batchId(receipt.step));while(this.listTabBatches.size>50)this.listTabBatches.delete(this.listTabBatches.values().next().value!)}
+  else if(whole&&sameSelection(observed,whole.selection)){
+   this.wholeMoveBatches.add(batchId(receipt.step));while(this.wholeMoveBatches.size>50)this.wholeMoveBatches.delete(this.wholeMoveBatches.values().next().value!)
+  }
  }
  private finishApply(src:Source){
   const a=this.apply,current=this.state()
@@ -100,7 +125,10 @@ export class HistoryShadow {
   if(!a.plan){if(current.source!==src.source||current.sourceRevision!==src.sourceRevision)this.barrier(src,'unconfirmedNativeReplay');return}
   const commit=this.ledger.commit(a.plan,src.source,src.sourceRevision)
   if(!commit.ok){this.ledger.abort(a.plan);this.barrier(src,commit.reason)}
-  else if(a.plan.native&&typeof a.plan.native.batchId==='string'&&this.listTabBatches.has(a.plan.native.batchId))this.restoreListTabCaret?.(a.plan.selection,src)
+  else if(a.plan.native&&typeof a.plan.native.batchId==='string'){
+   if(this.listTabBatches.has(a.plan.native.batchId))this.restoreListTabCaret?.(a.plan.selection,src)
+   else if(this.wholeMoveBatches.has(a.plan.native.batchId))this.restoreWholeMoveSelection?.(a.plan.selection,src)
+  }
  }
  flush(src:Source,selection:()=>HistorySelection){
   // Called only from the existing canonical source flush. A native apply

@@ -56,7 +56,7 @@ import {adjustHeadingDom} from './heading-dom'
 import {formattedHeadingExit,runFormattedHeadingExit,watchHeadingSplit} from './heading-split'
 import type { Mode } from './Editor'
 import {HistoryShadow} from './history-shadow'
-import {captureSelectionWitness,proveSelectionProjection,restoreSelectionWitness,captureListSelectionWitness,restoreListSelectionWitness} from './history-selection'
+import {captureSelectionWitness,proveSelectionProjection,restoreSelectionWitness,captureListSelectionWitness,restoreListSelectionWitness,verifyPlainParagraphSelection} from './history-selection'
 import type {HistoryPlan,HistorySelection} from './edit-history'
 import type {NativeHistoryDirection,NativeHistoryReceipt,NativeHistoryState} from './native-history'
 
@@ -126,7 +126,7 @@ function watchContextPointer(id:number){
 let editor: Vditor | undefined
 let source = ''
 let sourceRevision=0
-const historyShadow=new HistoryShadow(restoreNativeListCaret)
+const historyShadow=new HistoryShadow(restoreNativeListCaret,restoreNativeWholeMove)
 let listTabIntent:{owner:object;token:object;epoch:number;mode:Mode;outdent:boolean}|undefined
 let historyAuthority:HistoryAuthority|undefined
 let outlineDuringRoutineCheck=false
@@ -706,6 +706,14 @@ function restoreNativeListCaret(selection:HistorySelection,observed:ReturnType<t
      s.anchorOffset!==pane.childNodes.length||s.focusOffset!==pane.childNodes.length)return
   try{restoreListSelectionWitness(mode,pane,source,selection)}catch{/* never change source or history on a failed caret proof */}
 }
+function restoreNativeWholeMove(selection:HistorySelection,observed:ReturnType<typeof historySource>){
+  if(!historyEditable()||mode==='sv'||observed.epoch!==epoch||observed.mode!==mode||observed.source!==source||observed.sourceRevision!==sourceRevision||selection.kind!=='source')return
+  const pane=editor?.vditor[mode]?.element
+  if(!pane||!document.hasFocus()||document.activeElement!==pane)return
+  // The exact known group move or matching history step owns this repair.
+  // No source, history entry or permission changes are permitted here.
+  try{verifyPlainParagraphSelection(pane,source,selection,true)}catch{}
+}
 function listTabBefore(owner:object,outdent:boolean):object|undefined{
   if(!historyAuthority||!historyEditable()||editor?.vditor!==owner||mode==='sv')return
   const pane=editor.vditor[mode]!.element,v=editor.vditor
@@ -946,6 +954,10 @@ function selectionProjectionAlias(){
 const blockHost:BlockControlsOwner={
   current:blockEditable,visible:()=>historyEditable()&&!navigationHold&&!!historyAuthority,pane:()=>editor?.vditor[mode]?.element,
   notice:message=>editor?.tip(message,3300),
+  identity(){
+    if(!editor||!blockEditable())return
+    return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,pane:editor.vditor[mode]!.element}
+  },
   sample(){
     if(!editor||!blockEditable())return
     if(mode==='sv'&&source.includes('\r')){editor.tip('此文档含特殊换行，块操作未改动原文。',3000);return}
@@ -1011,7 +1023,7 @@ const blockHost:BlockControlsOwner={
   apply(owner,plan,scope){
     if(!editor||!blockEditable()||source!==plan.baseText||sourceRevision!==plan.baseRevision||
       epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||owner.pane!==editor.vditor[mode]?.element)return false
-    const inline=typeof scope==='object'?scope:undefined
+    const inline=typeof scope==='object'?scope:undefined,whole=inline?.kind==='whole-blocks'
     const current=editor,v=current.vditor,pane=owner.pane,prior=source,next=plan.expectedText
     const baseAstSnapshot=!scope&&plan.operation==='move'?commandAstSnapshot():undefined
     const exact=()=>!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!referenceGapFailed
@@ -1030,6 +1042,7 @@ const blockHost:BlockControlsOwner={
     }
     let write=next,normalized=false,moveAlias:Map<string,string>|undefined,priorAliases:Map<string,string>|undefined,viewExpected=next,focusAfter=Math.min(plan.start,next.length)
     const formattedMove=mode!=='sv'&&!!(tableLayout?.records.length||foldLayout.length)
+    if(whole&&(plan.operation!=='move'||seen!==prior||formattedMove||mode==='sv'))return false
     const previousLayout=layoutPair()
     // Like a fresh mount, establish provenance from the AST-proved *candidate*
     // and its own generated tree. No ordinal guesses about the old pane and
@@ -1075,6 +1088,8 @@ const blockHost:BlockControlsOwner={
         if(formattedMove)return moveLayout(next,md,Array.from(detached!.querySelectorAll('table')))?.view
         return md.replace(/\n+$/,'')+(prior.match(/\n+$/)?.[0]??'')
       })
+      // A group move has no permission to normalize any existing Markdown.
+      if(whole&&projected!==next)return false
       // Inline marks have no permission to normalize surrounding gaps, numbering,
       // checkboxes or any other source bytes. Restore verified table layout only.
       if(inline&&(seen!==prior||projected!==next)){
@@ -1136,7 +1151,13 @@ const blockHost:BlockControlsOwner={
     if(undo.takePending?.(mode)){undo.addToUndoStack(v,'pending');flush()}
     if(!stable())return false
     if(inline?!inline.verify(pane,false,true):!focusAt(prior,plan.start)&&normalized)return false
-    captureHistory(pane)
+    const wholeHistory=inline?.kind==='whole-blocks'?Object.freeze({}):undefined
+    if(wholeHistory&&inline?.kind==='whole-blocks'){
+      if(historyShadow.awaitingApply()||historyShadow.hasPendingListTab())flush()
+      const captured=historySelection(),wanted=inline.before
+      if(!stable()||captured.kind!=='source'||wanted.kind!=='source'||captured.anchor!==wanted.anchor||captured.focus!==wanted.focus||
+        !historyShadow.captureWholeMove(historySource(),captured,wholeHistory,write,inline.after))return false
+    }else captureHistory(pane)
     if(!undo.localHistoryState?.(mode).current)mark() // only an unseeded native stack
     // setValue(..., false) is the native method which preserves the previous
     // undo stack. It schedules rendering but does not emit an input event.
@@ -1156,6 +1177,7 @@ const blockHost:BlockControlsOwner={
       if(moveAlias){priorAliases=new Map(headingAliases);headingAliases.clear();moveAlias.forEach((raw,key)=>headingAliases.set(key,raw))}
       mark();flush();refreshHistory()
       const committed=source===write
+      if(wholeHistory)historyShadow.cancelWholeMove(wholeHistory)
       // Reuse only the exact, actually committed candidate. Projection aliases,
       // normalization, formatted moves, later owner changes and history replay
       // are intentionally excluded from this first experiment. Cache failure is
@@ -1167,6 +1189,7 @@ const blockHost:BlockControlsOwner={
       }
       return committed
     }catch{
+      if(wholeHistory)historyShadow.cancelWholeMove(wholeHistory)
       // In particular, do not publish a partially projected view to the
       // host. Only roll back while this exact document is still the owner.
       if(stable()){if(priorAliases){headingAliases.clear();priorAliases.forEach((raw,key)=>headingAliases.set(key,raw))}current.setValue(prior,false);if(formattedMove)useLayout(previousLayout);undo.takePending?.(mode);if(inline)inline.verify(pane,false,true);else focusAt(prior,plan.start);pane.scrollTop=scroll}

@@ -1,22 +1,25 @@
 // UI lives outside the editable pane. A row number is scoped to one exact
 // source/permission snapshot, never a permanent document or DOM node ID.
 import type {BlockFailure,BlockModel} from './block-model'
+import {captureSelectionWitness,verifyPlainParagraphSelection,type SelectionWitness} from './history-selection'
+import {plainWholeGroup,wholeGroupMoveProof,type WholeGroup} from './block-group-selection'
 import {createBlockDragGhost} from './block-drag-ghost'
 import {canPreviewListItemTransfer,planListItemMove,planListItemTransfer} from './list-item-move'
 import {planBlockTransaction} from './block-transaction'
 import {exportPortableMarkdown,portableWarningText} from '../shared/portableMarkdown'
 type Command=Parameters<typeof planBlockTransaction>[2]
 type Plan=Extract<ReturnType<typeof planBlockTransaction>,{kind:'edit'}>
-type Owner={source:string; revision:number;epoch:number;domain:string;mode:'wysiwyg'|'ir'|'sv';pane:HTMLElement;render:(md:string)=>string}
+type OwnerIdentity={source:string;revision:number;epoch:number;domain:string;mode:'wysiwyg'|'ir'|'sv';pane:HTMLElement}
+type Owner=OwnerIdentity&{render:(md:string)=>string}
 // A segmented edit restores its directional selection before the native
 // history snapshot, including when the selection palette is not enabled.
-export type InlineSelectionProof={
- kind:'inline-marks'
- verify:(pane:HTMLElement,next:boolean,apply:boolean)=>boolean
-}
+type SelectionVerifier={verify:(pane:HTMLElement,next:boolean,apply:boolean)=>boolean}
+export type InlineSelectionProof=SelectionVerifier&({kind:'inline-marks'}|{kind:'whole-blocks';
+ before:SelectionWitness;after:SelectionWitness})
 export type BlockControlsOwner={
   current:()=>boolean; visible:()=>boolean; sample:()=>Owner|undefined
   pane:()=>HTMLElement|undefined
+  identity:()=>OwnerIdentity|undefined
   model:(owner:Owner,exactParagraphs:boolean)=>{ok:true;model:BlockModel}|BlockFailure
   index:(node:Element,model:BlockModel)=>number|undefined
   apply:(owner:Owner,plan:Plan,scope?:'selected-content'|'selected-fold'|InlineSelectionProof)=>boolean
@@ -49,14 +52,16 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   let dragRoots:Set<Element>|undefined,dragFirst:Element|undefined,dragLast:Element|undefined
   let dropPoint:{x:number;y:number}|undefined,dropFrame=0
   let opener:HTMLElement|undefined,rangePress:Element|undefined
+  type GroupPress={kind:'blocked'}|{kind:'exact';owner:OwnerIdentity;selection:SelectionWitness;hit:Element}
+  let groupPress:GroupPress|undefined,dragGroup:WholeGroup|undefined
   let resumeHover=false
-  const same=(a:Owner,b:Owner)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
+  const same=(a:OwnerIdentity,b:OwnerIdentity)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
   const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
   const active=()=>enabled&&host.current()
   const visible=()=>enabled&&host.visible()
-  function stopDrag(){cancelAnimationFrame(dropFrame);dropFrame=0;dropPoint=undefined;drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;dragRoots=undefined;dragFirst=dragLast=undefined;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
+  function stopDrag(){groupPress=undefined;dragGroup=undefined;cancelAnimationFrame(dropFrame);dropFrame=0;dropPoint=undefined;drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;dragRoots=undefined;dragFirst=dragLast=undefined;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
   function reset(restore=false){
-    resumeHover=false
+    groupPress=undefined;resumeHover=false
     if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
     const back=opener;opener=undefined;rangePress=undefined;owner=undefined;model=undefined;hover=undefined;hoverItem=undefined
     if(typeof Highlight!=='undefined'&&CSS.highlights)CSS.highlights.delete('lmd-selected-blocks')
@@ -152,6 +157,21 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     try{ok=host.apply(owner,plan)}catch{}
     reset()
     if(!ok)host.notice('当前视图不能保存此列表调整，原文未修改。')
+  }
+  function runGroup(dest:number){
+    const group=dragGroup
+    if(!group||!model||!owner||!fresh())return
+    const plan=planBlockTransaction(model,{first:group.first,last:group.last},{type:'move',before:dest},owner.render)
+    if(!plan.ok||plan.kind!=='edit'){
+      if(!plan.ok&&plan.reason!=='noChange')host.notice('无法安全移动所选块。')
+      return
+    }
+    const witness=wholeGroupMoveProof(model,group,plan)
+    if(!witness||!witness.verify(owner.pane,false,false)){host.notice('无法确认当前所选块。');return}
+    let ok=false
+    try{ok=host.apply(owner,plan,witness)}catch{}
+    if(ok)reset()
+    else host.notice('无法安全移动所选块。')
   }
   function run(cmd:Command){
     if(!model||!owner||!fresh())return
@@ -384,24 +404,55 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     select(e.key==='Home'?0:e.key==='End'?model.blocks.length-1:Math.max(0,Math.min(model.blocks.length-1,focus+(e.key==='ArrowDown'?1:-1))),e.shiftKey)
   }
   function rowOf(target:EventTarget|null){return target instanceof Element?target.closest<HTMLElement>('.lmd-block-option'):null}
+  // Capture the native selection before the button focuses/collapses it.
+  // No parsing on pointer moves, or on ordinary single-root drag presses.
+  // An ambiguous cross-root selection must never degrade into a single drag.
+  function captureGroupPress(e:PointerEvent):GroupPress|undefined{
+    if(e.target!==grip||!panel.hidden||!e.isTrusted||!e.isPrimary||e.button!==0||e.pointerType!=='mouse')return
+    const pane=host.pane(),selection=pane?.ownerDocument.getSelection()
+    if(!pane||pane instanceof HTMLTextAreaElement||!selection||selection.isCollapsed||!selection.anchorNode||!selection.focusNode)return
+    const a=selection.anchorNode,f=selection.focusNode
+    if(!pane.contains(a)&&!pane.contains(f))return
+    const top=(n:Node)=>direct(n instanceof Element?n:n.parentElement)
+    const x=top(a),y=top(f)
+    if(selection.rangeCount!==1)return {kind:'blocked'}
+    if(x&&x===y)return // existing single-block behavior
+    const stamp=host.identity(),hit=hover
+    if(!stamp||stamp.pane!==pane||!hit||selection.rangeCount!==1||!x||!y||
+       pane.children.length>512||Array.from(pane.children).some(n=>!(n instanceof HTMLParagraphElement)))return {kind:'blocked'}
+    const mapped=captureSelectionWitness(stamp.mode,pane,stamp.source,true,false)
+    if(mapped.kind!=='source'||mapped.anchor===mapped.focus)return {kind:'blocked'}
+    return {kind:'exact',owner:stamp,selection:mapped,hit}
+  }
   function dragStart(e:DragEvent){
     const row=rowOf(e.target)
     if(!row&&e.target!==grip)return
+    const press=groupPress
     stopDrag()
     if(!active()||!e.dataTransfer){e.preventDefault();return}
+    if(!row&&press?.kind==='blocked'){host.notice('请完整选中连续普通段落后拖拽多块。');e.preventDefault();return}
     // Sampling may synchronously settle pending input and clear hover; the
     // original DOM element remains only a candidate for fresh source proof.
     const hit=hover,item=hoverItem
     if(!(row?!panel.hidden&&rows.contains(row)&&fresh():sample())||!model){e.preventDefault();return}
     const i=row?Number(row.dataset.index):nodeIndex(hit)
     if(i===undefined){host.notice('此块原文位置尚不能准确确认，请尝试块操作列表。');e.preventDefault();return}
-    const {first,last}=bounds()
-    if(!row||i<first||i>last)select(i,false,false)
+    if(!row&&press?.kind==='exact'){
+      if(!e.isTrusted||!owner||!same(owner,press.owner)||press.hit!==hit){e.preventDefault();host.notice('无法确认当前所选块。');return}
+      const group=plainWholeGroup(model,press.selection,i)
+      if(!group||owner.pane.children.length!==model.blocks.length||!verifyPlainParagraphSelection(owner.pane,model.source,group.selection,false)){e.preventDefault();host.notice('请完整选中连续普通段落后拖拽多块。');return}
+      dragGroup=group
+      anchor=group.selection.anchor<group.selection.focus?group.first:group.last
+      focus=anchor===group.first?group.last:group.first
+    }else{
+      const {first,last}=bounds()
+      if(!row||i<first||i>last)select(i,false,false)
+    }
     if(model.blocks.slice(bounds().first,bounds().last+1).some(b=>!b.movable)){e.preventDefault();return}
-    drag=true;dragItem=!row&&item?.root===hit?item:undefined;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
+    drag=true;dragItem=!dragGroup&&!row&&item?.root===hit?item:undefined;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-localmd-block','move')
     dragSourceIndex=i
     const selection=bounds(),chosen=model.blocks.slice(selection.first,selection.last+1)
-    const roots=dragItem?[dragItem.item]:!row&&hit?[hit]:owner&&owner.mode!=='sv'&&owner.pane.children.length===model.blocks.length?Array.from(owner.pane.children).slice(selection.first,selection.last+1):[]
+    const roots=dragItem?[dragItem.item]:!dragGroup&&!row&&hit?[hit]:owner&&owner.mode!=='sv'&&owner.pane.children.length===model.blocks.length?Array.from(owner.pane.children).slice(selection.first,selection.last+1):[]
     if(!dragItem&&roots.length===chosen.length){
       dragRoots=new Set(roots);dragFirst=roots[0];dragLast=roots[roots.length-1]
     }
@@ -546,7 +597,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     document.addEventListener('pointerdown',e=>{
       resumeHover=false
       if(drag)stopDrag()
-      rangePress=undefined
+      rangePress=undefined;groupPress=captureGroupPress(e)
       if(panel.hidden||panel.contains(e.target as Node)||e.target===launch)return
       if(e.button===0&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&owner?.mode!=='sv'&&fresh()){
         const block=direct(e.target),i=nodeIndex(block)
@@ -563,7 +614,8 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
       e.preventDefault();e.stopImmediatePropagation()
       if(!rows.contains(document.activeElement))(rows.children[focus] as HTMLElement)?.focus({preventScroll:true})
     },opt)
-    document.addEventListener('pointercancel',()=>{rangePress=undefined},opt)
+    document.addEventListener('pointerup',()=>{groupPress=undefined},opt)
+    document.addEventListener('pointercancel',()=>{rangePress=undefined;groupPress=undefined},opt)
     document.addEventListener('compositionstart',()=>reset(),opt)
     document.addEventListener('scroll',e=>{if(drag)refreshDrop();else if(!panel.contains(e.target as Node))refreshHover()}, {...opt,passive:true})
     window.addEventListener('blur',e=>{if(e.target===window)reset()},opt);window.addEventListener('resize',()=>{positionPanel();refreshHover();ghost.resize();refreshDrop()},opt);window.addEventListener('localmd:document-layout',()=>{positionPanel();refreshHover();ghost.resize();refreshDrop()},opt)
@@ -594,7 +646,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     e.preventDefault();e.stopImmediatePropagation()
     try{
       before=undefined;dropList=undefined;dragOver(e,true)
-      const dest=before,item=dragItem;if(dest!==undefined){if(item)runItem(item,dest,dropList);else run({type:'move',before:dest})}
+      const dest=before,item=dragItem;if(dest!==undefined){if(dragGroup){if(e.isTrusted)runGroup(dest);}else if(item)runItem(item,dest,dropList);else run({type:'move',before:dest})}
     }finally{stopDrag();refreshHover()}
     return true
   }
