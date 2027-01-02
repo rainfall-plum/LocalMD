@@ -182,6 +182,13 @@ const presentation=createPresentation(root,()=>mode,data=>channel?.postMessage(d
 const folds=installFolds(root,()=>mode,{
   hint:message=>editor?.tip(message,3200),
   enabled:()=>!!editor&&mode!=='sv'&&!readOnly&&!reading&&!blocked&&!loading&&!composing,
+  syncCaret:(pane,range)=>{
+    // Vditor remembers the range on blur, before an external disclosure click.
+    // Refresh that native fallback as well as the live DOM selection.
+    if(!editor||mode==='sv')return
+    const current=editor.vditor[mode]
+    if(current?.element===pane)current.range=range.cloneRange()
+  },
   commit:mutate=>{
     if(!editor)return
     const current=editor,v=current.vditor

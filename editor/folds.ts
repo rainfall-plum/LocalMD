@@ -53,7 +53,12 @@ export function foldedHeadingToken(heading:HTMLElement){
   return token?.parentElement===heading?token:null
 }
 
-export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>boolean;hint:(message:string)=>void;commit:(fn:()=>void)=>void}){
+// Only endpoint ownership matters here: a selection with both endpoints
+// outside a fold stays intact and continues through ordinary range guards.
+export const foldBodyOwnsEndpoint=(bodies:readonly Pick<Node,'contains'>[],anchor:Node,focus:Node)=>
+  bodies.some(body=>body.contains(anchor)||body.contains(focus))
+
+export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>boolean;hint:(message:string)=>void;commit:(fn:()=>void)=>void;syncCaret:(pane:HTMLElement,range:Range)=>void}){
   const layer=document.createElement('div');layer.id='lmd-fold-controls';layer.style.setProperty('--fold-target-size',foldTargetSize+'px');document.body.append(layer)
   const closed=new Set<string>()
   let entries:Entry[]=[], frame=0,dirty=true,seq=0
@@ -68,9 +73,33 @@ export function installFolds(root:HTMLElement,mode:()=>Mode, edit:{enabled:()=>b
     e.button.setAttribute('aria-label',(isClosed?'展开：':'折叠：')+e.title)
     e.button.title=(isClosed?'展开：':'折叠：')+e.title
   }
+  // Closing is view-only, but a live or blur-saved range inside the hidden
+  // body can be reactivated by Tab or an editor toolbar. Move both to the
+  // proven visible title before hiding it; do not steal disclosure focus.
+  // Only inspect this fold's direct bodies and title, not the document tree.
+  function keepClosingCaretVisible(e:Entry){
+    if(!edit.enabled())return true
+    const p=pane(),s=p?.ownerDocument.getSelection()
+    if(!p?.isContentEditable||!s||s.rangeCount!==1||!s.anchorNode||!s.focusNode||
+      !p.contains(s.anchorNode)||!p.contains(s.focusNode)||!foldBodyOwnsEndpoint(e.bodies,s.anchorNode,s.focusNode))return true
+    const anchor=e.anchor
+    if(!anchor.isConnected||!p.contains(anchor)||!e.head.contains(anchor)||foldBodyOwnsEndpoint(e.bodies,anchor,anchor)||
+      anchor.parentElement?.closest('li[data-lmd-fold=closed] > [data-lmd-fold-body]')){
+      schedule();return false
+    }
+    const active=p.ownerDocument.activeElement,offset=anchor.length
+    const range=s.getRangeAt(0)
+    range.setStart(anchor,offset);range.collapse(true)
+    if(s.anchorNode!==anchor||s.anchorOffset!==offset||!s.isCollapsed)s.collapse(anchor,offset)
+    if(active===e.button&&p.ownerDocument.activeElement!==active)e.button.focus({preventScroll:true})
+    if(s.anchorNode!==anchor||s.anchorOffset!==offset||!s.isCollapsed)return false
+    edit.syncCaret(p,s.getRangeAt(0))
+    return true
+  }
   function activate(key:string,want?:boolean){
     const e=entries.find(row=>row.key===key);if(!e)return
     const next=want??!closed.has(key)
+    if(next&&!closed.has(key)&&!keepClosingCaretVisible(e))return
     if(next)closed.add(key);else closed.delete(key)
     setState(e,next);schedule(false)
   }
