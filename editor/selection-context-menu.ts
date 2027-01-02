@@ -562,7 +562,10 @@ function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof in
    const atoms=labelEscapeWitness(label,whole);if(!atoms)return
    pick.observedEscapes=atoms
   }
-  if(extended&&item>=0&&(label.textContent?.includes('\n')||label.querySelector('br'))){
+  if(extended&&(item>=0||!cell&&label.matches('p'))&&(label.textContent?.includes('\n')||label.querySelector('br'))){
+    // Only real direct Text soft breaks can authorize a new ordinary/quote
+    // paragraph witness. IR markers, nested wrappers and BRs are not guessed.
+    if(item<0&&(label.querySelector('br')||Array.from(label.children).some(n=>n.textContent?.includes('\n'))))return
    if(Array.from(label.querySelectorAll('br')).some(n=>whole.intersectsNode(n)&&(!directHardBreak(n)||n.parentElement!==label)))return
    const lf=breakProjection(whole,escapes),startLF=breakProjection(pre,escapes),endLF=breakProjection(tail,escapes)
    if(!lf||!startLF||!endLF)return
@@ -1579,8 +1582,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    if(!extendedHit&&range&&host.exactInlineProjection(live)&&Array.from(range.pane.children).some(n=>
      n.matches('ol,ul')&&range.range.intersectsNode(n)&&n.querySelector('br[data-lmd-hard-break="1"]')))
     extendedHit=inlineRange(range,skipped?.nodes,true)
-   const possible=range&&extendedHit?.leaves.some(leaf=>leaf.node.parentElement?.closest('li'))||
-    raw&&model.blocks.some(b=>b.type==='NodeList'&&b.start<raw.end&&b.end>raw.start&&/\n/.test(model.source.slice(b.start,b.end)))
+   const possible=range&&extendedHit?.leaves.some(leaf=>{const el=leaf.node.parentElement;return !!el?.closest('li')||!!el?.closest('p')?.textContent?.includes('\n')})||
+    raw&&model.blocks.some(b=>['NodeList','NodeParagraph','NodeBlockquote'].includes(b.type)&&b.start<raw.end&&b.end>raw.start&&/\n/.test(model.source.slice(b.start,b.end)))
    if(possible){
     const witnessed=range&&extendedHit?richRowPicks(range,extendedHit,model,indexer,true):undefined
     const selected=witnessed??raw

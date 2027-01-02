@@ -543,7 +543,36 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false,na
    m.source[from]===' '?1 as const:undefined
   return {node,tree,from,to:end,visible:tree.map(x=>x.text).join(''),prefix,kind,slot,cell,taskBodyStart}
  }
- if(root.Type==='NodeParagraph')return [label(root,block.start,block.end,'paragraph',0)]
+ // Top-level paragraphs and explicit quote labels may reuse the list
+ // continuation witness only for direct soft LF nodes. No lazy prefix,
+ // nested break, authored edge-space normalization or inferred line split.
+ function directSoft(node:AstJsonObject){
+  const split=splitPhysicalParagraph(node)
+  return split&&split.breaks.length>0&&split.breaks.every(n=>n.Type==='NodeSoftBreak')&&
+   split.segments.length<=128&&split.segments.every(noInlineBreak)?split:undefined
+ }
+ function softRow(node:AstJsonObject,soft:NonNullable<ReturnType<typeof directSoft>>,spans:readonly {from:number;to:number}[],kind:'paragraph'|'quote',slot:number,path?:number[]):Row|undefined{
+  if(soft.segments.length!==spans.length)return
+  const segments:Row[]=[]
+  for(let i=0;i<spans.length;i++){
+   const {from,to}=spans[i]
+   if(from>=to||/^[ \t]|[ \t]$|[\r\n]/.test(m.source.slice(from,to)))return
+   const v=label(soft.segments[i],from,to,kind,slot)
+   if(!v||!v.visible.length)return
+   segments.push(v)
+  }
+  return {node,from:spans[0].from,to:spans.at(-1)!.to,tree:segments.flatMap(v=>v.tree),
+   visible:segments.map(v=>v.visible).join(''),prefix:[],kind,slot,path,
+   continuation:{segments,breaks:soft.breaks}}
+ }
+ if(root.Type==='NodeParagraph'){
+  const row=label(root,block.start,block.end,'paragraph',0)
+  if(row||!continuations||raw.includes('\r'))return [row]
+  const soft=directSoft(root);if(!soft)return [row]
+  let from=block.start
+  const spans=raw.split('\n').map(line=>{const span={from,to:from+line.length};from=span.to+1;return span})
+  return [softRow(root,soft,spans,'paragraph',0)]
+ }
  if(root.Type==='NodeHeading'){
   const marker=kids(root)[0]
   if(root.HeadingSetext||marker?.Type!=='NodeHeadingC8hMarker'||typeof marker.Data!=='string'||
@@ -555,8 +584,8 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false,na
   return slots.map(({row,column,alignment,from,to,node},i)=>label(node,block.start+from,block.start+to,'cell',i,{row,column,alignment}))
  }
  if(root.Type==='NodeBlockquote'){
-  // Only explicit, one-source-line paragraph labels can be matched here.
-  // Nested quote child ordinal paths never rely on repeated visible text.
+  // Explicit quote prefixes map logical paragraph owners, including the
+  // opt-in direct soft LF path below. Nested child ordinals never use text search.
   const labels:{node:AstJsonObject;path:number[];depth:number}[]=[]
   const walkQuote=(node:AstJsonObject,path:number[],depth:number):boolean=>{
    if(depth>16)return false
@@ -565,6 +594,38 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false,na
     c.Type==='NodeParagraph'?(labels.push({node:c,path:[...path,i],depth}),true):false)
   }
   if(!walkQuote(root,[],1)||labels.length>128)return
+  if(continuations&&labels.some(x=>kids(x.node).some(n=>n.Type==='NodeSoftBreak'))){
+   if(raw.includes('\r'))return
+   type Line={lineStart:number;from:number;to:number;prefix:string;depth:number}
+   const lines:Line[]=[];let offset=block.start
+   for(const text of raw.split('\n')){
+    const lineStart=offset;offset+=text.length+1
+    if(!text.trim())continue
+    const prefix=/^(?: {0,3}>[ \t]?)+/.exec(text)?.[0]
+    if(!prefix)return // lazy quote continuation is not a witnessed prefix
+    if(!text.slice(prefix.length).trim())continue
+    lines.push({lineStart,from:lineStart+prefix.length,to:lineStart+text.length,prefix,depth:prefix.replace(/[^>]/g,'').length})
+   }
+   const rows:Row[]=[];let cursor=0
+   for(const owner of labels){
+    const soft=directSoft(owner.node)
+    if(soft){
+     const span=lines.slice(cursor,cursor+soft.segments.length)
+     if(span.length!==soft.segments.length||span.some((line,i)=>line.depth!==owner.depth||
+       line.prefix!==span[0].prefix||line.prefix.includes('\t')||i>0&&line.lineStart!==span[i-1].to+1))return
+     const row=softRow(owner.node,soft,span,'quote',rows.length,owner.path)
+     if(!row)return
+     rows.push(row);cursor+=span.length
+    }else{
+     const line=lines[cursor++]
+     if(!line||line.depth!==owner.depth)return
+     const row=label(owner.node,line.from,line.to,'quote',rows.length)
+     if(!row)return
+     row.path=owner.path;rows.push(row)
+    }
+   }
+   return cursor===lines.length?rows:undefined
+  }
   const rows:(Row|undefined)[]=[];let offset=0
   for(const line of raw.split(/(?<=\n)/)){
    const text=line.replace(/\r?\n$/,'')
@@ -706,6 +767,9 @@ function exactRowSelection(xs:ClearNode[],a:number,b:number,base=0):boolean{
 }
 const preparedOwner=new WeakMap<RowPart[],BlockModel>()
 const preparedContinuations=new WeakSet<RowPart[]>()
+// New non-list soft LF evidence authorizes B/I/S only; it cannot borrow
+// the separately tested partial Clear permission for list/escape evidence.
+const preparedParagraphContinuations=new WeakSet<RowPart[]>()
 const preparedHardBreaks=new WeakSet<RowPart[]>()
 const preparedEscapes=new WeakSet<RowPart[]>()
 // The additional frozen spans / exact short-code table slots only grant
@@ -726,6 +790,7 @@ const specialParts=(parts:RowPart[])=>preparedContinuations.has(parts)||prepared
 export function rowFormattingNeedsExactProjection(parts:RowPart[]){return preparedHardBreaks.has(parts)}
 const itemOrdinal=(r:Row)=>r.item??r.slot
 const extendedRoot=(rows:(Row|undefined)[])=>rows.some(r=>r?.continuation||(r?.paragraphCount??1)>1)
+const paragraphContinuationRoot=(rows:(Row|undefined)[])=>rows.some(r=>r?.continuation&&r.kind!=='list')
 const hardRoot=(rows:(Row|undefined)[])=>rows.some(r=>r?.continuation?.breaks.some(b=>b.Type==='NodeHardBreak'))
 const breakKinds=(row:Row)=>row.continuation?.breaks.map(b=>b.Type==='NodeHardBreak'?'H':'S').join('')
 function lfOffset(r:Row,at:number,end:boolean){
@@ -776,7 +841,7 @@ function physicalParts(parts:RowPart[]):RowPart[]{
 export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,aliasObserved?:(raw:string,observed:string)=>boolean,skippedCodeRoots?:ReadonlySet<number>,continuations=false,escapes=false,narrowInline=false):RowPart[]|undefined{
  if(narrowInline&&(continuations||escapes))return
  const parts:RowPart[]=[],skipped:number[]=[]
- let extendedWitness=false,hardWitness=false,escapeWitness=false
+ let extendedWitness=false,hardWitness=false,escapeWitness=false,paragraphContinuationWitness=false
  const validFence=(i:number)=>Number.isSafeInteger(i)&&!m.blocks[i]?.protected&&m.blocks[i]?.type==='NodeCodeBlock'&&blockWitnesses(m)?.[i]?.Type==='NodeCodeBlock'
  if(Array.isArray(selection)){
   if(!selection.length||selection.length>128)return
@@ -810,7 +875,9 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   for(let i=first.index;i<=last.index;i++){
    if(skippedCodeRoots?.has(i))continue // exactly one witnessed complete intervening fence
    const rows=labelRows(m,i,continuations,escapes,narrowInline);if(!rows)return
-   if(continuations&&extendedRoot(rows)){extendedWitness=true;hardWitness||=hardRoot(rows)}
+   if(continuations&&extendedRoot(rows)){
+    extendedWitness=true;hardWitness||=hardRoot(rows);paragraphContinuationWitness||=paragraphContinuationRoot(rows)
+   }
    if(escapes&&escapeRoot(rows))escapeWitness=true
    for(let j=i===first.index?first.row.slot:0;j<=(i===last.index?last.row.slot:rows.length-1);j++){
     const row=rows[j];if(!row)return
@@ -832,7 +899,9 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
    if(!rows)return
    const frozen=narrowInline?frozenRowSpans.get(rows):undefined
    if(!frozen&&rows.some(r=>!r))return
-   if(continuations&&extendedRoot(rows)){extendedWitness=true;hardWitness||=hardRoot(rows)}
+   if(continuations&&extendedRoot(rows)){
+    extendedWitness=true;hardWitness||=hardRoot(rows);paragraphContinuationWitness||=paragraphContinuationRoot(rows)
+   }
    if(escapes&&escapeRoot(rows))escapeWitness=true
    for(let slot=0;slot<rows.length;slot++){
     const r=rows[slot]
@@ -857,7 +926,9 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
  if(!parts.length||skipped.some(i=>i<=parts[0].index||i>=parts.at(-1)!.index))return
  if(continuations||escapes){
   if(!(extendedWitness||escapeWitness)||parts.at(-1)!.row.to-parts[0].row.from>16384)return
+  if(paragraphContinuationWitness&&hardWitness)return
   if(extendedWitness)preparedContinuations.add(parts)
+  if(paragraphContinuationWitness)preparedParagraphContinuations.add(parts)
   if(escapeWitness)preparedEscapes.add(parts)
   if(hardWitness)preparedHardBreaks.add(parts)
   if(physicalParts(parts).length>128)return
@@ -1013,7 +1084,7 @@ function eligible(p:RowPart,parts:RowPart[],action:RowAction){
 // Only a genuinely partial editable endpoint can grant the inline Clear
 // level; a missing structural proof is NOT itself proof of a partial range.
 export function rowFormattingPartialClearAllowed(parts:RowPart[]){
- if(!preparedOwner.has(parts)||preparedNarrowInline.has(parts)||!parts.length||
+ if(!preparedOwner.has(parts)||preparedNarrowInline.has(parts)||preparedParagraphContinuations.has(parts)||!parts.length||
     !(preparedContinuations.has(parts)||preparedEscapes.has(parts)))return false
  const partial=(p:RowPart)=>{
   const first=p.row.taskBodyStart??0
@@ -1248,6 +1319,9 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
   let raw:string,alternative:ReturnType<typeof fallbackRowFormat>
   // Keep the measured homogeneous/simple row path unchanged.
   const opaque=rowOpaque(row)
+  // The new soft-paragraph capability must not enlarge the unproved
+  // link-instance splitting case. Untouched physical segments stay exact.
+  if(preparedParagraphContinuations.has(parts)&&opaque.link)return
   const alternate=(variant===2||variant===5)&&ranges.some(({a,b})=>strikeAlternative({row,a,b,index,item:row.item??row.slot}))
   const marker=alternate&&action==='bold'?'__':alternate&&action==='italic'?'_':baseMarker
   if(variant===4&&!remove&&action==='strike'){
