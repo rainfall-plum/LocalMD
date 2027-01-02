@@ -140,6 +140,13 @@ const escapedInline=escapeTick+'today='+escapeSlash+escapeTick+'date +%F'+escape
 const escapedVisible='today='+escapeSlash+'date +%F'+escapeTick+' tail'
 const escapeRows=['Alpha',escapedInline,'Bravo']
 const cases=[
+ partial('proof-open-task-clear','- [ ] Alpha','Alpha',{cmd:'clear',a:0,z:5,back:true,checkSelection:'Alpha'}),
+ partial('proof-open-task-clear-checked','- [X] Alpha','Alpha',{cmd:'clear',a:0,z:5,checkSelection:'Alpha'}),
+ partial('proof-open-task-clear-marked','- [ ] **Alpha**','Alpha',{cmd:'clear',a:0,z:5,back:true,checkSelection:'Alpha'}),
+ partial('proof-open-task-clear-parent','- [ ] Alpha\n  - Beta\n- [ ] Tail','Alpha\n\n- Beta\n\n- [ ] Tail',{cmd:'clear',a:0,z:5,checkSelection:'Alpha'}),
+ partial('proof-open-task-mixed-parent-unproved','- [ ] Alpha\n  - Beta\n- Tail',null,{cmd:'clear',a:0,z:5,invalid:true,via:'float'}),
+ partial('proof-open-task-partial-clear','- [ ] Alpha','- [ ] Alpha',{cmd:'clear',a:1,z:4,noop:true}),
+
  // AST proof-opening regressions (synthetic; exact Markdown + undo).
  partial('proof-open-list-title-sibling','- [Keep](note.md "title")\n- Alpha\n- Bravo','- [Keep](note.md "title")\n- **Alpha**\n- **Bravo**',{last:'Bravo',a:0,z:5,selected:'AlphaBravo',back:true,repeat:true}),
  partial('proof-open-list-title-sibling-italic','- Alpha\n- Bravo\n- [Keep](note.md "title")','- *Alpha*\n- *Bravo*\n- [Keep](note.md "title")',{cmd:'italic',last:'Bravo',a:0,z:5,selected:'AlphaBravo',via:'top',repeat:true}),
@@ -229,7 +236,8 @@ async function run(mode,c){
   }
   if(c.invalid){
    assert.equal(obs.availability[cmd],false,'unsafe command advertised')
-   await invoke(env,cmd,via)
+   if(via==='float'){const box=await button(env,cmd,via).boundingBox();assert.ok(box,'disabled button has no hit target');await page.mouse.click(box.x+box.width/2,box.y+box.height/2)}
+   else await invoke(env,cmd,via)
    await page.waitForTimeout(300)
    assert.deepEqual(await state(),{md,changes:[]},'invalid write')
    assert.equal(await snapshot(env),original,'invalid command changed view')
@@ -250,6 +258,7 @@ async function run(mode,c){
   const afterSelection=await env.pane.evaluate(readSelection)
   obs.afterSelection=afterSelection
   if(keys[cmd])assert.equal(afterSelection.back,selection.s.back,'direction drift')
+   if(c.checkSelection){assert.equal(afterSelection.text,c.checkSelection,'restored visible task label');assert.equal(afterSelection.back,selection.s.back,'restored task direction')}
   if(mode!=='sv'&&['bold-whole-code','italic-whole-code','bold-cross-code','cross-code-skip'].includes(c.id)){
    const style=await env.pane.evaluate(e=>{const code=[...e.querySelectorAll('code')].find(n=>n.textContent?.includes('CODEONLY'));if(!code)return null;const css=getComputedStyle(code);return {weight:css.fontWeight,style:css.fontStyle,literal:code.textContent.replace(/\u200b/g,'')}})
    assert.ok(style,'missing rendered inline code');assert.equal(style.literal,'CODEONLY');assert.ok(cmd==='bold'?Number(style.weight)>=600:style.style==='italic'||style.style==='oblique','actual code glyphs must inherit the chosen outer mark: '+JSON.stringify(style));obs.codeStyle=style

@@ -3,11 +3,11 @@
 // Browser context menus and native ClipboardEvent handling are untouched.
 import {buildBlockModel,blockWitnesses,readBlockNodes,sameBlockAst,BLOCK_LIMITS,type BlockModel} from './block-model'
 import {describeWindow,selectionPlanningWindow,type SelectionWindow} from './selection-planning-window'
-import {provedPlainWindow,rebasePlainPlan,type PlainWindow} from './selection-plain-window'
+import {provedPlainWindow,rebasePlainPlan,plainPlanWithinSourceBudget,type PlainWindow} from './selection-plain-window'
 import {sourceInlineUnitAllowed} from './selection-inline-unit'
 import {mapListSource} from './list-item-move'
 import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,rowFormattingNeedsExactProjection,isMarkdownEscapePunctuation,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
-import {planSelectionStructuralRules,structuralSelectionAfter} from './selection-structural-rules'
+import {planSelectionStructuralRules,structuralSelectionAfter,structuralSelectionRequiresWitness} from './selection-structural-rules'
 import type {AstJsonObject} from './ast-view'
 import type {BlockControlsOwner,InlineSelectionProof} from './block-controls'
 import {selectionIcon as glyph,type SelectionIcon} from './selection-icons'
@@ -1627,7 +1627,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     // An extended hard-break button may not advertise a candidate which
     // the rich serializer would normalize. This extra bounded projection
     // is only for the explicit hard-break scope, not P0/P1 or ordinary rows.
-    plans.set(name,plan&&rowFormattingNeedsExactProjection(parts)&&!host.exactInlineCandidate(live,plan.expectedText)?undefined:plan)
+    plans.set(name,plan&&(win&&!plainPlanWithinSourceBudget(win,plan)||rowFormattingNeedsExactProjection(parts)&&!host.exactInlineCandidate(live,plan.expectedText))?undefined:plan)
    }
    return plans.get(name)
   }
@@ -1781,6 +1781,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const intermediate=full&&buildBlockModel(full.expectedText,model.revision,live.render,true)
   if(intermediate&&!intermediate.ok)return
   const plan=planSelectionStructuralRules(model,rows,'clear',live.render,intermediate?.ok?intermediate.model:undefined,full||undefined)
+  // Full visible task Clear needs a proved new source/DOM selection. A
+  // selected-content caret fallback is not a proof of its changed label.
+  if(plan&&preview&&structuralSelectionRequiresWitness(plan)){
+   const after=structuralSelectionAfter(plan,live.render),old=state.picks
+   if(!after||('range' in state.s&&(!old||!after.rows||old.length!==after.rows.length)))return
+  }
   return plan?{plan}:undefined
  }
  function previewStructure(state:ReturnType<typeof markState>,live:Owner,saved:NonNullable<typeof cache>,action:StructuralAction){
@@ -1831,10 +1837,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // Populate its labels using the already-proved old DOM row observations,
   // never by searching the new document for duplicate visible strings.
   const old=state.picks
-  const mapped=old&&after?.rows&&old.length===after.rows.length?after.rows.map((p,i)=>({...p,observed:old[i].observed})):undefined
+  const mapped=old&&after?.rows&&old.length===after.rows.length?after.rows.map((p,i)=>({...p,observed:p.observed??old[i].observed})):undefined
   const witness=state.structuralParts&&after&&(!('range' in s)||mapped)&&(!('range' in s)||action!=='fold')
    ?selectionWitness(s,old,after,mapped):undefined
-  if(!retained||witness&&!witness.verify(s.pane,false,false))return false
+  if(!retained||structuralSelectionRequiresWitness(result.plan)&&!witness||witness&&!witness.verify(s.pane,false,false))return false
   const keep=!toolbar.hidden&&selected!==undefined&&valid(selected)
   if(keep)holdPalette()
   let ok=false

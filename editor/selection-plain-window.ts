@@ -9,8 +9,9 @@ import {verifiedRowCandidate} from './selection-conversion'
 type Edit=Extract<BlockPlan,{kind:'edit'}>
 export type PlainWindow=Readonly<{model:BlockModel;rootCount:number;rootOffset:number;offset:number;source:string}>
 const authentic=new WeakMap<PlainWindow,readonly AstJsonObject[]>()
+const MAX_PLAIN_SOURCE=65536
 export function provedPlainWindow(source:string,revision:number,fromRoot:number,toRoot:number,render:RenderAstJson):PlainWindow|undefined{
- if(source.length>65536||source.includes('\r')||!Number.isSafeInteger(fromRoot)||!Number.isSafeInteger(toRoot)||
+ if(source.length>MAX_PLAIN_SOURCE||source.includes('\r')||!Number.isSafeInteger(fromRoot)||!Number.isSafeInteger(toRoot)||
     fromRoot<0||toRoot<fromRoot||toRoot-fromRoot>=128)return
  // Restrict to real, independent, single-line paragraphs. No reference
  // definitions, HTML, markers other than basic marks, or nested contexts.
@@ -46,12 +47,22 @@ export function provedPlainWindow(source:string,revision:number,fromRoot:number,
  const result=Object.freeze({model:local.model,rootCount:roots.length,rootOffset:fromRoot,offset,source})
  authentic.set(result,roots);return result
 }
+// A preview can cheaply exclude a candidate which cannot fit the existing
+// whole-document source budget. This is a size check, NOT commit evidence:
+// only the actual verifiedRowCandidate may be rebased and parsed globally.
+export function plainPlanWithinSourceBudget(w:PlainWindow,local:Edit):boolean{
+ if(!authentic.has(w)||local.baseText!==w.model.source||local.baseRevision!==w.model.revision||
+    !Number.isSafeInteger(local.start)||!Number.isSafeInteger(local.end)||
+    local.start<0||local.end<local.start||local.end>w.model.source.length)return false
+ const delta=local.replacement.length-(local.end-local.start)
+ return local.expectedText.length===w.model.source.length+delta&&w.source.length+delta<=MAX_PLAIN_SOURCE
+}
 export function rebasePlainPlan(w:PlainWindow,local:Edit,render:RenderAstJson):Edit|undefined{
  const roots=authentic.get(w),updated=verifiedRowCandidate(local,w.model)
- if(!roots||!updated||updated.length!==w.model.blocks.length||local.baseText!==w.model.source||
-    local.baseRevision!==w.model.revision||local.expectedText!==w.model.source.slice(0,local.start)+local.replacement+w.model.source.slice(local.end))return
+ if(!roots||!updated||updated.length!==w.model.blocks.length||!plainPlanWithinSourceBudget(w,local)||
+    local.expectedText!==w.model.source.slice(0,local.start)+local.replacement+w.model.source.slice(local.end))return
  const start=local.start+w.offset,end=local.end+w.offset,next=w.source.slice(0,start)+local.replacement+w.source.slice(end)
- if(next.length>65536)return
+ if(next.length>MAX_PLAIN_SOURCE)return
  const after=readBlockNodes(next,w.model.revision,render)
  if(!after||after.length!==roots.length||roots.some((n,i)=>
    !sameBlockAst(i>=w.rootOffset&&i<w.rootOffset+updated.length?updated[i-w.rootOffset]:n,after[i])))return

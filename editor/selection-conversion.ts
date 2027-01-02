@@ -480,7 +480,7 @@ export function selectionClearFormat(m:BlockModel,index:number,pick:Pick,render:
 // distinct by (proved root, preorder list-item ordinal), not a text search.
 export type InlineRowPick={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;observed?:string;observedLF?:string;observedBreaks?:string;observedEscapes?:readonly {at:number;char:string}[];startLF?:number;endLF?:number;paragraphOrdinal?:number;paragraphCount?:number}
 export type RowAction='bold'|'italic'|'strike'|'clear'
-type Row={node:AstJsonObject;from:number;to:number;tree:ClearNode[];visible:string;prefix:AstJsonObject[];slot:number;kind:'paragraph'|'heading'|'list'|'cell'|'quote';cell?:{row:number;column:number;alignment:string};path?:number[];item?:number;paragraphOrdinal?:number;paragraphCount?:number;continuation?:{segments:Row[];breaks:AstJsonObject[]}}
+type Row={node:AstJsonObject;from:number;to:number;tree:ClearNode[];visible:string;prefix:AstJsonObject[];taskBodyStart?:1;slot:number;kind:'paragraph'|'heading'|'list'|'cell'|'quote';cell?:{row:number;column:number;alignment:string};path?:number[];item?:number;paragraphOrdinal?:number;paragraphCount?:number;continuation?:{segments:Row[];breaks:AstJsonObject[]}}
 type RowPart={row:Row;a:number;b:number;index:number;item:number}
 const rowMarker={bold:'**',italic:'*',strike:'~~'}
 const rowKind={bold:'NodeStrong',italic:'NodeEmphasis',strike:'NodeStrikethrough'}
@@ -534,7 +534,14 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false,na
   }
   const tree=clearNodes({Type:'NodeParagraph',Children:c.slice(prefix.length)},escapes)
   if(!tree||tree.map(x=>x.raw).join('')!==m.source.slice(from,end))return
-  return {node,tree,from,to:end,visible:tree.map(x=>x.text).join(''),prefix,kind,slot,cell}
+  // Preserve the legacy visible and raw coordinates (including the task's
+  // separator). Only the syntax-proved first ASCII space is not editable
+  // body content; any additional author space still belongs to the body.
+  const taskBodyStart=kind==='list'&&prefix[0]?.Type==='NodeTaskListItemMarker'&&
+   typeof prefix[0].Data==='string'&&/^\[[ xX]\]$/.test(prefix[0].Data)&&
+   c[1]?.Type==='NodeText'&&typeof c[1].Data==='string'&&c[1].Data.startsWith(' ')&&
+   m.source[from]===' '?1 as const:undefined
+  return {node,tree,from,to:end,visible:tree.map(x=>x.text).join(''),prefix,kind,slot,cell,taskBodyStart}
  }
  if(root.Type==='NodeParagraph')return [label(root,block.start,block.end,'paragraph',0)]
  if(root.Type==='NodeHeading'){
@@ -888,7 +895,7 @@ function rawOffset(tree:ClearNode[],visible:number,end:boolean){
 // Map an already structurally verified candidate row back to exact source
 // coordinates for selection restoration. This is not an edit authorization;
 // candidate AST, root identity, and visual witness are checked by the caller.
-export function structuralRowSourceRange(m:BlockModel,p:InlineRowPick):Pick|undefined{
+function structuralRowForPick(m:BlockModel,p:InlineRowPick):Row|undefined{
  if(!Number.isSafeInteger(p.index)||!Number.isSafeInteger(p.item))return
  const rows=labelRows(m,p.index)
  const r=p.cell?rows?.find(r=>r?.kind==='cell'&&r.cell?.row===p.cell!.row&&r.cell.column===p.cell!.column):
@@ -896,8 +903,22 @@ export function structuralRowSourceRange(m:BlockModel,p:InlineRowPick):Pick|unde
  if(!r||(r.kind==='cell')!==!!p.cell||(r.kind==='quote')!==!!p.path||(r.kind==='list'?p.item!==r.slot:p.item!==-1)||
     !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.start>=p.end||p.end>r.visible.length||
     !glyphBoundary(r.visible,p.start)||!glyphBoundary(r.visible,p.end))return
+ return r
+}
+function structuralRawRange(r:Row,p:InlineRowPick):Pick|undefined{
  const start=r.from+rawOffset(r.tree,p.start,false),end=r.from+rawOffset(r.tree,p.end,true)
  if(start>=r.from&&end<=r.to&&start<end)return {start,end}
+}
+export function structuralRowSourceRange(m:BlockModel,p:InlineRowPick):Pick|undefined{
+ const r=structuralRowForPick(m,p)
+ return r&&structuralRawRange(r,p)
+}
+// The new row's own observation is required when its visible coordinates
+// change (e.g. an explicitly removed task marker and separator). Never copy
+// the old visible label into an after-edit rich selection witness.
+export function structuralRowSourceRangeWithObservation(m:BlockModel,p:InlineRowPick):{start:number;end:number;pick:InlineRowPick}|undefined{
+ const r=structuralRowForPick(m,p),range=r&&structuralRawRange(r,p)
+ return r&&range?{...range,pick:{...p,observed:r.visible}}:undefined
 }
 // Only a fully proved plan owns this mapping. The caller restores direction
 // separately; start and end here are ordered UTF-16 offsets in new source.
@@ -935,11 +956,15 @@ function signatureFor(row:Row){
  const old=signatures.get(row);if(old)return old
  const sig=clearSignature(row.tree);signatures.set(row,sig);return sig
 }
+function completeEditableBody(p:RowPart){
+ const first=p.row.taskBodyStart??0
+ return p.a<=first&&p.b===p.row.visible.length&&first<p.b
+}
 export function rowFormattingComplete(parts:RowPart[]){
- return preparedOwner.has(parts)&&!specialParts(parts)&&parts.length>0&&parts.every(p=>p.a===0&&p.b===p.row.visible.length)
+ return preparedOwner.has(parts)&&!specialParts(parts)&&parts.length>0&&parts.every(completeEditableBody)
 }
 export function rowFormattingSelectedRows(parts:RowPart[]){
- return preparedOwner.has(parts)&&!specialParts(parts)?parts.map(p=>({index:p.index,item:p.item,cell:p.row.cell&&{row:p.row.cell.row,column:p.row.cell.column},path:p.row.path,start:p.a,end:p.b,complete:p.a===0&&p.b===p.row.visible.length})):undefined
+ return preparedOwner.has(parts)&&!specialParts(parts)?parts.map(p=>({index:p.index,item:p.item,cell:p.row.cell&&{row:p.row.cell.row,column:p.row.cell.column},path:p.row.path,start:p.a,end:p.b,complete:completeEditableBody(p),...(p.row.taskBodyStart?{taskBodyStart:p.row.taskBodyStart}:{})})):undefined
 }
 const codeMark=(m:string)=>m.startsWith('NodeCodeSpan:')
 const strikeMark=(m:string)=>m.startsWith('NodeStrikethrough:')
@@ -1233,19 +1258,23 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  // A continuation preview checks an actual root window, just like the
  // full candidate. Both must replay precisely the same changed cell slots
  // in the redundant NodeTable.Data field; no other table property is waived.
- const tablePatches=new Map<number,VerifiedChange[]>()
- for(const c of rows)if(c.row.kind==='cell'){
-  const group=tablePatches.get(c.index)??[];group.push(c);tablePatches.set(c.index,group)
- }
- for(const [index,group] of tablePatches){
-  const b=m.blocks[index],node=base[index]
-  if(b?.type!=='NodeTable'||node?.Type!=='NodeTable')return
-  let pos=b.start,s=''
-  for(const c of group){
-   if(c.row.from<pos||c.row.to<=c.row.from||c.row.to>b.end)return
-   s+=m.source.slice(pos,c.row.from)+c.raw;pos=c.row.to
+ // Synthetic single-cell previews compare only the cell subtree, so keep
+ // their original fast path without reconstructing an entire table.
+ if(!preview||preparedContinuations.has(parts)){
+  const tablePatches=new Map<number,VerifiedChange[]>()
+  for(const c of rows)if(c.row.kind==='cell'){
+   const group=tablePatches.get(c.index)??[];group.push(c);tablePatches.set(c.index,group)
   }
-  tableData.set(node,(s+m.source.slice(pos,b.end)).replace(/\r\n/g,'\n'))
+  for(const [index,group] of tablePatches){
+   const b=m.blocks[index],node=base[index]
+   if(b?.type!=='NodeTable'||node?.Type!=='NodeTable')return
+   let pos=b.start,s=''
+   for(const c of group){
+    if(c.row.from<pos||c.row.to<=c.row.from||c.row.to>b.end)return
+    s+=m.source.slice(pos,c.row.from)+c.raw;pos=c.row.to
+   }
+   tableData.set(node,(s+m.source.slice(pos,b.end)).replace(/\r\n/g,'\n'))
+  }
  }
  const shell=(n:AstJsonObject)=>({...n,Children:null})
  const multiline=new Map<AstJsonObject,Row>()

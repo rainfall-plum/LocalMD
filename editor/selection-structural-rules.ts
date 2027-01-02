@@ -5,10 +5,10 @@ import {blockWitnesses,buildBlockModel,readBlockNodes,sameBlockAst,type BlockMod
 import {mapListSource} from './list-item-move'
 import type {BlockPlan} from './block-transaction'
 import type {AstJsonObject,RenderAstJson} from './ast-view'
-import {selectionConversions,structuralRowSourceRange,verifiedRowCandidate,type InlineRowPick} from './selection-conversion'
+import {selectionConversions,structuralRowSourceRange,structuralRowSourceRangeWithObservation,verifiedRowCandidate,type InlineRowPick} from './selection-conversion'
 import {tableSlots} from './selection-table-slots'
 
-export type StructuralRow={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;complete?:boolean}
+export type StructuralRow={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;complete?:boolean;taskBodyStart?:1}
 export type StructuralRuleAction='ordered'|'bullet'|'fold'|'clear'
 type Edit=Extract<BlockPlan,{kind:'edit'}>
 type Group=NonNullable<ReturnType<typeof mapListSource>>
@@ -194,9 +194,24 @@ function rowIdentity(rows:readonly StructuralRow[]){
 // add/delete blocks or list owners. Commit the resulting text only ONCE.
 const offsets=new WeakMap<Edit,{model:BlockModel;rows:readonly StructuralRow[];action:StructuralRuleAction}>()
 function remember(plan:Edit|undefined,model:BlockModel,rows:readonly StructuralRow[],action:StructuralRuleAction){if(plan)offsets.set(plan,{model,rows:rows.map(r=>({...r})),action});return plan}
+// A certified complete task Clear changes the visible coordinate system.
+// The caller must prove the new selection before applying the plan; it may
+// not use the old selected-content (caret-only) compatibility fallback.
+export function structuralSelectionRequiresWitness(plan:Edit):boolean{
+ const proof=offsets.get(plan)
+ return !!proof&&proof.action==='clear'&&proof.rows.some(r=>r.taskBodyStart===1&&r.complete)
+}
 export function planSelectionStructuralRules(original:BlockModel,rows:readonly StructuralRow[],action:StructuralRuleAction,render:RenderAstJson,inlineCleared?:BlockModel,inlineProof?:Edit):Edit|undefined{
  if(!rowIdentity(rows)||inlineCleared&&(action!=='clear'||inlineCleared.revision!==original.revision))return
  if(action==='clear'&&rows.some(r=>!r.complete))return
+ if(action==='clear')for(const row of rows)if(row.taskBodyStart!==undefined){
+  // Recheck the source-backed visible endpoint before treating a task's
+  // single grammar space as outside the selected body. Extra authored
+  // leading whitespace needs its own preservation/projection proof.
+  const source=structuralRowSourceRangeWithObservation(original,row),visible=source?.pick.observed
+  if(row.taskBodyStart!==1||row.item<0||row.cell||row.path||row.start>1||row.end<=1||
+    visible===undefined||visible.length!==row.end||!visible.startsWith(' ')||/^\s/u.test(visible.slice(1)))return
+ }
  const model=inlineCleared??original,old=blockWitnesses(model),before=blockWitnesses(original)
  if(!old||!before||old.length!==before.length||model.blocks.length!==original.blocks.length)return
  if(inlineCleared&&(!inlineProof||inlineProof.baseText!==original.source||inlineProof.expectedText!==model.source||
@@ -217,7 +232,11 @@ export function planSelectionStructuralRules(original:BlockModel,rows:readonly S
    if(!b.movable)return
    const g=mapListSource(node,raw,true);if(!g)return
    const all=owners(g),items=new Set<Item>()
-   for(const r of selected){const owner=all[r.item];if(!owner||r.cell)return;if(!isFold(kids(owner.row.node)[0]))items.add(owner.row)}
+   for(const r of selected){
+    const owner=all[r.item];if(!owner||r.cell)return
+    if(action==='clear'&&r.taskBodyStart===1&&kind(owner.row.node)!==3)return
+    if(!isFold(kids(owner.row.node)[0]))items.add(owner.row)
+   }
    const affected=items.size&&(action==='clear'||[...items].some(x=>kind(x.node)!==(action==='ordered'?1:0)))
    if(affected){const updated=rewriteGroup(g,raw,items,action,join);if(!updated?.length)return;parts=updated;changed=true}
    else if(items.size&&action!=='clear'){
@@ -340,6 +359,7 @@ function semanticLabel(row:Logical){
 // identity remains valid even when multiple rows contain identical labels.
 export function structuralSelectionAfter(plan:Edit,render:RenderAstJson):{start:number;end:number;rows?:InlineRowPick[]}|undefined{
  const proof=offsets.get(plan);if(!proof)return
+ const strictTask=structuralSelectionRequiresWitness(plan)
  const model=proof.model,next=buildBlockModel(plan.expectedText,plan.baseRevision,render,true)
  if(!next.ok)return
  const before=rowOrder(model),after=rowOrder(next.model);if(!before||!after)return
@@ -353,6 +373,21 @@ export function structuralSelectionAfter(plan:Edit,render:RenderAstJson):{start:
  const map=(p:StructuralRow):{start:number;end:number;pick?:InlineRowPick}|undefined=>{
   const idx=before.findIndex(r=>identity(r,p));if(idx<0)return
   const old=before[idx],now=after[idx],pick:InlineRowPick={index:now.index,item:now.item,path:now.path,cell:now.cell,start:p.start,end:p.end}
+  if(strictTask){
+   if(now.item< -1)return
+   if(old.task&&!now.task){
+    if(p.taskBodyStart!==1||!p.complete||p.start>1||p.end<=1||!equal(semanticLabel(old),now.node))return
+    pick.start=Math.max(0,p.start-1);pick.end=p.end-1
+    const resolved=structuralRowSourceRangeWithObservation(next.model,pick)
+    if(!resolved||resolved.pick.observed?.length!==pick.end)return
+    return resolved
+   }
+   // Other selected labels must have an equally exact candidate address.
+   // In particular, a list promotion which creates a non-addressable direct
+   // secondary paragraph cannot borrow a neighboring label's selection.
+   if(p.taskBodyStart!==undefined)return
+   return structuralRowSourceRangeWithObservation(next.model,pick)
+  }
   const direct=now.item>=-1&&structuralRowSourceRange(next.model,pick)
   if(direct)return {...direct,pick}
   if(now.from===undefined||now.to===undefined||old.from===undefined||old.to===undefined)return
@@ -363,6 +398,6 @@ export function structuralSelectionAfter(plan:Edit,render:RenderAstJson):{start:
   return {start:now.from+oldSource.start-old.from,end:now.from+oldSource.end-old.from,...(now.item>=-1?{pick}:{})}
  }
  const mapped=proof.rows.map(map),first=mapped[0],last=mapped.at(-1)
- if(!first||!last||last.end<=first.start)return
+ if(!first||!last||last.end<=first.start||strictTask&&mapped.some(r=>!r?.pick))return
  return {start:first.start,end:last.end,...(mapped.every(r=>r?.pick)?{rows:mapped.map(r=>r!.pick!)}:{})}
 }
