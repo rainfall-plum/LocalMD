@@ -77,7 +77,7 @@ const clone=(n:AstJsonObject)=>JSON.parse(JSON.stringify(n)) as AstJsonObject
 // Marker ordinals and their prefix padding are the only intentional AST
 // changes. List-level first-item metadata is derived from the new first LI.
 // The label, checked state and every descendant remain exact.
-function neutral(g:AstJsonObject,style:string|undefined){
+function neutral(g:AstJsonObject,style:string|undefined,affected?:readonly [number,number]){
   const members=children(g),listData=data(g)
   if(!listData)return false
   for(const key of ['Num','Start','Marker','Padding','Checked','MarkerOffset','Tight'])delete listData[key]
@@ -87,8 +87,12 @@ function neutral(g:AstJsonObject,style:string|undefined){
     ;(prior as {Data:string}).Data=prior.Data.slice(0,-1);inline!.pop()
     if(prior.Data==='')inline!.pop()
   }
-  for(const item of members){
+  for(let i=0;i<members.length;i++){
+    const item=members[i]
     if(item.Type!=='NodeListItem')return false
+    // A same-root ordered move is a permutation of an exact slot interval.
+    // The untouched siblings retain their entire marker metadata and AST.
+    if(affected&&(i<affected[0]||i>=affected[1]))continue
     delete (item as {Data?:unknown}).Data
     const d=data(item);if(!d)return false
     for(const key of ['Num','Start','Marker','Padding','MarkerOffset','Tight'])delete d[key]
@@ -110,21 +114,32 @@ export function planListItemMove(model:BlockModel,root:number,path:readonly numb
   if(!g||from<0||from>=g.items.length||before<0||before>g.items.length||before===from||before===from+1)return
   // A heading elsewhere in the list is not moved by this edit. The range
   // of changed item slots (including the dragged item) must be heading-free.
-  const lo=Math.min(from,before),hi=before>from?before:from+1
-  if(g.items.slice(lo,hi).some(item=>/"Type":"NodeHeading"/.test(JSON.stringify(item.node))))return
+  const lo=Math.min(from,before),hi=before>from?before:from+1,slots=g.items.slice(lo,hi)
+  if(slots.some(item=>/"Type":"NodeHeading"/.test(JSON.stringify(item.node))))return
   const order=g.items.map((_,i)=>i);order.splice(from,1);order.splice(before>from?before-1:before,0,from)
-  const first=g.items[0],last=g.items.at(-1)!,ordered=/^\d/.test(first.marker)
+  const first=g.items[0],ordered=/^\d/.test(first.marker)
   if(g.items.some(i=>i.indent!==first.indent||i.marker.at(-1)!==first.marker.at(-1)))return
   const firstLine=(x:Item)=>raw.slice(x.start,raw.indexOf('\n',x.start)===-1?x.end:Math.min(x.end,raw.indexOf('\n',x.start))).replace(/\r$/,'')
   const style=firstLine(first).match(styleRx)?.[0]
   // A style annotation on this list belongs to the LIST, not the old
   // first item. Move that exact suffix to the replacement first item.
   if(style&&(!path.length||!ordered)||g.items.slice(1).some(x=>styleRx.test(firstLine(x))))return
-  const base=Number.parseInt(first.marker,10),allSame=g.items.every(i=>i.marker===first.marker)
+  // Reordering changes only the occupied sibling slots. Preserve their
+  // authored marker spellings, including all markers outside this range.
+  // A nonconsecutive / mixed-spelling run has no proved numbering policy:
+  // never silently replace a jump or leading zero with a computed ordinal.
+  const slotFirst=slots[0].marker
+  if(ordered&&!slots.every(i=>i.marker===slotFirst)){
+    const base=Number.parseInt(slotFirst,10),suffix=slotFirst.at(-1)
+    if(!slots.every((item,i)=>item.marker===String(base+i)+suffix))return
+  }
+  // Limit this change to ordered-list numbering. Keep the existing edit
+  // envelope for unordered/task moves (including their history anchoring).
+  const editLo=ordered?lo:0,editHi=ordered?hi:order.length
   let replacement=''
-  for(let i=0;i<order.length;i++){
+  for(let i=editLo;i<editHi;i++){
     const item=g.items[order[i]],old=raw.slice(item.start,item.end)
-    const mark=ordered?(allSame?first.marker:String(base+i)+first.marker.at(-1)):item.marker
+    const mark=ordered?g.items[i].marker:item.marker
     if(mark.length>10)return
     const delta=mark.length-item.marker.length
     let moved=' '.repeat(item.indent)+mark+old.slice(item.indent+item.marker.length)
@@ -145,20 +160,25 @@ export function planListItemMove(model:BlockModel,root:number,path:readonly numb
       moved=(item===first?body.slice(0,-style.length):body)+(i===0?style:'')+cr+tail
     }
     replacement+=moved
-    if(i+1<order.length)replacement+=raw.slice(g.items[i].end,g.items[i+1].start)
+    if(i+1<editHi)replacement+=raw.slice(g.items[i].end,g.items[i+1].start)
   }
-  const start=b.start+first.start,end=b.start+last.end,next=model.source.slice(0,start)+replacement+model.source.slice(end)
+  const start=b.start+g.items[editLo].start,end=b.start+g.items[editHi-1].end,next=model.source.slice(0,start)+replacement+model.source.slice(end)
   if(next===model.source)return
   const actual=readBlockNodes(next,model.revision,render)
   if(!actual||actual.length!==witness.length)return
   for(let i=0;i<witness.length;i++)if(i!==root&&!sameBlockAst(actual[i],witness[i]))return
   const expectedRoot=clone(node),actualRoot=clone(actual[root]),a=targeted(expectedRoot,path),z=targeted(actualRoot,path)
   if(!a||!z)return
-  const oldChildren=children(a)
-  if(!neutral(a,style)||!neutral(z,style))return
+  const oldChildren=children(a),newChildren=children(z)
+  if(ordered&&(oldChildren.length!==newChildren.length||
+    newChildren.some((item,i)=>item.Type!=='NodeListItem'||item.Data!==g.items[i].marker)||
+    data(a)?.Tight!==data(z)?.Tight))return
+  const affected=ordered?[lo,hi] as const:undefined,movedStyle=ordered&&lo>0?undefined:style
+  if(!neutral(a,movedStyle,affected)||!neutral(z,movedStyle,affected))return
   ;(a as {Children:AstJsonObject[]}).Children=order.map(i=>oldChildren[i])
-  // All source spelling outside the one selected sibling run is untouched;
-  // exact subtree comparison also rejects indentation/loose-list drift.
+  // Ordered-list siblings outside the move were compared without
+  // neutralization. The complete root comparison still checks the
+  // labels, checked state and descendants of every list.
   if(!sameBlockAst(expectedRoot,actualRoot))return
   if((raw.match(markerStyle)?.length??0)!==(next.slice(b.start,b.end+replacement.length-(end-start)).match(markerStyle)?.length??0))return
   return {ok:true as const,kind:'edit' as const,operation:'move' as const,baseText:model.source,baseRevision:model.revision,
