@@ -140,6 +140,13 @@ const escapedInline=escapeTick+'today='+escapeSlash+escapeTick+'date +%F'+escape
 const escapedVisible='today='+escapeSlash+'date +%F'+escapeTick+' tail'
 const escapeRows=['Alpha',escapedInline,'Bravo']
 const cases=[
+ // AST proof-opening regressions (synthetic; exact Markdown + undo).
+ partial('proof-open-list-title-sibling','- [Keep](note.md "title")\n- Alpha\n- Bravo','- [Keep](note.md "title")\n- **Alpha**\n- **Bravo**',{last:'Bravo',a:0,z:5,selected:'AlphaBravo',back:true,repeat:true}),
+ partial('proof-open-list-title-sibling-italic','- Alpha\n- Bravo\n- [Keep](note.md "title")','- *Alpha*\n- *Bravo*\n- [Keep](note.md "title")',{cmd:'italic',last:'Bravo',a:0,z:5,selected:'AlphaBravo',via:'top',repeat:true}),
+ partial('proof-open-table-code-sibling','| `Keep` | H |\n| --- | --- |\n| Alpha | Bravo |','| `Keep` | H |\n| --- | --- |\n| **Alpha** | **Bravo** |',{last:'Bravo',a:0,z:5,selected:'AlphaBravo',back:true,repeat:true}),
+ partial('proof-open-continuation-table','- Alpha\n  Beta\n\n| H |\n|---|\n| Bravo |','- **Alpha**\n  **Beta**\n\n| **H** |\n|---|\n| **Bravo** |',{last:'Bravo',a:0,z:5,selected:'AlphaBetaHBravo',back:true,repeat:true}),
+ partial('proof-open-managed-word-protection','<!-- localmd:toc:start -->\n\nAlpha\n\n<!-- localmd:toc:end -->\n\nTail',null,{first:'Alpha',a:0,z:5,invalid:true,via:'key'}),
+
  ...['bold','italic','strike'].map((cmd,i)=>{
   const marker=['**','*','~~'][i]
   return partial('escaped-inline-'+cmd,escapeRows.map(x=>'- '+x).join('\n'),

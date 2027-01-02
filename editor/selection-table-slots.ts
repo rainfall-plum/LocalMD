@@ -1,12 +1,43 @@
 // A source witness for *top-level*, outer-piped rectangular GFM tables.
-// Do not interpret escaped pipes, embedded code, nested blocks or ragged
-// rows here. A missing witness disables the whole cross-unit command.
+// Keep escaped pipes, nested blocks and ragged rows unsupported. The
+// narrow inline-mark witness separately admits exact, pipe-free code spans.
 import type {AstJsonObject} from './ast-view'
 const children=(n:AstJsonObject)=>Array.isArray(n.Children)?n.Children as AstJsonObject[]:[]
 export interface CellSlot{row:number;column:number;from:number;to:number;node:AstJsonObject;alignment:string}
-export function tableSlots(n:AstJsonObject,raw:string):CellSlot[]|undefined{
+// Pair exact runs within this already addressed cell; a token that crosses
+// a physical pipe cannot be admitted. Confirm each raw spelling against an
+// actual, ordered code node, not merely balanced Markdown-looking glyphs.
+function exactCodeSpans(text:string,node:AstJsonObject){
+ const spelled:string[]=[]
+ for(let at=0;at<text.length;){
+  const from=text.indexOf('`',at);if(from<0)break
+  let open=from+1
+  while(text[open]==='`')open++
+  let close=open
+  for(;;){
+   close=text.indexOf('`',close);if(close<0)return false
+   let end=close+1
+   while(text[end]==='`')end++
+   if(end-close===open-from){
+    if(close===open)return false
+    spelled.push(text.slice(from,end));at=end;break
+   }
+   close=end
+  }
+ }
+ const actual:string[]=[]
+ function walk(n:AstJsonObject):boolean{
+  if(n.Type!=='NodeCodeSpan')return children(n).every(walk)
+  const c=children(n)
+  if(c.length!==3||c[1].Type!=='NodeCodeSpanContent'||typeof c[0].Data!=='string'||
+     typeof c[1].Data!=='string'||!c[1].Data||c[0].Data!==c[2].Data)return false
+  actual.push(c[0].Data+c[1].Data+c[2].Data);return true
+ }
+ return spelled.length>0&&walk(node)&&spelled.length===actual.length&&spelled.every((s,i)=>s===actual[i])
+}
+export function tableSlots(n:AstJsonObject,raw:string,narrowCodeSpans=false):CellSlot[]|undefined{
  if(n.Type!=='NodeTable'||typeof n.Data!=='string'||n.Data!==raw.replace(/\r\n/g,'\n')||
-    /[\\`\t]|\r(?!\n)/.test(raw))return
+    /[\\\t]|\r(?!\n)/.test(raw)||!narrowCodeSpans&&raw.includes('`'))return
  const nodes=children(n),head=nodes[0]
  if(!head||head.Type!=='NodeTableHead'||children(head).length!==1)return
  const rows=[children(head)[0],...nodes.slice(1)]
@@ -36,6 +67,7 @@ export function tableSlots(n:AstJsonObject,raw:string):CellSlot[]|undefined{
    }else{
     const row=line===0?0:line-1,node=children(rows[row])[col]
     if(node.Type!=='NodeTableCell'||Number(node.TableCellAlign??0)!==aligns[col])return
+    if(text.includes('`')&&!exactCodeSpans(text,node))return
     slots.push({row,column:col,from:start+a,to:start+b,node,alignment:''})
    }
    col++;bar=next

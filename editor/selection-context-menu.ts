@@ -1490,6 +1490,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!model||model.source!==s.value||s.end-s.start>4096)return 'prove'
   const b=model.blocks.find(b=>b.start<=s.start&&s.end<=b.end)
   if(!b||!['NodeParagraph','NodeBlockquote'].includes(b.type))return 'prove'
+  // The literal-word fallback may not override the source owner's protection.
+  if(b.protected)return 'refuse'
   const raw=s.value.slice(b.start,b.end),chosen=s.value.slice(s.start,s.end)
   if(/[\r\n]/.test(chosen))return 'prove'
   if(route==='native'&&!b.protected&&b.type==='NodeParagraph'&&!/[\r\n*~_\\\x60\[\]<>]/.test(raw))return 'native'
@@ -1602,6 +1604,13 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
      if(next&&(!rowFormattingNeedsExactProjection(next)||host.exactInlineProjection(live))){parts=next;picks=witness;break}
     }
    }
+  }
+  // Narrow B/I/S-only witness: exact untouched list slots and simple
+  // code-bearing table slots must not grant structural or auxiliary editing.
+  if(!parts&&exact&&model&&!win){
+   const selected=picks??raw
+   const next=selected&&prepareInlineRows(model,selected,host.exactAliasObserved,skipped?.indices,false,false,true)
+   if(next)parts=next
   }
   if('value' in s&&parts?.length===1){
    const p=parts[0]

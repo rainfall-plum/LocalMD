@@ -488,14 +488,23 @@ const rowCache=new WeakMap<BlockModel,Map<number,ReturnType<typeof makeRows>>>()
 const continuationCache=new WeakMap<BlockModel,Map<number,ReturnType<typeof makeRows>>>()
 const escapeCache=new WeakMap<BlockModel,Map<number,ReturnType<typeof makeRows>>>()
 const continuedEscapeCache=new WeakMap<BlockModel,Map<number,ReturnType<typeof makeRows>>>()
+const narrowInlineCache=new WeakMap<BlockModel,Map<number,ReturnType<typeof makeRows>>>()
+// An absent editable row is not automatically an absent target. Record the
+// already-proved one-line list owner only when its whole inline tree can be
+// frozen, and leave all *touched* unknown owners unsupported.
+const frozenRowSpans=new WeakMap<(Row|undefined)[],Map<number,{from:number;to:number}>>()
+function noInlineBreak(n:AstJsonObject):boolean{
+ return n.Type!=='NodeSoftBreak'&&n.Type!=='NodeHardBreak'&&
+  !(typeof n.Data==='string'&&/[\r\n]/.test(n.Data))&&kids(n).every(noInlineBreak)
+}
 // The opt-in cache cannot widen structural operators or the existing
 // one-line path. Future paragraph ordinals/hard-break proofs can be added
 // to this owner separately without confusing physical lines with LI slots.
-function labelRows(m:BlockModel,index:number,continuations=false,escapes=false){
- const store=escapes?(continuations?continuedEscapeCache:escapeCache):(continuations?continuationCache:rowCache)
+function labelRows(m:BlockModel,index:number,continuations=false,escapes=false,narrowInline=false){
+ const store=narrowInline?narrowInlineCache:escapes?(continuations?continuedEscapeCache:escapeCache):(continuations?continuationCache:rowCache)
  let cache=store.get(m)
  if(!cache){cache=new Map();store.set(m,cache)}
- if(!cache.has(index))cache.set(index,makeRows(m,index,continuations,escapes))
+ if(!cache.has(index))cache.set(index,makeRows(m,index,continuations,escapes,narrowInline))
  return cache.get(index)
 }
 function splitPhysicalParagraph(node:AstJsonObject):{segments:AstJsonObject[];breaks:AstJsonObject[]}|undefined{
@@ -510,7 +519,7 @@ function splitPhysicalParagraph(node:AstJsonObject):{segments:AstJsonObject[];br
  }
  return push()&&segments.length===breaks.length+1?{segments,breaks}:undefined
 }
-function makeRows(m:BlockModel,index:number,continuations=false,escapes=false):(Row|undefined)[]|undefined{
+function makeRows(m:BlockModel,index:number,continuations=false,escapes=false,narrowInline=false):(Row|undefined)[]|undefined{
  const block=m.blocks[index],root=blockWitnesses(m)?.[index]
  if(!block||!root||block.protected)return
  const raw=m.source.slice(block.start,block.end)
@@ -535,7 +544,7 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false):(
   return [label(root,block.start,block.end,'heading',0)]
  }
  if(root.Type==='NodeTable'){
-  const slots=tableSlots(root,raw);if(!slots)return
+  const slots=tableSlots(root,raw,narrowInline);if(!slots)return
   return slots.map(({row,column,alignment,from,to,node},i)=>label(node,block.start+from,block.start+to,'cell',i,{row,column,alignment}))
  }
  if(root.Type==='NodeBlockquote'){
@@ -568,6 +577,7 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false):(
  if(root.Type!=='NodeList')return
  const g=mapListSource(root,raw,true);if(!g)return
  const rows:(Row|undefined)[]=[]
+ const frozen=narrowInline?new Map<number,{from:number;to:number}>():undefined
  let complete=true,previousEnd=0,itemOrdinal=0
  function walk(group:ListGroup){
   for(const row of group.items){
@@ -578,7 +588,10 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false):(
    if(!continuations){
     // Existing single-label path is unchanged.
     if(ct.slice(1).some(n=>n.Type!=='NodeList')){complete=false;return}
-    rows.push(label(ct[0],block.start+from,block.start+end,'list',rows.length))
+    const v=label(ct[0],block.start+from,block.start+end,'list',rows.length)
+    if(!v&&frozen&&from<end&&noInlineBreak(ct[0]))
+     frozen.set(rows.length,{from:block.start+row.start,to:block.start+end})
+    rows.push(v)
     previousEnd=end;row.children.forEach(walk);continue
    }
    let paragraphs=0
@@ -633,7 +646,10 @@ function makeRows(m:BlockModel,index:number,continuations=false,escapes=false):(
    previousEnd=z;row.children.forEach(walk)
   }
  }
- walk(g);return complete&&!raw.slice(previousEnd).trim()?rows:undefined
+ walk(g)
+ if(!complete||raw.slice(previousEnd).trim())return
+ if(frozen?.size)frozenRowSpans.set(rows,frozen)
+ return rows
 }
 let segments:Intl.Segmenter|undefined
 function glyphBoundary(text:string,i:number){
@@ -685,6 +701,9 @@ const preparedOwner=new WeakMap<RowPart[],BlockModel>()
 const preparedContinuations=new WeakSet<RowPart[]>()
 const preparedHardBreaks=new WeakSet<RowPart[]>()
 const preparedEscapes=new WeakSet<RowPart[]>()
+// The additional frozen spans / exact short-code table slots only grant
+// segmented B/I/S, not Clear, structure, or source-mode native K/G.
+const preparedNarrowInline=new WeakSet<RowPart[]>()
 const escapeMark=(m:string)=>m.startsWith('NodeBackslash:')
 function escapePositions(row:Row){
  let at=0;const positions:{at:number;char:string}[]=[]
@@ -695,7 +714,7 @@ function escapePositions(row:Row){
  walk(row.tree);return positions
 }
 const escapeRoot=(rows:(Row|undefined)[])=>rows.some(r=>r&&escapePositions(r).length>0)
-const specialParts=(parts:RowPart[])=>preparedContinuations.has(parts)||preparedEscapes.has(parts)
+const specialParts=(parts:RowPart[])=>preparedContinuations.has(parts)||preparedEscapes.has(parts)||preparedNarrowInline.has(parts)
 
 export function rowFormattingNeedsExactProjection(parts:RowPart[]){return preparedHardBreaks.has(parts)}
 const itemOrdinal=(r:Row)=>r.item??r.slot
@@ -747,14 +766,15 @@ function physicalParts(parts:RowPart[]):RowPart[]{
 }
 // Bounded, complete half-open coverage. A DOM collector cannot prove safety
 // merely by identifying the first and last labels or by matching their text.
-export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,aliasObserved?:(raw:string,observed:string)=>boolean,skippedCodeRoots?:ReadonlySet<number>,continuations=false,escapes=false):RowPart[]|undefined{
+export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,aliasObserved?:(raw:string,observed:string)=>boolean,skippedCodeRoots?:ReadonlySet<number>,continuations=false,escapes=false,narrowInline=false):RowPart[]|undefined{
+ if(narrowInline&&(continuations||escapes))return
  const parts:RowPart[]=[],skipped:number[]=[]
  let extendedWitness=false,hardWitness=false,escapeWitness=false
  const validFence=(i:number)=>Number.isSafeInteger(i)&&!m.blocks[i]?.protected&&m.blocks[i]?.type==='NodeCodeBlock'&&blockWitnesses(m)?.[i]?.Type==='NodeCodeBlock'
  if(Array.isArray(selection)){
   if(!selection.length||selection.length>128)return
   for(const p of selection){
-   const rows=labelRows(m,p.index,continuations,escapes)
+   const rows=labelRows(m,p.index,continuations,escapes,narrowInline)
    const aligns=p.cell?blockWitnesses(m)?.[p.index]?.TableAligns:undefined
    const rc=p.cell
    if(rc&&(!Array.isArray(aligns)||!Number.isSafeInteger(rc.row)||rc.row<0||
@@ -782,7 +802,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   let at=0
   for(let i=first.index;i<=last.index;i++){
    if(skippedCodeRoots?.has(i))continue // exactly one witnessed complete intervening fence
-   const rows=labelRows(m,i,continuations,escapes);if(!rows)return
+   const rows=labelRows(m,i,continuations,escapes,narrowInline);if(!rows)return
    if(continuations&&extendedRoot(rows)){extendedWitness=true;hardWitness||=hardRoot(rows)}
    if(escapes&&escapeRoot(rows))escapeWitness=true
    for(let j=i===first.index?first.row.slot:0;j<=(i===last.index?last.row.slot:rows.length-1);j++){
@@ -801,12 +821,19 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   for(const block of m.blocks){
    if(block.start>=end||block.end<=start)continue
    if(validFence(block.index)&&start<block.start&&block.end<end){skipped.push(block.index);continue}
-   const rows=labelRows(m,block.index,continuations,escapes)
-   if(!rows||rows.some(r=>!r))return
+   const rows=labelRows(m,block.index,continuations,escapes,narrowInline)
+   if(!rows)return
+   const frozen=narrowInline?frozenRowSpans.get(rows):undefined
+   if(!frozen&&rows.some(r=>!r))return
    if(continuations&&extendedRoot(rows)){extendedWitness=true;hardWitness||=hardRoot(rows)}
    if(escapes&&escapeRoot(rows))escapeWitness=true
-   for(const r of rows){
-    if(!r)return
+   for(let slot=0;slot<rows.length;slot++){
+    const r=rows[slot]
+    if(!r){
+     const span=frozen?.get(slot)
+     if(!span||start<span.to&&span.from<end)return
+     continue
+    }
     const a=Math.max(start,r.from),b=Math.min(end,r.to)
     if(a>=b)continue
     if(!r.continuation&&!exactRowSelection(r.tree,a-r.from,b-r.from))return
@@ -828,6 +855,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   if(hardWitness)preparedHardBreaks.add(parts)
   if(physicalParts(parts).length>128)return
  }
+ if(narrowInline)preparedNarrowInline.add(parts)
  preparedOwner.set(parts,m);return parts
 }
 function stripMark(nodes:ClearNode[],kind:string):ClearNode[]{
@@ -1202,16 +1230,22 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  const edit=newEdit(m,at,end,replacement)
  const tableData=new Map<AstJsonObject,string>()
  const rows=[...changes.values()]
- if(!preview){
-  const tablePatches=new Map<number,VerifiedChange[]>()
-  for(const c of rows)if(c.row.kind==='cell'){
-   const group=tablePatches.get(c.index)??[];group.push(c);tablePatches.set(c.index,group)
+ // A continuation preview checks an actual root window, just like the
+ // full candidate. Both must replay precisely the same changed cell slots
+ // in the redundant NodeTable.Data field; no other table property is waived.
+ const tablePatches=new Map<number,VerifiedChange[]>()
+ for(const c of rows)if(c.row.kind==='cell'){
+  const group=tablePatches.get(c.index)??[];group.push(c);tablePatches.set(c.index,group)
+ }
+ for(const [index,group] of tablePatches){
+  const b=m.blocks[index],node=base[index]
+  if(b?.type!=='NodeTable'||node?.Type!=='NodeTable')return
+  let pos=b.start,s=''
+  for(const c of group){
+   if(c.row.from<pos||c.row.to<=c.row.from||c.row.to>b.end)return
+   s+=m.source.slice(pos,c.row.from)+c.raw;pos=c.row.to
   }
-  for(const [index,group] of tablePatches){
-   const b=m.blocks[index];let pos=b.start,s=''
-   for(const c of group){s+=m.source.slice(pos,c.row.from)+c.raw;pos=c.row.to}
-   tableData.set(base[index],(s+m.source.slice(pos,b.end)).replace(/\r\n/g,'\n'))
-  }
+  tableData.set(node,(s+m.source.slice(pos,b.end)).replace(/\r\n/g,'\n'))
  }
  const shell=(n:AstJsonObject)=>({...n,Children:null})
  const multiline=new Map<AstJsonObject,Row>()
