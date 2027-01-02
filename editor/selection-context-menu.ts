@@ -1474,7 +1474,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  function paintTop(b:HTMLButtonElement,state:ReturnType<typeof markState>){
   const name=b.dataset.type as Mark
   setTop(b,!!state.preview(name))
-  b.dataset.lmdRangePressed=String(!!state.parts&&rowFormattingPressed(state.parts,name));b.setAttribute('aria-pressed',b.dataset.lmdRangePressed)
+  b.dataset.lmdRangePressed=String(state.pressed(name));b.setAttribute('aria-pressed',b.dataset.lmdRangePressed)
  }
  function restoreNativeTop(){
   clearTop()
@@ -1545,8 +1545,16 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   return saved.plain
  }
  function markState(s:Selected,live:Owner,h:Host,saved:NonNullable<typeof cache>){
-  const routeFor=(name:RowAction):Decision=>{const d=decision(s,live.mode,name);return d==='native'&&name!=='clear'&&!nativeAvailable(s,name,live.mode)?'prove':d}
-  const route=routeFor('bold'),range='range' in s?s:undefined
+  // One synchronous markState supplies the floating and upper toolbar.
+  // Do not repeat the same DOM decision for each control, or reuse this
+  // map across a later selection/click/revision (a new markState is built).
+  const routes=new Map<RowAction,Decision>()
+  const routeFor=(name:RowAction):Decision=>{
+   const known=routes.get(name);if(known!==undefined)return known
+   const d=decision(s,live.mode,name),next=d==='native'&&name!=='clear'&&!nativeAvailable(s,name,live.mode)?'prove':d
+   routes.set(name,next);return next
+  }
+  const range='range' in s?s:undefined
   const exact=host.exactInlineBase(live)
   const win=exact&&!saved.model?plainWindow(s,live,saved):undefined
   const model=saved.model??win?.model,delta=win?.offset??0
@@ -1614,7 +1622,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    }
    return plans.get(name)
   }
-  return {model,parts,structuralParts,structuralKey:structuralParts?key:undefined,picks,adjusted,route,routeFor,preview,win,raw,key,exact,s,indexer}
+  const pressedMarks=new Map<Mark,boolean>()
+  function pressed(name:Mark){
+   if(!pressedMarks.has(name))pressedMarks.set(name,!!parts&&rowFormattingPressed(parts,name))
+   return pressedMarks.get(name)===true
+  }
+  return {model,parts,structuralParts,structuralKey:structuralParts?key:undefined,picks,adjusted,routeFor,preview,pressed,win,raw,key,exact,s,indexer}
  }
  function applyProved(s:Selected,live:Owner,state:ReturnType<typeof markState>,name:RowAction){
   const {model,parts,picks}=state
@@ -1936,6 +1949,10 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  function show(refresh?:Selected,fromShell=false,witness?:string){
   const pane=host.pane(),lastPoint=point
   if(!enabled||composing||!host.current()||!pane||!pane.contains(document.activeElement)&&!(refresh&&inUi(document.activeElement)))return close()
+  // The old late return already ignored an unchanged native range. Its
+  // settled view witness also proves that the text has not changed in
+  // place, so no capture/clone/chosenText is needed for this repeat.
+  if(!refresh&&!fromShell&&selected&&valid(selected)&&liveSelection(selected)&&!toolbar.hidden&&viewOwner&&unchangedView(viewOwner))return
   const s=refresh??capture(pane)
   const chosen=s?chosenText(s):''
   if(!s||!chosen.trim()||fromShell&&witness!==chosen)return close()
@@ -1956,7 +1973,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(!actions.isConnected)toolbar.append(actions)
   const saved=cache
   const state=saved&&viewOwner?markState(s,viewOwner,gestureHost,saved):undefined
-  const rowParts=state?.parts,adjusted=state?.adjusted??s
+  const adjusted=state?.adjusted??s
   const rowPlan=(name:RowAction)=>state?.preview(name)
   const runRow=(plan:NonNullable<ReturnType<typeof planRowFormatting>>,action:RowAction)=>{
    if(!saved||!state?.model||cache!==saved||!valid(s)||!fresh(saved.live)||!liveOrMenu(s))return close()
@@ -1971,7 +1988,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    const plan=!nativeRoute?rowPlan(name as Mark):undefined
    const available=!!plan||nativeRoute&&!!viewOwner&&nativeAvailable(adjusted,name,viewOwner.mode)
    const b=btn(formatLabels[name],name,()=>plan?runRow(plan,name as Mark):format(name,adjusted),available);b.dataset.format=name
-   if(name!=='link')b.setAttribute('aria-pressed',String(!nativeRoute?!!rowParts&&rowFormattingPressed(rowParts,name):!!markAt(adjusted,name)))
+   if(name!=='link')b.setAttribute('aria-pressed',String(!nativeRoute?!!state?.pressed(name):!!markAt(adjusted,name)))
   }
   for(const b of topControls()){if(state?.routeFor(b.dataset.type as Mark)==='native')restoreTopButton(b);else if(state)paintTop(b,state);else setTop(b,false)}
   if(viewOwner)paintAux(s,viewOwner.mode)
