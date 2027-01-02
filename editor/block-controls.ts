@@ -44,6 +44,9 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   type ItemHit={root:Element;list:Element;item:Element;path:number[];index:number}
   let hoverItem:ItemHit|undefined,dragItem:ItemHit|undefined,dropList:Element|undefined
   let dragSourceIndex=-1,previewRoot:Element|undefined,previewAllowed=false
+  // DOM identities only decorate the current gesture. They never authorize a
+  // move: the actual drop still resolves its exact revision-local index.
+  let dragRoots:Set<Element>|undefined,dragFirst:Element|undefined,dragLast:Element|undefined
   let dropPoint:{x:number;y:number}|undefined,dropFrame=0
   let opener:HTMLElement|undefined,rangePress:Element|undefined
   let resumeHover=false
@@ -51,7 +54,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
   const active=()=>enabled&&host.current()
   const visible=()=>enabled&&host.visible()
-  function stopDrag(){cancelAnimationFrame(dropFrame);dropFrame=0;dropPoint=undefined;drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
+  function stopDrag(){cancelAnimationFrame(dropFrame);dropFrame=0;dropPoint=undefined;drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;dragRoots=undefined;dragFirst=dragLast=undefined;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
   function reset(restore=false){
     resumeHover=false
     if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
@@ -399,6 +402,9 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     dragSourceIndex=i
     const selection=bounds(),chosen=model.blocks.slice(selection.first,selection.last+1)
     const roots=dragItem?[dragItem.item]:!row&&hit?[hit]:owner&&owner.mode!=='sv'&&owner.pane.children.length===model.blocks.length?Array.from(owner.pane.children).slice(selection.first,selection.last+1):[]
+    if(!dragItem&&roots.length===chosen.length){
+      dragRoots=new Set(roots);dragFirst=roots[0];dragLast=roots[roots.length-1]
+    }
     ghost.show(roots,model.source.slice(chosen[0].start,chosen[chosen.length-1].end),e.dataTransfer,row?undefined:e.clientY)
     ghost.move(e.clientX,e.clientY)
   }
@@ -469,10 +475,15 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
       }
       if(!item||item.parentElement!==list)return false
       const rect=item.getBoundingClientRect(),after=y>rect.top+rect.height/2
+      // The two edges of a source item (and the equivalent edges of its
+      // neighbours) do not change its position. Do not advertise a no-op.
+      if(!other&&(item===dragItem.item||(after?item.nextElementSibling===dragItem.item:item.previousElementSibling===dragItem.item)))return false
       if(verify){
         const i=Array.prototype.indexOf.call(list.children,item) as number
         if(i<0)return false
-        before=i+(after?1:0);dropList=other
+        const dest=i+(after?1:0)
+        if(!other&&(dest===dragItem.index||dest===dragItem.index+1))return false
+        before=dest;dropList=other
       }
       paintDrop(rect,after,host.pane(),list)
       return true
@@ -480,12 +491,22 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const el=row??fromSurface(target,x,y,true)
     if(!el||!model||row&&(!rows.contains(row)||panel.hidden))return false
     const rect=el.getBoundingClientRect(),after=y>rect.top+rect.height/2
-    // A preview paints a geometric edge only. Resolve the DOM/source index
-    // from scratch on actual drop; never commit a cached hover index.
+    const {first,last}=bounds()
+    const noChange=(dest:number)=>dest>=first&&dest<=last+1
+    // Panel rows carry a UI index; for rich roots, use the source DOM
+    // identities captured at dragstart. No scan, AST, or layout read here.
+    if(row){
+      const i=Number(row.dataset.index)
+      if(!Number.isInteger(i)||i<0||i>=model.blocks.length||noChange(i+(after?1:0)))return false
+    }else if(dragRoots?.has(el)||(after?dragFirst&&el.nextElementSibling===dragFirst:dragLast&&el.previousElementSibling===dragLast))return false
+    // Resolve the DOM/source index from scratch on actual drop; never
+    // commit a cached hover index, even if its painted edge was valid.
     if(verify){
       const i=row?Number(row.dataset.index):nodeIndex(el)
       if(i===undefined||i<0||i>=model.blocks.length)return false
-      before=i+(after?1:0)
+      const dest=i+(after?1:0)
+      if(noChange(dest))return false
+      before=dest
     }
     paintDrop(rect,after,row?rows:host.pane())
     return true
@@ -497,7 +518,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     dropPoint={x:e.clientX,y:e.clientY}
     if(locateDrop(e.target,e.clientX,e.clientY,verify)){
       e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='move'
-    }else {before=undefined;if(!marker.hidden)marker.hidden=true}
+    }else {before=undefined;dropList=undefined;if(e.dataTransfer)e.dataTransfer.dropEffect='none';if(!marker.hidden)marker.hidden=true}
     ghost.move(e.clientX,e.clientY)
   }
   function refreshDrop(){

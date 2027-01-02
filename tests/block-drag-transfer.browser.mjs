@@ -8,6 +8,10 @@ const html=await readFile(resolve(process.env.LOCALMD_EDITOR_OUT_DIR||'dist/web'
 const bin=process.env.LOCALMD_BROWSER_EXECUTABLE||process.env.CHROME_BIN
 const browser=await chromium.launch(bin?{executablePath:bin}:{channel:process.env.BROWSER_CHANNEL||'chrome'})
 const origin='http://127.0.0.1:17680',baseline=process.env.QA_DRAG_BASELINE==='1'
+// Use the same real native-gesture fixture on the frozen old build and the
+// candidate. No-op drops never change content in either; only the old build
+// advertises these impossible positions by painting an accepting blue line.
+const noopWitness=process.env.LOCALMD_NOOP_WITNESS,oldNoop=noopWitness==='baseline'
 try{
  const p=await browser.newPage({viewport:{width:1230,height:820}})
  const errors=[];p.setDefaultTimeout(6500);p.on('pageerror',e=>errors.push(e.message))
@@ -18,7 +22,7 @@ try{
   await p.evaluate(({mode,md})=>{
    window.fixture?.port.close();document.querySelector('iframe')?.remove()
    const el=document.createElement('iframe');el.src='/editor.html';el.setAttribute('sandbox','allow-scripts');el.style.cssText='width:98vw;height:90vh;border:none'
-   const {port1,port2}=new MessageChannel(),f=window.fixture={port:port1,ready:false,latest:md}
+   const {port1,port2}=new MessageChannel(),f=window.fixture={port:port1,ready:false,latest:md,changes:0}
    port1.onmessage=({data})=>{
     if(data.type==='hello'){
      port1.postMessage({type:'appearance',theme:'light',toolbar:'compact'})
@@ -26,7 +30,7 @@ try{
      port1.postMessage({type:'state',mode,readOnly:false,allowMarkdownConversion:true,value:md,history:{domain:'qa-transfer-'+mode,seq:1,editable:true,requestFloor:0}})
     }
     if(data.type==='ready'){f.ready=true;port1.postMessage({type:'blockOptions',enabled:true})}
-    if(data.type==='change')f.latest=data.value
+    if(data.type==='change'){f.latest=data.value;f.changes++}
    }
    el.onload=()=>el.contentWindow.postMessage({type:'connect',challenge:'transfer'},'*',[port2]);document.body.append(el)
   },{mode,md})
@@ -64,11 +68,11 @@ try{
   assert.ok(Math.abs(a.x-b.x)<=1&&Math.abs(a.x+a.width-b.x-b.width)<=1,label+' line must span actual sibling lane '+JSON.stringify({a,b}))
   assert.ok(Math.abs(a.y-(after?c.y+c.height:c.y))<=1,label+' wrong insertion edge '+JSON.stringify({a,c}))
  }
- async function pointAt(row,after=false){
+ async function pointAt(row,after=false,visible=true){
   const d=await row.boundingBox();assert.ok(d)
   const x=d.x+Math.min(28,d.width/2),y=after?d.y+d.height-3:d.y+3
   await p.mouse.move(x,y,{steps:12});await p.mouse.move(x+1,y)
-  await line.waitFor()
+  await line.waitFor({state:visible?'visible':'hidden'})
  }
  async function indicatorCases(mode,width){
   await p.setViewportSize({width,height:820})
@@ -98,13 +102,95 @@ try{
   // Before/after edge is computed for that subtree, not the hit child.
   await start(top.nth(1));const descendant=kids.first().locator(':scope > ul > li'),d=await descendant.boundingBox(),a=await top.first().boundingBox()
   const before=d.y+3<=a.y+a.height/2
-  await pointAt(descendant)
-  await expectLane(outer,top.first(),!before,mode+' ancestor '+width)
-  // This may be a no-op after Parent; either way its width is the top-level lane.
+  await pointAt(descendant,false,before)
+  if(before)await expectLane(outer,top.first(),false,mode+' ancestor '+width)
+  // After Parent is the existing position of Tail. There is no accepting lane.
   await p.mouse.up();await match(before?'- Tail\n- Parent\n  - One\n    - Grandchild\n  - Two':raw)
   console.log('PASS',mode,width,'root over narrow table; nested and ancestor list lanes match actual move')
  }
- for(const mode of ['wysiwyg','ir']){
+ // The passive witness checks that the physical mouse actually delivered
+ // dragover to the intended row; a hidden marker with no event is not a pass.
+ async function observeNoop(){
+  await frame.locator('body').evaluate(()=>{
+   const probe=window.__noopDrag={count:0,target:null}
+   document.addEventListener('dragover',e=>{
+    if(e.isTrusted){probe.count++;probe.target=e.target}
+   },true)
+  })
+ }
+ const changes=()=>p.evaluate(()=>({value:window.fixture.latest,changes:window.fixture.changes}))
+ async function hit(row,after,visible){
+  const count=await frame.locator('body').evaluate(()=>window.__noopDrag.count)
+  await pointAt(row,after,visible)
+  const reached=await row.evaluate((e,prior)=>window.__noopDrag.count>prior&&
+   (window.__noopDrag.target===e||e.contains(window.__noopDrag.target)),count)
+  assert.ok(reached,'native dragover must reach the specified row')
+  assert.ok(await ghost.isVisible(),'no-op position must not end the drag')
+ }
+ async function cancelNoop(raw){
+  await p.mouse.up();await ghost.waitFor({state:'hidden'});await line.waitFor({state:'hidden'})
+  assert.deepEqual(await changes(),{value:raw,changes:0})
+ }
+ async function finishMove(raw,next){
+  await p.mouse.up();await ghost.waitFor({state:'hidden'});await line.waitFor({state:'hidden'});await match(next)
+  assert.deepEqual(await changes(),{value:next,changes:1})
+  await p.keyboard.press('Control+z');await match(raw)
+  assert.deepEqual(await changes(),{value:raw,changes:2})
+  await p.keyboard.press('Control+y');await match(next)
+  assert.deepEqual(await changes(),{value:next,changes:3})
+ }
+ async function selfAndNeighbours(rows){
+  const b=rows.nth(1)
+  await hit(b,false,oldNoop);await hit(b,true,oldNoop)
+  await hit(rows.nth(0),true,oldNoop)
+  // Valid edge to invalid edge must hide any previous marker immediately.
+  await hit(rows.nth(0),false,true)
+  await hit(rows.nth(2),false,oldNoop)
+ }
+ async function noOpRich(mode,raw,rowsOf,next,label){
+  const pane=await mount(mode,raw),rows=rowsOf(pane)
+  await observeNoop()
+  await start(rows.nth(1));await selfAndNeighbours(rows);await cancelNoop(raw)
+  await start(rows.nth(1));await hit(rows.nth(2),true,true);await finishMove(raw,next)
+  console.log('PASS no-op',oldNoop?'baseline false indicator':'candidate rejects indicator',mode,label,'4 no-op edges, valid edge, cancel, re-drag and exact undo/redo')
+ }
+ async function startPanel(row){
+  const b=await row.boundingBox();assert.ok(b)
+  const x=b.x+b.width*.4,y=b.y+b.height/2
+  await p.mouse.move(x,y,{steps:6});await p.mouse.down()
+  await p.mouse.move(x+9,y,{steps:3});await p.mouse.move(x+28,y,{steps:6});await ghost.waitFor()
+ }
+ async function noOpPanel(mode){
+  const raw='Alpha\n\nBravo\n\nCharlie\n\nDelta\n\nEcho',next='Alpha\n\nDelta\n\nEcho\n\nBravo\n\nCharlie'
+  await mount(mode,raw);await observeNoop()
+  await frame.locator('.lmd-block-launch').click()
+  const rows=frame.locator('.lmd-block-option')
+  await rows.nth(1).click();await rows.nth(2).click({modifiers:['Shift']})
+  assert.equal(await frame.locator('.lmd-block-option[aria-selected=true]').count(),2)
+  await startPanel(rows.nth(1))
+  // All internal source edges and both neighbouring insert boundaries.
+  for(const [i,after] of [[0,true],[1,false],[1,true],[2,false],[2,true],[3,false]])await hit(rows.nth(i),after,oldNoop)
+  // Rich panel-to-body drops share the same contiguous source identity.
+  if(mode!=='sv'){
+   const roots=frame.locator('.vditor-'+mode+' > .vditor-reset:visible > p')
+   await hit(roots.nth(1),false,oldNoop);await hit(roots.nth(3),false,oldNoop)
+  }
+  await hit(rows.nth(4),true,true);await hit(rows.nth(3),false,oldNoop)
+  await cancelNoop(raw)
+  assert.equal(await frame.locator('.lmd-block-option[aria-selected=true]').count(),2)
+  await startPanel(rows.nth(2));await hit(rows.nth(4),true,true);await finishMove(raw,next)
+  console.log('PASS no-op',oldNoop?'baseline false indicator':'candidate rejects indicator',mode,'contiguous multi-block panel/roots, cancel, redrag, exact undo/redo')
+ }
+ if(!baseline){
+  for(const mode of ['wysiwyg','ir']){
+   const paragraphs='Alpha\n\nBravo\n\nCharlie\n\nDelta'
+   await noOpRich(mode,paragraphs,p=>p.locator(':scope > p'),'Alpha\n\nCharlie\n\nBravo\n\nDelta','root paragraphs')
+   await noOpRich(mode,'- Alpha\n- Bravo\n- Charlie\n- Delta',p=>p.locator(':scope > ul > li'),'- Alpha\n- Charlie\n- Bravo\n- Delta','list items')
+   await noOpRich(mode,'- Parent\n  - Alpha\n  - Bravo\n  - Charlie\n  - Delta\n- Tail',p=>p.locator(':scope > ul > li:first-child > ul > li'),'- Parent\n  - Alpha\n  - Charlie\n  - Bravo\n  - Delta\n- Tail','nested siblings')
+  }
+  for(const mode of ['wysiwyg','ir','sv'])await noOpPanel(mode)
+ }
+ if(!noopWitness)for(const mode of ['wysiwyg','ir']){
   if(!baseline){
    for(const width of [900,390])await indicatorCases(mode,width)
    await p.setViewportSize({width:1230,height:820})
