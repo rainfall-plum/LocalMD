@@ -133,15 +133,23 @@ async function invoke(env,k,via){
 }
 const partial=(id,src,expected,more={})=>({id,src,expected,...more})
 const strikeSample="写出 `$name`、`${name}` 和 `$(printf 'ok')`。确认代码内容准确。",strikeVisible="写出 $name、${name} 和 $(printf 'ok')。确认代码内容准确。",strikeLast="确认代码内容准确。"
+const wholeCodeMark=marker=>marker+'写出'+marker+' '+marker+'`$name`、`${name}`'+marker+' '+marker+'和'+marker+' '+marker+"`$(printf 'ok')`。确认代码内容准确。"+marker
 const cases=[
- partial('strike-code-follow-bold',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,followMark:'bold',followPlain:"__写出__ `$name`__、__`${name}` __和__ `$(printf 'ok')`__。确认代码内容准确。__",strikeVisual:true}),
- partial('strike-code-follow-italic',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,back:true,followMark:'italic',followPlain:"_写出_ `$name`_、_`${name}` _和_ `$(printf 'ok')`_。确认代码内容准确。_",strikeVisual:true}),
+ partial('strike-code-follow-bold',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,followMark:'bold',followPlain:wholeCodeMark("__"),strikeVisual:true}),
+ partial('strike-code-follow-italic',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,back:true,followMark:'italic',followPlain:wholeCodeMark("_"),strikeVisual:true}),
  partial('strike-code-sentence',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,repeat:true,strikeVisual:true}),
  partial('strike-code-sentence-reverse',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,back:true,via:'top',repeat:true,strikeVisual:true}),
  partial('strike-whole-code','Alpha `CODEONLY` Bravo','Alpha ~~`CODEONLY`~~ Bravo',{cmd:'strike',first:'CODEONLY',a:0,z:8,repeat:true,via:'key',strikeVisual:true}),
  partial('strike-part-code','Alpha `CODEONLY` Bravo','Alpha `CODEONLY` ~~Brav~~o',{cmd:'strike',first:'CODEONLY',last:'Bravo',a:3,z:4,selected:'EONLY Brav',back:true}),
  partial('strike-code-heading-skip','## Alpha\n\nText `CODEONLY` Bravo','## Alpha\n\n~~Text `CODEONLY` Brav~~o',{cmd:'strike',last:'Bravo',a:1,z:4,selected:'lphaText CODEONLY Brav'}),
  partial('strike-code-clear','~~'+strikeSample+'~~',strikeSample,{cmd:'clear',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible}),
+ partial('bold-whole-code','Alpha `CODEONLY` Bravo','Alpha **`CODEONLY`** Bravo',{cmd:'bold',first:'CODEONLY',a:0,z:8,repeat:true}),
+ partial('italic-whole-code','Alpha `CODEONLY` Bravo','Alpha *`CODEONLY`* Bravo',{cmd:'italic',first:'CODEONLY',a:0,z:8,repeat:true,via:'key',back:true}),
+ partial('bold-cross-code','Alpha `CODEONLY`\n\nBravo','A**lpha `CODEONLY`**\n\n**Brav**o',{cmd:'bold',last:'Bravo',selected:'lpha CODEONLYBrav',via:'top'}),
+ partial('italic-part-code','Alpha `CODEONLY` Bravo','Alpha `CODEONLY` *Brav*o',{cmd:'italic',first:'CODEONLY',last:'Bravo',a:3,z:4,selected:'EONLY Brav',back:true}),
+ partial('bold-part-code-only','Alpha `CODEONLY` Bravo',null,{cmd:'bold',first:'CODEONLY',a:1,z:5,invalid:true,via:'key'}),
+ partial('italic-part-code-only','Alpha `CODEONLY` Bravo',null,{cmd:'italic',first:'CODEONLY',a:1,z:5,invalid:true,via:'key'}),
+ partial('clear-bold-code','Alpha **`CODEONLY`** Bravo','Alpha `CODEONLY` Bravo',{cmd:'clear',first:'CODEONLY',a:0,z:8}),
  partial('strike-part-code-only','Alpha `CODEONLY` Bravo',null,{cmd:'strike',first:'CODEONLY',a:1,z:5,invalid:true,via:'key'}),
  partial('plain-native','Alpha and Bravo','A**lph**a and Bravo',{nativeSmoke:true}),
  partial('nbsp-local','Alpha\u00a0and Bravo','A**lph**a\u00a0and Bravo'),
@@ -157,7 +165,7 @@ const cases=[
  partial('cross-fence-skip','Alpha\n\n~~~txt\nCODEONLY\n~~~\n\nBravo','A**lpha**\n\n~~~txt\nCODEONLY\n~~~\n\n**Brav**o',{last:'Bravo',selected:'lphaCODEONLYBrav'}),
  partial('cross-fence-clear','**Alpha**\n\n~~~txt\nCODEONLY\n~~~\n\n*Bravo*','**A**lpha\n\n~~~txt\nCODEONLY\n~~~\n\nBrav*o*',{cmd:'clear',last:'Bravo',selected:'lphaCODEONLYBrav'}),
  partial('cross-fence-clear-noop','Alpha\n\n~~~txt\nCODEONLY\n~~~\n\nBravo','Alpha\n\n~~~txt\nCODEONLY\n~~~\n\nBravo',{cmd:'clear',last:'Bravo',selected:'lphaCODEONLYBrav',noop:true}),
- partial('cross-code-skip','Alpha `CODEONLY` Bravo','A**lpha** `CODEONLY` **Brav**o',{last:'Bravo',selected:'lpha CODEONLY Brav'}),
+ partial('cross-code-skip','Alpha `CODEONLY` Bravo','A**lpha `CODEONLY` Brav**o',{last:'Bravo',selected:'lpha CODEONLY Brav'}),
  partial('cross-link-label','Alpha [Middle](note.md) Bravo','A**lpha** [**Middle**](note.md) **Brav**o',{last:'Bravo',selected:'lpha Middle Brav'}),
  partial('clear-partial','**Alpha** and Bravo','**A**lph**a** and Bravo',{cmd:'clear'}),
  partial('clear-plain-noop','Alpha and Bravo','Alpha and Bravo',{cmd:'clear',noop:true}),
@@ -224,6 +232,10 @@ async function run(mode,c){
   const afterSelection=await env.pane.evaluate(readSelection)
   obs.afterSelection=afterSelection
   if(keys[cmd])assert.equal(afterSelection.back,selection.s.back,'direction drift')
+  if(mode!=='sv'&&['bold-whole-code','italic-whole-code','bold-cross-code','cross-code-skip'].includes(c.id)){
+   const style=await env.pane.evaluate(e=>{const code=[...e.querySelectorAll('code')].find(n=>n.textContent?.includes('CODEONLY'));if(!code)return null;const css=getComputedStyle(code);return {weight:css.fontWeight,style:css.fontStyle,literal:code.textContent.replace(/\u200b/g,'')}})
+   assert.ok(style,'missing rendered inline code');assert.equal(style.literal,'CODEONLY');assert.ok(cmd==='bold'?Number(style.weight)>=600:style.style==='italic'||style.style==='oblique','actual code glyphs must inherit the chosen outer mark: '+JSON.stringify(style));obs.codeStyle=style
+  }
   if(c.strikeVisual&&mode!=='sv'){
    const visual=await env.pane.evaluate(el=>[...el.querySelectorAll('code')].filter(n=>n.textContent?.includes('CODEONLY')||n.textContent?.includes('$name')||n.textContent?.includes('${name}')||n.textContent?.includes('printf')).map(n=>{
     const mark=n.closest('del,s,strike')
@@ -245,7 +257,7 @@ async function run(mode,c){
    assert.equal((await env.pane.evaluate(readSelection)).back,selection.s.back)
    if(mode!=='sv'){
     const codes=await env.pane.evaluate(e=>[...e.querySelectorAll('code')].filter(n=>n.textContent?.includes('$name')||n.textContent?.includes('${name}')||n.textContent?.includes('printf')).map(n=>({struck:!!n.closest('del,s,strike'),ordinaryMarked:!!n.closest('b,strong,i,em')})))
-    assert.equal(codes.length,3);assert.ok(codes.every(x=>x.struck&&!x.ordinaryMarked),'code contents should keep strike only')
+    assert.equal(codes.length,3);assert.ok(codes.every(x=>x.struck&&x.ordinaryMarked),'code atom should retain strike and gain outer emphasis')
    }
    await menu.waitFor()
    assert.equal(await button(env,mark).getAttribute('aria-pressed'),'true',mark+' active state missing')
@@ -263,8 +275,8 @@ async function run(mode,c){
    await page.keyboard.press('Control+y');await waitMd(unstruck)
    obs.followMark=mark;obs.followHistory='exact mark toggle and strike removal';obs.followResult=unstruck
   }else if(c.repeat){
-   await menu.waitFor();assert.equal(await button(env,'strike').getAttribute('aria-pressed'),'true','whole code atom should count as active')
-   await invoke(env,'strike',via);await waitMd(md)
+   await menu.waitFor();assert.equal(await button(env,cmd).getAttribute('aria-pressed'),'true','whole code atom should count as active')
+   await invoke(env,cmd,via);await waitMd(md)
    assert.equal((await env.pane.evaluate(readSelection)).back,selection.s.back,'repeat direction drift')
    await page.keyboard.press('Control+z');await waitMd(expected)
    await page.keyboard.press('Control+z');await waitMd(md)

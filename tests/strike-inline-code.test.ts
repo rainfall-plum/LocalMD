@@ -21,11 +21,8 @@ describe('whole inline code atom strike',()=>{
   expect(apply(want,pick,'strike')).toBe(sample);expect(apply(want,pick,'clear')).toBe(sample)
   expect(apply(want,{start:2,end:want.length-2},'strike')).toBe(sample)
  })
- it.each([
-  ['bold',"__写出__ `$name`__、__`${name}` __和__ `$(printf 'ok')`__。确认代码内容准确。__"],
-  ['italic',"_写出_ `$name`_、_`${name}` _和_ `$(printf 'ok')`_。确认代码内容准确。_"]
- ] as const)('allows %s on normal text after outer strike, preserves code and other marks', (cmd,marked)=>{
-  const struck='~~'+sample+'~~',want='~~'+marked+'~~',pick:InlineRowPick[]=[{index:0,item:-1,start:0,end:visible.length,observed:visible}]
+ it.each([['bold','__'],['italic','_']] as const)('allows %s across complete code inside an outer strike', (cmd,marker)=>{
+  const struck='~~'+sample+'~~',marked=marker+'写出'+marker+' '+marker+"`$name`、`${name}`"+marker+' '+marker+'和'+marker+' '+marker+"`$(printf 'ok')`。确认代码内容准确。"+marker,want='~~'+marked+'~~',pick:InlineRowPick[]=[{index:0,item:-1,start:0,end:visible.length,observed:visible}]
   const result=apply(struck,pick,cmd);expect(result).toBe(want);expect(codeNodes(want)).toEqual(codeNodes(sample))
   const {parts}=witness(want,pick);expect(rowFormattingPressed(parts,cmd)).toBe(true);expect(rowFormattingPressed(parts,'strike')).toBe(true)
   expect(apply(want,pick,cmd)).toBe(struck)
@@ -46,12 +43,12 @@ describe('whole inline code atom strike',()=>{
   const q='~~[`code`](https://example.invalid)~~',qa=q.indexOf('code')
   expect(apply(q,{start:qa,end:qa+4},'clear')).toBe('[`code`](https://example.invalid)')
  })
- it('keeps ordinary bold and italic skip semantics; clear of code without outer strike is no-op',()=>{
+ it('wraps whole code in bold and italic, keeps partial code protected',()=>{
   const s='Alpha `code` Bravo',span={start:0,end:s.length},a=s.indexOf('code')
-  expect(apply(s,span,'bold')).toBe('**Alpha** `code` **Bravo**')
-  expect(apply(s,span,'italic')).toBe('*Alpha* `code` *Bravo*')
-  const {m,parts}=witness(s,{start:a,end:a+4});for(const action of ['bold','italic'] as const){expect(rowFormattingHasTarget(parts,action)).toBe(false);expect(planRowFormatting(m,parts,action,render)).toBeUndefined()}
-  expect(rowFormattingNoop(parts,'clear')).toBe(true);expect(planRowFormatting(m,parts,'clear',render)).toBeUndefined()
+  expect(apply(s,span,'bold')).toBe('**Alpha `code` Bravo**')
+  expect(apply(s,span,'italic')).toBe('*Alpha `code` Bravo*')
+  const {m,parts}=witness(s,{start:a,end:a+4});for(const [action,mark] of [['bold','**'],['italic','*']] as const){expect(rowFormattingHasTarget(parts,action)).toBe(true);expect(planRowFormatting(m,parts,action,render)?.expectedText).toBe('Alpha '+mark+'`code`'+mark+' Bravo');const partial=witness(s,{start:a+1,end:a+3});expect(rowFormattingHasTarget(partial.parts,action)).toBe(false);expect(planRowFormatting(partial.m,partial.parts,action,render)).toBeUndefined()}
+  expect(apply('**`code`**',{start:3,end:7},'clear')).toBe('`code`');expect(apply('*`code`*',{start:2,end:6},'clear')).toBe('`code`');expect(rowFormattingNoop(parts,'clear')).toBe(true);expect(planRowFormatting(m,parts,'clear',render)).toBeUndefined()
  })
  it('retains exact distinct atom identities and internal ASCII space',()=>{
   const s='`a b` ``a b`` tail',start=s.indexOf('a b'),end=s.lastIndexOf('a b')+1
@@ -61,6 +58,11 @@ describe('whole inline code atom strike',()=>{
  it('skips cross-heading and complete fence, strikes only ordinary rows and complete inline code',()=>{
   const s='# Heading\n\nAlpha `x`\n\n~~~txt\ncode\n~~~\n\nBravo'
   expect(apply(s,{start:s.indexOf('Heading'),end:s.length},'strike')).toBe('# Heading\n\n~~Alpha `x`~~\n\n~~~txt\ncode\n~~~\n\n~~Bravo~~')
+ })
+ it.each([['bold','**'],['italic','*']] as const)('formats complete code atoms across mixed list roots while preserving a partial endpoint: %s',(cmd,marker)=>{
+  const source='1. Alpha `one`\n2. Beta\n\n- Gamma `two` tail',start=source.indexOf('Alpha'),end=source.indexOf('two')+2
+  const want='1. '+marker+'Alpha `one`'+marker+'\n2. '+marker+'Beta'+marker+'\n\n- '+marker+'Gamma'+marker+' `two` tail'
+  expect(apply(source,{start,end},cmd)).toBe(want);expect(codeNodes(want)).toEqual(codeNodes(source))
  })
  it('rejects tampered code subtree even when its displayed label is unchanged',()=>{
   const {m,parts}=witness(sample,{start:0,end:sample.length})

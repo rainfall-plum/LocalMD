@@ -16,10 +16,10 @@ function run(s:string,from:string,to:string,cmd:RowAction){
  return {parts,full,after:full&&rowSelectionAfter(full,{start:a,end:b}),source:s}
 }
 describe('new segmented inline rules',()=>{
- it('skips headings and inline code, preserves raw gap and unrelated suffix',()=>{
+ it('skips headings and wraps complete inline code, preserves raw gap and unrelated suffix',()=>{
   const src='## Chapter\n\n\nNormal one\n\n- [ ] task\n- code `inside` then\n\nUnselected **mark**'
   const {full}=run(src,'Chapter','then','bold')
-  expect(full?.expectedText).toBe('## Chapter\n\n\n**Normal one**\n\n- [ ] **task**\n- **code** `inside` **then**\n\nUnselected **mark**')
+  expect(full?.expectedText).toBe('## Chapter\n\n\n**Normal one**\n\n- [ ] **task**\n- **code `inside` then**\n\nUnselected **mark**')
  })
  it('skips only a completely witnessed intervening fence, preserves its source and AST',()=>{
   const s='Alpha\n\n~~~txt\ncode **literal**\n~~~\n\nBravo',m=buildBlockModel(s,10,render)
@@ -94,11 +94,11 @@ describe('new segmented inline rules',()=>{
   expect(code.full).toBeUndefined();expect(rowFormattingNoop(code.parts,'clear')).toBe(true)
   expect(rowFormattingHasTarget(code.parts,'bold')).toBe(false)
  })
- it('removes existing target when all eligible runs are marked and skips code',()=>{
+ it('adds target to unmarked complete code when ordinary runs are already marked',()=>{
   const src='**left** `literal` **right**'
   const result=run(src,'left','right','bold')
-  expect(rowFormattingPressed(result.parts,'bold')).toBe(true)
-  expect(result.full?.expectedText).toBe('left `literal` right')
+  expect(rowFormattingPressed(result.parts,'bold')).toBe(false)
+  expect(result.full?.expectedText).toBe('**left `literal` right**')
  })
  it('preserves a selected NBSP in source-backed row when an independently validated alias is supplied',()=>{
   const src='A\u00a0B tail',m=buildBlockModel(src,3,render);if(!m.ok)throw Error(m.reason)

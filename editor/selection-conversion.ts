@@ -750,9 +750,10 @@ export function rowFormattingSelectedRows(parts:RowPart[]){
 const codeMark=(m:string)=>m.startsWith('NodeCodeSpan:')
 const strikeMark=(m:string)=>m.startsWith('NodeStrikethrough:')
 const clearMark=(m:string)=>/^(NodeStrong|NodeEmphasis|NodeStrikethrough|NodeLink):/.test(m)
-// On a wholly selected code atom, clear only the enclosing strike. Code
-// itself, other enclosing marks and any link destination are still protected.
-const canClearMark=(marks:string[],m:string)=>marks.some(codeMark)?strikeMark(m):clearMark(m)
+// Clear only outer emphasis/strike on a wholly selected code atom.
+// The code itself and enclosing link destination remain protected.
+const codeOuterMark=(m:string)=>/^(NodeStrong|NodeEmphasis|NodeStrikethrough):/.test(m)
+const canClearMark=(marks:string[],m:string)=>marks.some(codeMark)?codeOuterMark(m):clearMark(m)
 const codeAtoms=new WeakMap<Row,{a:number;b:number}[]>()
 function rowCodeAtoms(row:Row){
  let atoms=codeAtoms.get(row)
@@ -770,7 +771,6 @@ function eligible(p:RowPart,parts:RowPart[],action:RowAction){
  const {a,b}=action==='clear'?p:trimmed(p)
  if(!rowOpaque(p.row).code)return a<b?[{a,b}]:[]
  const sig=signatureFor(p.row),ranges:{a:number;b:number}[]=[]
- const wholeAtoms=action==='strike'||action==='clear'
  let from=p.a
  const push=(start:number,end:number)=>{
   if(action!=='clear'){
@@ -784,7 +784,7 @@ function eligible(p:RowPart,parts:RowPart[],action:RowAction){
  for(const atom of rowCodeAtoms(p.row)){
   if(atom.b<=p.a)continue
   if(atom.a>=p.b)break
-  if(wholeAtoms&&p.a<=atom.a&&p.b>=atom.b)continue // atomic outer strike only
+  if(p.a<=atom.a&&p.b>=atom.b)continue // whole atom: outer mark only
   push(from,Math.min(p.b,atom.a));from=Math.max(from,Math.min(p.b,atom.b))
  }
  push(from,p.b)
@@ -801,7 +801,7 @@ export function rowFormattingNoop(parts:RowPart[],action:RowAction){
 // each untouched code token. Only the chosen wrapper is changed; identical
 // adjacent links retain their separate identity. Candidate AST signatures
 // and exact code subtrees are proved again after parsing.
-function complexRowFormat(row:Row,ranges:{a:number;b:number}[],action:RowAction,remove:boolean,kind:string,marker:string){
+function complexRowFormat(row:Row,ranges:{a:number;b:number}[],action:RowAction,remove:boolean,kind:string,marker:string,strikeOnly=false){
  const added:ClearNode={raw:'',text:'',open:marker,close:marker,children:[],mark:kind+':'+marker+':'+marker}
  let pos=0,at=0,out='',stack:ClearNode[]=[]
  const emit=(text:string,path:ClearNode[])=>{
@@ -817,7 +817,7 @@ function complexRowFormat(row:Row,ranges:{a:number;b:number}[],action:RowAction,
    let next=path
    if(at<ranges.length&&ranges[at].a<=pos){
     const clearCode=action==='clear'&&path.some(n=>codeMark(n.mark))
-    next=path.filter(x=>action==='clear'?!(clearCode?strikeMark(x.mark):clearMark(x.mark)):!x.mark.startsWith(kind+':'))
+    next=path.filter(x=>action==='clear'?!(clearCode?(strikeOnly?strikeMark(x.mark):codeOuterMark(x.mark)):clearMark(x.mark)):!x.mark.startsWith(kind+':'))
     if(!remove&&action!=='clear'){
      const link=next.findLastIndex(x=>x.mark.startsWith('NodeLink:'))
      next.splice(link+1,0,added)
@@ -883,7 +883,7 @@ function fallbackRowFormat(row:Row,ranges:{a:number;b:number}[],kind:string,mark
    if(remove)path=path.filter(n=>!n.mark.startsWith(kind+':'))
    else if(!path.some(n=>n.mark.startsWith(kind+':'))&&!seamNeutral(sig,i,ranges[at].a,ranges[at].b,kind,memo)){
     // Keep an added overlapping mark inside non-target wrappers. A wholly
-    // selected inline-code atom must instead receive the strike OUTSIDE its
+    // selected inline-code atom must instead receive the mark OUTSIDE its
     // existing backtick delimiters, never inside the literal.
     const code=path.findIndex(n=>codeMark(n.mark))
     path=code<0?[...path,added]:[...path.slice(0,code),added,...path.slice(code)]
@@ -911,14 +911,23 @@ export function rowFormattingPressed(parts:RowPart[],action:Exclude<RowAction,'c
  }
  return count>0
 }
-type MarkVariant=0|1|2
+type MarkVariant=0|1|2|3
 const fallbackPlans=new WeakMap<RowPart[],Map<RowAction,MarkVariant>>()
 export function planRowFormatting(m:BlockModel,parts:RowPart[],action:RowAction,render:RenderAstJson,preview=false):Edit|undefined{
  if(preparedOwner.get(parts)!==m)return
  const cached=fallbackPlans.get(parts)?.get(action)
  if(cached!==undefined)return rowFormattingCandidate(m,parts,action,render,preview,cached)
  const first=rowFormattingCandidate(m,parts,action,render,preview,0)
- if(first||action==='clear'||!parts.some(p=>signatureFor(p.row).some(v=>v.marks.length)))return first
+ if(first)return first
+ // Preserve the previously supported outer-strike clear when splitting a
+ // shared emphasis wrapper cannot be proved without changing outside bytes.
+ if(action==='clear'){
+  if(!parts.some(p=>rowOpaque(p.row).code&&signatureFor(p.row).slice(p.a,p.b).some(v=>v.marks.some(codeMark)&&v.marks.some(strikeMark))))return
+  const next=rowFormattingCandidate(m,parts,action,render,preview,3)
+  if(next&&preview){let map=fallbackPlans.get(parts);if(!map){map=new Map;fallbackPlans.set(parts,map)}map.set(action,3)}
+  return next
+ }
+ if(!parts.some(p=>signatureFor(p.row).some(v=>v.marks.length)))return first
  // Ordinary marked rows retain one bounded fallback; a selected ordinary
  // run next to preserved code inside an existing strike can make Lute read
  // asterisk+terminal punctuation as literal. Only that proven context may
@@ -938,6 +947,7 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  if(!base||!parts.length||parts.length>128||preparedOwner.get(parts)!==m)return
  const normal=(marks:string[])=>marks.slice().sort()
  const kind=action==='clear'?'':rowKind[action],baseMarker=action==='clear'?'':rowMarker[action]
+ const clearable=(marks:string[],mark:string)=>variant===3&&marks.some(codeMark)?strikeMark(mark):canClearMark(marks,mark)
  const spans=parts.map(p=>({...p,sig:signatureFor(p.row),ranges:eligible(p,parts,action)})).filter(p=>p.ranges.length)
  if(!spans.length||spans.some(p=>p.ranges.some(({a,b})=>!glyphBoundary(p.row.visible,a)||!glyphBoundary(p.row.visible,b))))return
  const remove=action!=='clear'&&spans.every(p=>p.ranges.every(({a,b})=>allTarget(p.sig,a,b,kind)))
@@ -945,27 +955,27 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  let at=spans[0].row.from,replacement='',end=at
  for(const {row,sig,index,ranges} of spans){
   if(row.from<end||changes.has(row.node))return
-  if(action==='clear'&&!ranges.some(({a,b})=>sig.slice(a,b).some(x=>x.marks.some(m=>canClearMark(x.marks,m)))))continue
+  if(action==='clear'&&!ranges.some(({a,b})=>sig.slice(a,b).some(x=>x.marks.some(m=>clearable(x.marks,m)))))continue
   if(!remove&&action!=='clear'&&ranges.every(({a,b})=>allTarget(sig,a,b,kind)))continue
   let raw:string,alternative:ReturnType<typeof fallbackRowFormat>
   // Keep the measured homogeneous/simple row path unchanged.
   const opaque=rowOpaque(row)
   const alternate=variant===2&&opaque.code&&ranges.some(({a,b})=>sig.slice(a,b).some(v=>v.marks.some(strikeMark)&&!v.marks.some(codeMark)))
   const marker=alternate&&action==='bold'?'__':alternate&&action==='italic'?'_':baseMarker
-  if(variant!==0){alternative=fallbackRowFormat(row,ranges,kind,marker,remove);if(!alternative)return;raw=alternative.raw}
+  if(variant===1||variant===2){alternative=fallbackRowFormat(row,ranges,kind,marker,remove);if(!alternative)return;raw=alternative.raw}
   else if(ranges.length===1&&!opaque.code&&!opaque.link){
    const {a,b}=ranges[0]
    const head=clearSlice(row.tree,0,a,false),tail=clearSlice(row.tree,b,row.visible.length,false)
    const middle=action==='clear'?row.visible.slice(a,b):remove?clearSlice(stripMark(row.tree,kind),a,b,false):
     marker+clearSlice(stripMark(row.tree,kind),a,b,false)+marker
    raw=head+middle+tail
-  }else raw=complexRowFormat(row,ranges,action,remove,kind,marker)
+  }else raw=complexRowFormat(row,ranges,action,remove,kind,marker,variant===3)
   replacement+=m.source.slice(end,row.from)+raw;end=row.to
   let ri=0
   const expect=alternative?.expect??sig.map((v,i)=>{
    while(ri<ranges.length&&ranges[ri].b<=i)ri++
    if(ri===ranges.length||i<ranges[ri].a)return {char:v.char,marks:normal(v.marks)}
-   const marks=action==='clear'?v.marks.filter(m=>!canClearMark(v.marks,m)):v.marks.filter(x=>!x.startsWith(kind+':'))
+   const marks=action==='clear'?v.marks.filter(m=>!clearable(v.marks,m)):v.marks.filter(x=>!x.startsWith(kind+':'))
    if(!remove&&action!=='clear')marks.push(kind+':'+marker+':'+marker)
    return {char:v.char,marks:normal(marks)}
   })
