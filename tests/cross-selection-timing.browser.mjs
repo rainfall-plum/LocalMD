@@ -22,14 +22,18 @@ await p.addInitScript(()=>{
  window.startQ=()=>{
   const bar=document.querySelector('.lmd-selection-toolbar'),n=document.querySelector('.vditor-wysiwyg>.vditor-panel--none')
   const visible=x=>!!x&&!x.hidden&&x.offsetWidth>0&&getComputedStyle(x).visibility==='visible'
+  const actions=()=>Array.from(bar.querySelectorAll('.lmd-selection-actions button'),b=>({
+   id:b.dataset.format||b.dataset.quickConvert||b.dataset.convert||b.dataset.clipboard,disabled:b.disabled,pressed:b.getAttribute('aria-pressed')}))
   t={calls:[],frames:[],up:null,observed:null,confirm:null,ready:null}
   const observer=new MutationObserver(()=>{if(!t||!t.up||t.observed!=null||!visible(bar))return
-   t.observed=now();requestAnimationFrame(()=>{if(t&&visible(bar))t.confirm=now()})})
+   t.observed=now();t.observedBusy=bar.getAttribute('aria-busy')==='true';t.observedActions=actions()
+   requestAnimationFrame(()=>{if(t&&visible(bar))t.confirm=now()})})
   observer.observe(bar,{attributes:true,attributeFilter:['style','hidden','aria-busy']})
   function tick(){if(!t){observer.disconnect();return}
    if(t.up!=null){const s=visible(bar),panel=visible(n),busy=bar.getAttribute('aria-busy')==='true',at=now()
     t.frames.push({s,panel,busy,at,pair:bar.dataset.lmdPair})
-    if(s&&!busy&&t.ready===null)t.ready=at}
+    if(s&&!t.firstActions){t.firstActions=actions();t.firstBusy=busy}
+    if(s&&!busy){if(t.ready===null)t.ready=at;t.finalActions=actions()}}
    requestAnimationFrame(tick)}
   requestAnimationFrame(tick)
  }

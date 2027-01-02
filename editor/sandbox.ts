@@ -1249,6 +1249,14 @@ const selectionContext=installSelectionToolbar(root,{...blockHost,nativeOwnerCur
   if(!editor||!blockEditable())return
   return {pane:editor.vditor[mode]!.element,mode,epoch,domain:historyAuthority!.domain}
  },
+ // A routine conditional GET may suspend the history lease without changing
+ // the visible document. This identity retains only the *display* witness:
+ // sample(), apply(), native format and history still require blockEditable.
+ presentationIdentity(){
+  if(!editor||!historyEditable()||navigationHold||!historyAuthority||
+     !historyAuthority.editable&&!outlineDuringRoutineCheck)return
+  return {pane:editor.vditor[mode]!.element,mode,epoch,domain:historyAuthority.domain,source,revision:sourceRevision}
+ },
  settleNative(pane,force,discard=false){
   if(!editor||!blockEditable()||mode==='sv'||editor.vditor[mode]?.element!==pane)return
   const settle=mode==='wysiwyg'?bridge.localSettleWysToolbar:bridge.localSettleIRToolbar
@@ -1512,6 +1520,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   }
   // Only retain validated display descriptors for this existing pane. The
   // history/command permission remains false throughout the conditional GET.
+  const wasRoutine=outlineDuringRoutineCheck
   outlineDuringRoutineCheck=state.outlineDuringRoutineCheck===true&&!state.readOnly&&!navigationHold&&
     nextAuthority?.editable===false&&!domainChanged&&!forceAuthority&&!replay&&state.mode===mode&&!!editor&&
     (state.value===undefined||state.value===source)
@@ -1523,11 +1532,21 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
     if(nextAuthority)historyRequestId=Math.max(historyRequestId,nextAuthority.requestFloor)
     const conversionChanged=allowMarkdownConversion!==(state.allowMarkdownConversion===true)
     allowMarkdownConversion=state.allowMarkdownConversion===true
-    if(permissionChanged||conversionChanged)selectionContext.invalidate()
+    if(conversionChanged||readOnly!==nextReadOnly)selectionContext.invalidate()
+    else if(outlineDuringRoutineCheck){if(!wasRoutine)selectionContext.suspendRoutine()}
+    else if(wasRoutine){
+      // Routine -> nonroutine can leave editable false on both messages.
+      // It is a hard boundary, not a continued routine suspension.
+      if(nextAuthority?.editable===true)selectionContext.resumeRoutine()
+      else selectionContext.invalidate()
+    }else if(permissionChanged)selectionContext.invalidate()
     if (readOnly !== nextReadOnly) { readOnly = nextReadOnly; permissions() }
-    if(permissionChanged){refreshHistory();blockControls.sync()}
+    if(permissionChanged||wasRoutine!==outlineDuringRoutineCheck){refreshHistory();blockControls.sync()}
     return
   }
+  // A remount, source replacement or ownership change invalidates even
+  // a suspended palette before any new editor projection is installed.
+  selectionContext.invalidate()
   // This is the exact, checkpointed change the gallery proposed. Do not
   // destroy the native undo stack for it. Arbitrary host updates (disk,
   // lease, conflict, etc.) remain hard history boundaries.

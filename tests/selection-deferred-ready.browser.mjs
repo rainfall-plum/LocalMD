@@ -23,7 +23,7 @@ try{
  const settle=async f=>{await p.waitForTimeout(330);assert.equal(await vis(f).count(),0);assert.equal(await native(f).count(),0)}
  const ok=name=>console.log('PASS',++groups,name)
  let f=await mount(),a=await point(f,'AlphaTarget'),bet=await point(f,'BetaTarget')
- await arm(f);await drag(a);const first=await seen(f);assert.equal(first.busy,true,'cold large selection must actually show pending capability shell');await drag(bet);const pending1=await f.evaluate(()=>gestures.at(-1)?.panelBusy);await ready(f);assert.equal(await sel(f),'BetaTarget');await p.waitForTimeout(240);assert.equal(await sel(f),'BetaTarget');const bold=vis(f).locator('[data-format=bold]');assert.ok(await bold.isEnabled());await bold.click();await exact(before.replace('BetaTarget','**BetaTarget**'));await p.keyboard.press('Escape');await p.keyboard.press('Control+z');await exact(before);ok('rapid A→B, newest exact selection and undo; prior busy='+pending1)
+ await arm(f);await drag(a);const first=await seen(f);assert.equal(first.busy,false,'cold large first frame must be ready');f=await mount();a=await point(f,'AlphaTarget');bet=await point(f,'BetaTarget');await drag(a);await drag(bet);const pending1=await f.evaluate(()=>gestures.at(-1)?.panelBusy);await ready(f);assert.equal(await sel(f),'BetaTarget');await p.waitForTimeout(240);assert.equal(await sel(f),'BetaTarget');const bold=vis(f).locator('[data-format=bold]');assert.ok(await bold.isEnabled());await bold.click();await exact(before.replace('BetaTarget','**BetaTarget**'));await p.keyboard.press('Escape');await p.keyboard.press('Control+z');await exact(before);ok('rapid A→B, newest exact selection and undo; prior busy='+pending1)
  f=await mount();await choose(f,'AlphaTarget');await p.keyboard.press('Escape');await p.waitForTimeout(360);assert.equal(await vis(f).count(),0,'Escape resurrected a deferred toolbar');assert.equal(await unchanged(),before);ok('Escape cancels the pending capability job')
  f=await mount();const [,earlyY,earlyX,earlyEnd]=await point(f,'AlphaTarget'),earlyCDP=await p.context().newCDPSession(p);try{
   await earlyCDP.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:earlyX,y:earlyY,button:'none',buttons:0});await earlyCDP.send('Input.dispatchMouseEvent',{type:'mousePressed',x:earlyX,y:earlyY,button:'left',buttons:1,clickCount:1});await earlyCDP.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:earlyEnd,y:earlyY,button:'left',buttons:1})
@@ -34,26 +34,29 @@ try{
  async function chooseAfterEnable(f){await send({type:'selectionToolbar',enabled:true});await send({type:'autoContextPanel',enabled:true});await p.keyboard.press('ArrowRight');await choose(f,'BetaTarget');await ready(f);assert.equal(await sel(f),'BetaTarget');assert.equal(await unchanged(),before)}
  f=await mount();await choose(f,'AlphaTarget');await send({type:'state',mode:'wysiwyg',readOnly:true,history:{domain:'proof-life',seq:2,editable:false,requestFloor:0}});await settle(f);assert.equal(await unchanged(),before);await drag(await point(f,'BetaTarget'));await settle(f);assert.equal(await unchanged(),before);ok('revoking editing authority cancels both windows and blocks old commands')
  f=await mount();await choose(f,'AlphaTarget');await p.keyboard.press('ArrowRight');const cdp=await p.context().newCDPSession(p);try{await cdp.send('Input.imeSetComposition',{text:'\u5019\u9009',selectionStart:2,selectionEnd:2});await p.waitForTimeout(320);assert.equal(await vis(f).count(),0,'composition must not reopen pending selection');const ime=await f.evaluate(()=>imeStats);assert.ok(ime.composition>0,'actual trusted IME composition was observed');await cdp.send('Input.insertText',{text:'\u5019\u9009'})}finally{await cdp.detach()};const imeExpected=before.replace('AlphaTarget','AlphaTarget\u5019\u9009');await exact(imeExpected);await p.waitForTimeout(330);assert.equal(await vis(f).count(),0);await choose(f,'BetaTarget');await ready(f);assert.equal(await sel(f),'BetaTarget');assert.equal(await unchanged(),imeExpected);ok('real IME composition then exact commit, next selection works; events '+JSON.stringify(await f.evaluate(()=>imeStats)))
- // Try a native pointer at a still-disabled structural option. It is a
- // partial selection, so a non-applicable command stays disabled even if
- // proof completes in between IPC events; the browser supplies the event.
- f=await mount();const pending=await choose(f,'AlphaTarget');assert.equal(pending.busy,true);assert.equal(pending.disabled,true);assert.ok(pending.fold);const structural=vis(f).locator('[data-quick-convert=fold]');await p.mouse.click(pending.fold.x,pending.fold.y);await ready(f);assert.equal(await unchanged(),before);assert.ok(await structural.isDisabled());const presses=await f.evaluate(()=>gestures.filter(x=>x.button==='fold'));ok('unproved/inapplicable structural control is non-mutating, button observed disabled on shell, actual hit count='+presses.length+', busy hits='+presses.filter(x=>x.panelBusy).length)
- // Critical race: hold the physical button press while the exact allowed
- // structural command transitions disabled -> enabled. Release MUST be a
- // no-op, not accidentally execute the newly proved conversion.
- let exercised=false
- for(let i=0;i<4&&!exercised;i++){
-  f=await mount();const full=await choose(f,'AlphaTarget ordinary sample.');const control=full.actions.find(v=>v.id==='ordered');assert.ok(full.busy&&control?.disabled)
-  const session=await p.context().newCDPSession(p)
-  try{
-   await session.send('Input.dispatchMouseEvent',{type:'mousePressed',x:control.x,y:control.y,button:'left',buttons:1,clickCount:1})
-   const down=await f.evaluate(()=>gestures.at(-1));
-   if(down?.button!=='ordered'||!down.panelBusy||!down.disabled){await session.send('Input.dispatchMouseEvent',{type:'mouseReleased',x:4,y:4,button:'left',buttons:0,clickCount:1});continue}
-   await ready(f);assert.ok(await vis(f).locator('[data-quick-convert=ordered]').isEnabled(),'fixture must actually transition to a supported command')
-   await session.send('Input.dispatchMouseEvent',{type:'mouseReleased',x:control.x,y:control.y,button:'left',buttons:0,clickCount:1});await p.waitForTimeout(350);assert.equal(await unchanged(),before,'physical press started while disabled executed after proof');assert.equal(await sel(f),'AlphaTarget ordinary sample.');assert.ok(await vis(f).isVisible());exercised=true
-  }finally{await session.detach()}
- }
- assert.ok(exercised,'no trusted pointer press actually occurred during the disabled pending interval');ok('actual disabled pointer-down -> ready -> pointer-up never executes newly enabled structural command')
+ // Try a real pointer at a genuinely unsupported structural option.
+ // The first published state must already be the final disabled state.
+ // Ordinary partial paragraphs now intentionally support whole-row fold.
+ f=await mount();const pending=await choose(f,'Proof lifecycle');assert.equal(await sel(f),'Proof lifecycle');assert.equal(pending.busy,false);assert.equal(pending.disabled,true);assert.ok(pending.fold);const structural=vis(f).locator('[data-quick-convert=fold]');await p.mouse.click(pending.fold.x,pending.fold.y);await ready(f);assert.equal(await unchanged(),before);assert.equal(await sel(f),'Proof lifecycle');assert.ok(await structural.isDisabled());const presses=await f.evaluate(()=>gestures.filter(x=>x.button==='fold'));assert.ok(presses.some(x=>x.disabled&&!x.panelBusy),'trusted press must hit the proved disabled heading fold button');ok('proved inapplicable heading fold is non-mutating and disabled on first visible and final frames; actual hit count='+presses.length)
+ // Critical race: a published control stays visually present through a
+ // routine permission pause, but a physical press while suspended may
+ // never execute after that same selection regains command authority.
+ f=await mount();const full=await choose(f,'AlphaTarget ordinary sample.'),control=full.actions.find(v=>v.id==='ordered')
+ assert.ok(!full.busy&&control&&!control.disabled,'fixture must begin with a proved supported action')
+ await send({type:'state',mode:'wysiwyg',readOnly:false,allowMarkdownConversion:true,outlineDuringRoutineCheck:true,history:{domain:'proof-life',seq:1,editable:false,requestFloor:0}})
+ await f.locator('.lmd-selection-toolbar[data-lmd-selection-state=suspended]:visible').waitFor()
+ const session=await p.context().newCDPSession(p)
+ try{
+  await session.send('Input.dispatchMouseEvent',{type:'mousePressed',x:control.x,y:control.y,button:'left',buttons:1,clickCount:1})
+  const down=await f.evaluate(()=>gestures.at(-1));assert.equal(down?.button,'ordered');assert.equal(down.panelBusy,true)
+  await send({type:'state',mode:'wysiwyg',readOnly:false,allowMarkdownConversion:true,history:{domain:'proof-life',seq:1,editable:true,requestFloor:0}})
+  await ready(f);assert.ok(await vis(f).locator('[data-quick-convert=ordered]').isEnabled())
+  await session.send('Input.dispatchMouseEvent',{type:'mouseReleased',x:control.x,y:control.y,button:'left',buttons:0,clickCount:1})
+  await p.waitForTimeout(350);assert.equal(await unchanged(),before,'press started during suspension executed after permission returned')
+  assert.equal(await sel(f),'AlphaTarget ordinary sample.');assert.ok(await vis(f).isVisible())
+ }finally{await session.detach()}
+ await vis(f).locator('[data-format=bold]').click();await exact(before.replace('AlphaTarget ordinary sample.','**AlphaTarget ordinary sample.**'))
+ ok('actual suspended pointer-down -> permission restored -> pointer-up inert; new authorized gesture works')
  // Stale shared native toolbar state from IR code/protected content must not
  // turn off a supported subsequent plain selection. Test actual editor path.
  f=await mount('ir');const code=f.locator('.vditor-ir>.vditor-reset [data-type=code-block]').first();if(await code.count()){await code.click();await p.waitForTimeout(240)}await choose(f,'AlphaTarget');await ready(f);assert.equal(await sel(f),'AlphaTarget');const btn=vis(f).locator('[data-format=bold]');assert.ok(await btn.isEnabled());await btn.click();await exact(before.replace('AlphaTarget','**AlphaTarget**'));ok('IR stale protected-state to valid text, exact format')

@@ -15,7 +15,9 @@ import {planWysInlineCode} from './inline-code-selection'
 import {placeSelectionPair,placeTypeMenu,type PopupRect} from './selection-obstacle'
 import {panelGuardRects} from './context-anchor'
 type Identity={pane:HTMLElement;mode:Owner['mode'];epoch:number;domain:string}
-type Host=BlockControlsOwner&{gestureIdentity:()=>Identity|undefined;exactInlineBase:(owner:Owner)=>boolean;exactInlineProjection:(owner:Owner)=>boolean;exactInlineCandidate:(owner:Owner,next:string)=>boolean;exactAliasObserved?:(raw:string,observed:string)=>boolean;settleNative:(pane:HTMLElement,force:boolean,discard?:boolean)=>void;serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
+// Presentation identity is read-only evidence, never command authority.
+type PresentationIdentity=Identity&{source:string;revision:number}
+type Host=BlockControlsOwner&{gestureIdentity:()=>Identity|undefined;presentationIdentity:()=>PresentationIdentity|undefined;exactInlineBase:(owner:Owner)=>boolean;exactInlineProjection:(owner:Owner)=>boolean;exactInlineCandidate:(owner:Owner,next:string)=>boolean;exactAliasObserved?:(raw:string,observed:string)=>boolean;settleNative:(pane:HTMLElement,force:boolean,discard?:boolean)=>void;serializeInlineProbe:(html:string)=>string|undefined;canNativeFormat:(name:string)=>boolean;nativeOwnerCurrent:(owner:Owner)=>boolean;prepareNativeFormat:(owner:Owner)=>boolean;finishNativeFormat:(owner:Owner)=>void}
 type Owner=NonNullable<ReturnType<Host['sample']>>
 const parent=(node:Node)=>node instanceof Element?node:node.parentElement
 // DOM Range offsets count every childNode, not just elements. Chromium can
@@ -736,12 +738,6 @@ function clearUnknownAllowed(source:string){
  return source.length<=128*1024&&!/^\uFEFF?(---|\+\+\+)[ \t]*\r?\n/.test(source)&&
   !/<!--\s*localmd:|\x60lmd:toggle\x60|<(?:details|summary)\b/i.test(source)
 }
-function sourceLineClearable(s:Extract<Selected,{value:string}>,live:Owner){
- if(s.end-s.start>4096||s.value.slice(s.start,s.end).includes('\n'))return false
- const a=s.value.lastIndexOf('\n',Math.max(0,s.start-1))+1,z=s.value.indexOf('\n',s.end),lineEnd=z<0?s.value.length:z
- if(lineEnd-a>4096||!/[*_~\x60\[]/.test(s.value.slice(a,s.start))||!/[*_~\x60\]]/.test(s.value.slice(s.end,lineEnd)))return false
- return !!clearLeafPlan(s.value.slice(a,lineEnd),live.revision,s.start-a,s.end-a,live.render)
-}
 function clearScopeAllowed(b:BlockModel['blocks'][number]|undefined,source:string){
  return b?!b.protected||b.movable&&b.type==='NodeList':clearUnknownAllowed(source)
 }
@@ -851,9 +847,44 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  let enabled=true,selected:Selected|undefined,owner:Owner|undefined,pointerId:number|undefined,composing=false,point:{x:number;y:number}|undefined
  let settledFrame=0,settledGeneration=0,cancelledKey:Identity|undefined
  function cancelSettled(){settledGeneration++;cancelAnimationFrame(settledFrame);settledFrame=0}
- let refreshFrame=0,refreshTask=0,pendingRefresh:Selected|undefined,formatting=false
- let initialProof=false,initialText:string|undefined,gesture:Identity|undefined,gestureGeneration=0
+ type PaletteState='hidden'|'preparing'|'ready'|'suspended'
+ type DisplayWitness={selection:Selected;identity:PresentationIdentity;text:string}
+ type Preparation=DisplayWitness&{kind:'gesture'|'format'|'resume'}
+ let paletteState:PaletteState='hidden',display:DisplayWitness|undefined
+ let suspension:'routine'|'selection'|undefined,selectionFrame=0,focusedOnReady=false,activationGeneration=0
+ let refreshFrame=0,refreshTask=0,refreshGeneration=0,pendingRefresh:Preparation|undefined,formatting=false
+ let gesture:Identity|undefined,gestureGeneration=0
+ function setPaletteState(next:PaletteState){
+  if(paletteState!==next)activationGeneration++
+  paletteState=next;toolbar.dataset.lmdSelectionState=next
+  const busy=next==='preparing'||next==='suspended'
+  toolbar.toggleAttribute('data-lmd-selection-pending',busy)
+  if(busy){toolbar.setAttribute('aria-busy','true');toolbar.setAttribute('aria-disabled','true')}
+  else{toolbar.removeAttribute('aria-busy');toolbar.removeAttribute('aria-disabled')}
+ }
+ setPaletteState('hidden')
+ function samePresentation(id:PresentationIdentity){
+  const live=host.presentationIdentity()
+  return !!live&&live.pane===id.pane&&live.mode===id.mode&&live.epoch===id.epoch&&live.domain===id.domain&&
+   live.revision===id.revision&&live.source===id.source
+ }
+ function displayMatches(d:DisplayWitness,requireRange=true){
+  const s=d.selection
+  return selected===s&&belongs(s)&&samePresentation(d.identity)&&chosenText(s)===d.text&&(!requireRange||liveSelection(s))
+ }
+ // A newly selected range or a known just-committed edit may precede
+ // Vditor's deferred input flush. Re-sample that exact visible range on
+ // the same pane instead of treating its own new revision as revocation.
+ // A resumed display witness, on the other hand, must remain byte-exact.
+ function preparationMatches(job:Preparation){
+  const s=job.selection,id=job.identity,live=host.presentationIdentity()
+  return !!live&&selected===s&&belongs(s)&&liveSelection(s)&&chosenText(s)===job.text&&
+   live.pane===id.pane&&live.mode===id.mode&&live.epoch===id.epoch&&live.domain===id.domain&&
+   (job.kind!=='resume'&&live.revision>=id.revision||live.revision===id.revision&&live.source===id.source)
+ }
+ function cancelSelectionProbe(){cancelAnimationFrame(selectionFrame);selectionFrame=0}
  let inertPress:{pointer:number;button:HTMLButtonElement}|undefined
+ let uiPress:{button:HTMLButtonElement;generation:number}|undefined
  function sameGesture(id:Identity|undefined){
   const live=host.gestureIdentity()
   return !!id&&!!live&&live.epoch===id.epoch&&live.mode===id.mode&&live.domain===id.domain&&live.pane===id.pane
@@ -882,7 +913,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   stopWatching();return host.sample()
  }
  const buttons=new Map<string,HTMLButtonElement>()
- function cancelRefresh(){cancelAnimationFrame(refreshFrame);clearTimeout(refreshTask);refreshFrame=refreshTask=0;pendingRefresh=undefined;initialProof=false;initialText=undefined;toolbar.removeAttribute('aria-busy')}
+ function cancelRefresh(){refreshGeneration++;cancelAnimationFrame(refreshFrame);clearTimeout(refreshTask);refreshFrame=refreshTask=0;pendingRefresh=undefined}
  let typeButton:HTMLButtonElement|undefined
  let menuOrigin:'hover'|'explicit'|undefined
  let triggerInside=false,hoverBlocked=false,hoverOpenTimer=0,hoverCloseTimer=0
@@ -948,11 +979,11 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  function queueHoverOpen(){
   const intent=hoverIntent
   if(!intent||hoverOpenTimer||hoverBlocked||!triggerInside||!types.hidden||intent.button!==typeButton||
-     intent.button.disabled||pendingRefresh||selected!==intent.selection||!valid(intent.selection))return
+     intent.button.disabled||paletteState!=='ready'||selected!==intent.selection||!valid(intent.selection))return
   const fire=()=>{
    hoverOpenTimer=0
    if(hoverIntent!==intent||hoverBlocked||!triggerInside||!types.hidden||intent.button!==typeButton||
-      intent.button.disabled||pendingRefresh||selected!==intent.selection||
+      intent.button.disabled||paletteState!=='ready'||selected!==intent.selection||
       !intent.button.matches(':hover')||!valid(intent.selection))return
    cancelHoverOpen();openTypes('hover')
   }
@@ -1056,7 +1087,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  const inUi=(t:EventTarget|null)=>t instanceof Node&&(toolbar.contains(t)||types.contains(t))
  function closeType(){resetTypeHover();const open=!types.hidden;propertyPanel?.removeAttribute('data-lmd-menu-deferred');toolbar.removeAttribute('data-lmd-menu-drilldown');owner=undefined;types.hidden=true;types.replaceChildren();typeButton?.setAttribute('aria-expanded','false');if(open){if(typeButton&&!typeButton.disabled)typeButton.title='转换块类型';scheduleLayout()}}
- function close(){clearTop();gestureGeneration++;gesture=undefined;inertPress=undefined;triggerInside=hoverBlocked=false;stopWatching();cancelRefresh();buttons.clear();forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
+ function close(){setPaletteState('hidden');display=undefined;suspension=undefined;focusedOnReady=false;cancelSelectionProbe();clearTop();gestureGeneration++;gesture=undefined;inertPress=undefined;triggerInside=hoverBlocked=false;stopWatching();cancelRefresh();buttons.clear();forgetPanel();cancelAnimationFrame(frame);frame=0;sourceLayout=undefined;clipAncestors=[];toolbar.style.visibility=types.style.visibility='';pointerId=undefined;point=undefined;selected=undefined;proof=undefined;viewOwner=undefined;closeType();typeButton=undefined;toolbar.hidden=true;toolbar.replaceChildren()}
  function liveOrMenu(s:Selected){return liveSelection(s)||'range' in s&&inUi(document.activeElement)&&!!document.getSelection()?.isCollapsed}
  function valid(s:Selected|undefined){return !!s&&enabled&&!composing&&host.current()&&host.pane()===s.pane&&(!gesture||sameGesture(gesture))&&belongs(s)&&liveOrMenu(s)}
  function fresh(saved:Owner|undefined){
@@ -1092,32 +1123,62 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const base=window&&windowBase?describeWindow(model,window,windowBase):selectionConversions(model,pick,live.render,'toolbar','inline')
   return cache.last={live,model,pick,base,window,windowBase}
  }
- // Keep the actual palette and pointer target. The next frame is reserved
- // for the real DOM mark; run source-dependent capability proofs in a later
- // task, not in the rAF immediately before painting the edit.
- function settleRefresh(){
-  const s=pendingRefresh,first=initialProof,witness=initialText;cancelRefresh()
-  if(s&&selected===s&&valid(s))show(s,first,witness);else if(first)close()
+ // The native strip and editor paint keep their independent frame.
+ // A new palette stays hidden until all button states have been proved.
+ // An existing palette retains the same targets, but cannot dispatch while busy.
+ function prepare(s:Selected,kind:Preparation['kind']='resume'){
+  cancelRefresh();cancelSelectionProbe();suspension=undefined
+  const identity=host.presentationIdentity(),text=chosenText(s)
+  if(!identity||!text.trim()||!valid(s)||!liveSelection(s))return close()
+  const job:Preparation={selection:s,identity,text,kind}
+  display=job;pendingRefresh=job;setPaletteState('preparing')
+  const generation=refreshGeneration
+  refreshFrame=requestAnimationFrame(()=>{
+   refreshFrame=0
+   refreshTask=window.setTimeout(()=>{
+    if(generation!==refreshGeneration||pendingRefresh!==job||paletteState!=='preparing')return
+    refreshTask=0;finishPreparation(job)
+   },0)
+  })
+ }
+ function finishPreparation(job:Preparation){
+  if(pendingRefresh!==job||paletteState!=='preparing')return
+  if(!preparationMatches(job)||!valid(job.selection))return close()
+  cancelRefresh()
+  try{publish(job.selection,job)}catch{close()}
  }
  function afterFormat(s:Selected,marks?:Readonly<Record<Mark,boolean>>){
   stopWatching();selected=s;proof=undefined;viewOwner=undefined;closeType();sourceLayout=undefined
-  cancelRefresh();pendingRefresh=s
-  // The previous shared row signature + the committed transaction proves the
-  // immediate pressed state. Capabilities are still pending for the new revision.
-  if(marks)toolbar.setAttribute('aria-busy','true')
-  for(const name of ['bold','italic','strike','inline-code'] as const){
-   const b=buttons.get(name==='inline-code'?'转为行内代码':formatLabels[name])
-   b?.setAttribute('aria-pressed',String(marks&&name!=='inline-code'?marks[name]:!!markAt(s,name)))
+  // Immediate feedback is derived only from the actual restored DOM or
+  // the successfully committed segmented transaction, never from guesses.
+  for(const name of ['bold','italic','strike','inline-code'] as const)
+   buttons.get(name==='inline-code'?'转为行内代码':formatLabels[name])?.setAttribute('aria-pressed',
+    String(marks&&name!=='inline-code'?marks[name]:!!markAt(s,name)))
+  prepare(s,'format')
+ }
+ function suspend(reason:'routine'|'selection'){
+  const d=display
+  // Never show a new unproved selection just to suspend it.
+  if(!d||toolbar.hidden||!displayMatches(d,false))return close()
+  if(reason==='routine'&&paletteState==='suspended'&&suspension==='routine')return
+  cancelRefresh();cancelSelectionProbe();stopWatching();cache=undefined;proof=undefined;viewOwner=undefined
+  closeType();suspension=reason;setPaletteState('suspended')
+  // Resume only on positive proof of the original live range. Do not
+  // restore a selection, or turn a timeout into command permission.
+  if(reason==='selection'||!liveSelection(d.selection)){
+   selectionFrame=requestAnimationFrame(()=>{
+    selectionFrame=0
+    if(paletteState!=='suspended'||display!==d)return
+    if(!displayMatches(d))return close()
+    if(suspension==='selection'&&host.current())prepare(d.selection)
+   })
   }
-  // A just-created single mark can be cleared immediately. The actual
-  // operation always demands a fresh exact source proof before any write.
-  const canClearNow='range' in s
-   ?s.startNode===s.endNode&&s.startNode instanceof Text&&!!(markAt(s,'bold')||markAt(s,'italic')||markAt(s,'strike'))
-   :cache?.live.pane===s.pane&&clearUnknownAllowed(s.value)&&sourceLineClearable(s,cache.live)
-  if(canClearNow){
-   const b=buttons.get('清除格式');if(b){b.disabled=false;b.title='清除格式'}
-  }
-  refreshFrame=requestAnimationFrame(()=>{refreshFrame=requestAnimationFrame(()=>{refreshFrame=0;refreshTask=window.setTimeout(settleRefresh,0)})})
+ }
+ function resumeRoutine(){
+  const d=display
+  if(paletteState!=='suspended'||suspension!=='routine'||!d||!host.current()||
+     !displayMatches(d)||!host.pane()?.contains(document.activeElement)&&!inUi(document.activeElement))return close()
+  gesture=host.gestureIdentity();prepare(d.selection)
  }
  function reopen(w:Retention|undefined,native?:{pane:HTMLElement;text:string},keep=false){
   if(!host.current()){if(keep)close();return}
@@ -1131,7 +1192,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function holdPalette(){
   if(toolbar.hidden){close();return false}
-  cancelRefresh();closeType();selected=undefined;proof=undefined;viewOwner=undefined
+  cancelRefresh();cancelSelectionProbe();display=undefined;setPaletteState('preparing');closeType();selected=undefined;proof=undefined;viewOwner=undefined
   return true
  }
  function choose(command:Conversion){
@@ -1167,7 +1228,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function copy(){
   const s=selected
-  if(!valid(s)||!s||!unchangedInitialSelection(s)){close();return}
+  if(paletteState!=='ready'||!valid(s)||!s){close();return}
   const w=retainSelection(s)
   close()
   if(!restore(s))return
@@ -1201,7 +1262,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function format(name:NativeFormat,adjusted?:Selected){
   const s=selected
-  if(!valid(s)||!s||!unchangedInitialSelection(s)){close();return}
+  if(paletteState!=='ready'||!valid(s)||!s){close();return}
   const native=root.querySelector<HTMLButtonElement>('.vditor-toolbar button[data-type="'+name+'"]')
   const live=beforeNative(s,name)
   if(!live||live.pane!==s.pane||selected!==s||!valid(s)){close();return}
@@ -1271,10 +1332,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   openTypes('explicit')
  }
  function openTypes(origin:'hover'|'explicit'){
-  if(pendingRefresh){
-   if(origin==='hover')return // a hover may not force pending source proof
-   settleRefresh()
-  }
+  if(paletteState!=='ready')return
   if(!types.hidden)return
   const s=selected
   if(!s||!valid(s)){close();return}
@@ -1397,7 +1455,11 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  function layout(){
   cancelAnimationFrame(frame);frame=0
   const s=selected
-  if(!s||!valid(s))return close()
+  if(toolbar.hidden)return
+  if(paletteState==='suspended'){
+   if(!display||!s||!displayMatches(display,false))return close()
+   if(!liveSelection(s))return
+  }else if(!s||!valid(s))return close()
   if(!types.hidden)toolbar.removeAttribute('data-lmd-menu-drilldown')
   const visible=position(s)
   toolbar.style.visibility=types.style.visibility=visible?'':'hidden'
@@ -1410,14 +1472,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    else cancelHoverOpen()
   }
  }
- function scheduleLayout(){if(selected&&!frame)frame=requestAnimationFrame(layout)}
- // The first shell uses exactly the final controls and fixed dimensions.
- // No AST parsing, source serialization or speculative structural command
- // takes place before the final selection's first visible frame.
+ function scheduleLayout(){if(selected&&!toolbar.hidden&&!frame)frame=requestAnimationFrame(layout)}
+ // Preserve action identity. Availability updates occur within one publish.
  function button(label:string,icon:SelectionIcon,run:()=>void,available:boolean,container:HTMLElement){
   let b=buttons.get(label)
   if(!b){b=document.createElement('button');b.type='button';b.setAttribute('aria-label',label);b.append(glyph(icon));container.append(b);buttons.set(label,b)}
-  b.title=available?label:label+' · 此选区不适用';b.disabled=!available;b.onclick=()=>{if(!b!.disabled)run()};return b
+  b.title=available?label:label+' · 此选区不适用';b.disabled=!available;b.onclick=()=>{if(paletteState==='ready'&&!b!.disabled)run()};return b
  }
  function typeControl(current:string,pending=false){
   const key=currentTypeIcons[current]??'mixed',caption=current==='正文'?'普通文本':current
@@ -1438,12 +1498,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   actions.className='lmd-selection-actions';actions.setAttribute('role','group');actions.setAttribute('aria-label','文字格式')
   return actions
  }
- function simpleNative(s:Selected,id:Identity|undefined){
-  return id?.mode==='wysiwyg'&&'range' in s&&s.startNode===s.endNode&&s.startNode instanceof Text&&
-   s.endOffset-s.startOffset<=4096&&parent(s.startNode)?.closest('p')?.parentElement===s.pane
- }
  const chosenText=(s:Selected)=>'range' in s?selectedText(s.range):s.value.slice(s.start,s.end)
- function unchangedInitialSelection(s:Selected){return !initialProof||initialText===chosenText(s)}
  const quickListLabels=[['fold','收进折叠列表（整项）'],['ordered','转为有序列表'],['bullet','转为无序列表']] as const
  type StructuralAction='ordered'|'bullet'|'fold'|'clear'
  type StructuralChoice={plan:NonNullable<ReturnType<typeof planSelectionStructuralRules>>;inline?:boolean}|{noop:true}
@@ -1941,52 +1996,29 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   for(const b of topControls()){if(state.routeFor(b.dataset.type as Mark)==='native')restoreTopButton(b);else paintTop(b,state)}
   paintAux(s,live.mode)
  }
- function firstPaint(s:Selected,pane:HTMLElement,witness:string){
-  const id=gesture
-  if(!id||!sameGesture(id))return close()
-  const current='range' in s&&topBlock(s,s.startNode)!==topBlock(s,s.endNode)?'多种块':blockName(s)
-  typeControl(current,true)
-  const actions=actionsGroup()
-  toolbar.append(actions);toolbar.setAttribute('aria-busy','true')
-  const native=markDecision(s,id.mode,'bold',true)==='native',direct=simpleNative(s,id)&&native
-  if(!native)pendingTop();else restoreNativeTop()
-  for(const name of ['bold','italic','strike','link'] as const){
-   const available=!!direct&&nativeAvailable(s,name,id.mode)
-   const b=button(formatLabels[name],name,()=>format(name),available,actions);b.dataset.format=name
-   if(!available)b.title=formatLabels[name]+' · 正在检查选区'
-   if(name!=='link')b.setAttribute('aria-pressed',String(!!markAt(s,name)))
-  }
-  const code=button('转为行内代码','inline-code',()=>{},false,actions);code.dataset.convert='inline';code.title='正在检查选区'
-  code.setAttribute('aria-pressed',String(!!markAt(s,'inline-code')))
-  const clear=button('清除格式','clear',()=>{},false,actions);clear.dataset.quickConvert='clear';clear.title='正在检查选区'
-  for(const [name,label] of quickListLabels){
-   const b=button(label,typeGlyph[name],()=>{},false,actions);b.dataset.quickConvert=name;b.title='正在检查选区'
-  }
-  button('复制选中内容','copy',copy,true,actions).dataset.clipboard='copy'
-  toolbar.hidden=false;startGeometry(pane);layout()
-  if(selected!==s||!valid(s))return
-  pendingRefresh=s;initialProof=true;initialText=witness
-  // This rAF is in the *following* frame. Queue the proof as a task after
-  // that rAF, so the painted shell cannot be delayed by the full parse.
-  refreshFrame=requestAnimationFrame(()=>{refreshFrame=0;refreshTask=window.setTimeout(settleRefresh,0)})
- }
- function show(refresh?:Selected,fromShell=false,witness?:string){
+ function show(){
   const pane=host.pane(),lastPoint=point
-  if(!enabled||composing||!host.current()||!pane||!pane.contains(document.activeElement)&&!(refresh&&inUi(document.activeElement)))return close()
-  // The old late return already ignored an unchanged native range. Its
-  // settled view witness also proves that the text has not changed in
-  // place, so no capture/clone/chosenText is needed for this repeat.
-  if(!refresh&&!fromShell&&selected&&valid(selected)&&liveSelection(selected)&&!toolbar.hidden&&viewOwner&&unchangedView(viewOwner))return
-  const s=refresh??capture(pane)
-  const chosen=s?chosenText(s):''
-  if(!s||!chosen.trim()||fromShell&&witness!==chosen)return close()
-  if(refresh){if(refresh!==selected||!valid(refresh)||toolbar.hidden)return close()}
-  else{if(selected&&valid(selected)&&liveSelection(selected)&&!toolbar.hidden)return;close();selected=s;point=lastPoint;gesture=host.gestureIdentity();firstPaint(s,pane,chosen);return}
+  if(!enabled||composing||!host.current()||!pane||!pane.contains(document.activeElement))return close()
+  if(selected&&valid(selected)&&liveSelection(selected)&&display&&samePresentation(display.identity)&&
+     (paletteState==='preparing'||paletteState==='ready'&&viewOwner&&unchangedView(viewOwner)))return
+  const s=capture(pane)
+  if(!s||!chosenText(s).trim())return close()
+  close();selected=s;point=lastPoint;gesture=host.gestureIdentity()
+  if(gesture&&markDecision(s,gesture.mode,'bold',true)==='native')restoreNativeTop();else pendingTop()
+  prepare(s,'gesture')
+ }
+ function publish(s:Selected,job:Preparation){
+  if(paletteState!=='preparing'||!preparationMatches(job)||!valid(s))return close()
+  const first=toolbar.hidden
   // During a settled gesture a root may own both endpoints and several
   // list items. Do not serialize the same root once per label or control.
   const gestureHost=gestureIndexer()
   try{proof=selectionProof(s,gestureHost)}catch{}
-  if(selected!==s||!valid(s))return close()
+  if(selected!==s||!valid(s)||!liveSelection(s)||chosenText(s)!==job.text)return close()
+  // sample() may settle pending native typing. The newly sampled owner,
+  // not the pre-flush stamp, witnesses the published capability snapshot.
+  const identity=host.presentationIdentity()
+  if(!identity||identity.pane!==s.pane||identity.mode!==job.identity.mode||identity.epoch!==job.identity.epoch||identity.domain!==job.identity.domain)return close()
   // Maintain a consistent, compact tool order even when some operations
   // do not apply. The current selection (not a stale toolbar icon) is the
   // authority for disabling controls.
@@ -2044,14 +2076,14 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    setTop(b,!!choice(action))
   }
   btn('复制选中内容','copy',copy).dataset.clipboard='copy'
+  if(!valid(s)||!liveSelection(s)||!samePresentation(identity))return close()
+  display={selection:s,identity,text:job.text};setPaletteState('ready')
   toolbar.hidden=false
-  toolbar.removeAttribute('aria-busy')
-  // The first shell already installed geometry for these dimensions. Its
-  // proven action state changes no sizes; after-format still relayouts.
-  if(!fromShell)layout()
-  // A real mouse hover may have started while the first shell was pending.
-  // The completed proof owns these options; don't require another movement.
-  queueHoverOpen()
+  if(first)startGeometry(s.pane)
+  layout()
+  if(focusedOnReady&&!toolbar.hidden&&!toolbar.style.visibility)
+   toolbar.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})
+  focusedOnReady=false;queueHoverOpen()
  }
  function schedule(p?:{x:number;y:number},force=false){
   if(composing)return
@@ -2105,14 +2137,20 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  let nativePress:{button:HTMLButtonElement;s?:Selected;owner?:Owner}|undefined
  document.addEventListener('pointerdown',e=>{
-  nativePress=undefined;cancelledKey=undefined;inertPress=undefined;cancelSettled()
+  nativePress=undefined;cancelledKey=undefined;inertPress=undefined;uiPress=undefined;cancelSettled()
   if(inUi(e.target)){
    const b=e.target instanceof Element?e.target.closest<HTMLButtonElement>('button'):undefined
-   // Chromium suppresses the disabled button's mousedown, so our normal
-   // mousedown preventDefault never fires. Don't let a still-unproved
-   // control blur the editor before the deferred proof inspects it.
-   if(initialProof&&e.isPrimary&&e.button===0&&b?.disabled){
-    inertPress={pointer:e.pointerId,button:b};e.preventDefault()
+   // A pending/disabled press stays inert through the eventual click.
+   if(e.isPrimary&&e.button===0&&b){
+    // A second intentional click may arrive before the after-format task.
+    // The already visible, previously enabled target can request the new
+    // complete proof now. Never do this for a hidden initial preparation,
+    // a permission resume, a disabled press or a stale selection.
+    const job=pendingRefresh
+    if(e.isTrusted&&!toolbar.hidden&&!b.disabled&&job?.kind==='format'&&
+       paletteState==='preparing'&&valid(job.selection)&&preparationMatches(job))finishPreparation(job)
+    uiPress={button:b,generation:activationGeneration}
+    if(paletteState!=='ready'||b.disabled||!b.isConnected){inertPress={pointer:e.pointerId,button:b};e.preventDefault()}
    }
    return
   }
@@ -2147,7 +2185,19 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // Deliberately no preventDefault or stopPropagation on right clicks.
  document.addEventListener('contextmenu',cancelGesture,true)
  document.addEventListener('selectionchange',()=>{
-  if(selected&&!inUi(document.activeElement)&&!liveSelection(selected))close()
+  const s=selected
+  if(!s||formatting||inUi(document.activeElement)||liveSelection(s))return
+  // A different range is a new gesture. An empty asynchronous range gets
+  // only one frame to prove the identical endpoints, never a restoration.
+  if(capture(s.pane)||toolbar.hidden||paletteState==='hidden')return close()
+  if(paletteState==='suspended'&&suspension==='routine'){
+   if(!selectionFrame)selectionFrame=requestAnimationFrame(()=>{
+    selectionFrame=0
+    if(paletteState==='suspended'&&suspension==='routine'&&(!display||!displayMatches(display)))close()
+   })
+   return
+  }
+  if(paletteState!=='suspended')suspend('selection')
  })
  root.addEventListener('compositionstart',()=>{composing=true;cancelGesture()},true)
  root.addEventListener('compositionend',()=>{composing=false;cancelGesture()},true)
@@ -2181,11 +2231,11 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){close();return}
   if(e.altKey&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.code==='KeyF'&&selected&&!toolbar.style.visibility&&valid(selected)){
    e.preventDefault();e.stopPropagation()
-   if(pendingRefresh)settleRefresh()
-   if(valid(selected)&&!toolbar.hidden)toolbar.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})
+   if(paletteState==='preparing')focusedOnReady=true
+   else if(paletteState==='ready'&&!toolbar.hidden)toolbar.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})
    return
   }
-  if(toolbar.hidden)return
+  if(toolbar.hidden){if(dismiss||paletteState==='preparing'&&!['Alt','Shift','Control','Meta','AltGraph'].includes(e.key))close();return}
   if(['Alt','Shift','Control','Meta','AltGraph'].includes(e.key))return
   if(e.key==='Escape'){
    if(inUi(e.target)){e.preventDefault();e.stopPropagation()
@@ -2195,6 +2245,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    return
   }
   if(!inUi(e.target)){close();return}
+  if(paletteState!=='ready'){e.preventDefault();e.stopPropagation();return}
   if(e.key==='Tab'){const s=selected;close();if(s&&host.current()&&host.pane()===s.pane)restore(s);return}
   const list=Array.from((types.contains(e.target as Node)?types:toolbar).querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
   if((e.key==='ArrowDown'||e.key==='ArrowRight')&&e.target===typeButton){
@@ -2223,27 +2274,22 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const i=list.indexOf(document.activeElement as HTMLButtonElement),next=['ArrowRight','ArrowDown'].includes(e.key)?(i+1)%list.length:['ArrowLeft','ArrowUp'].includes(e.key)?(i+list.length-1)%list.length:e.key==='Home'?0:e.key==='End'?list.length-1:undefined
   if(next!==undefined){e.preventDefault();e.stopPropagation();if(types.contains(e.target as Node))focusTypeItem(list[next]);else list[next]?.focus({preventScroll:true})}
  },true)
- // If a second gesture lands before deferred proofs, never dispatch with
- // the previous revision's closures. Simple same-text native marks already
- // recheck selection, authority and Vditor command safety on this click.
- toolbar.addEventListener('click',e=>{
+ // No stale closure can execute during preparation or suspension. The
+ // guard covers both pointer and keyboard/programmatic activation.
+ const guardActivation=(e:MouseEvent)=>{
   const b=e.target instanceof Element?e.target.closest<HTMLButtonElement>('button'):null
-  // A disabled press remains a no-op even if its capability becomes
-  // available between pointerdown and the eventual click.
-  if(e.detail>0&&inertPress?.button===b){inertPress=undefined;e.preventDefault();e.stopImmediatePropagation();return}
-  if(!pendingRefresh)return
-  const s=selected
-  const name=b?.dataset.format
-  if(b?.dataset.clipboard==='copy')return
-  if(initialProof&&b?.disabled){e.stopImmediatePropagation();return}
-  if(s&&gesture&&simpleNative(s,gesture)&&!b?.disabled&&
-    (name==='bold'||name==='italic'||name==='strike')&&decision(s,gesture.mode,name,true)==='native'&&host.canNativeFormat(name)){
-   e.stopImmediatePropagation();format(name);return
+  const pressedWhileUnavailable=e.detail>0&&(inertPress?.button===b||
+    uiPress?.button===b&&uiPress.generation!==activationGeneration)
+  inertPress=undefined;uiPress=undefined
+  if(pressedWhileUnavailable||paletteState!=='ready'){e.preventDefault();e.stopImmediatePropagation();return}
+  if(!display||!displayMatches(display,false)||!valid(selected)){
+   e.preventDefault();e.stopImmediatePropagation();close()
   }
-  settleRefresh()
- },true)
+ }
+ toolbar.addEventListener('click',guardActivation,true)
+ types.addEventListener('click',guardActivation,true)
  for(const el of [toolbar,types])el.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault()})
  window.addEventListener('resize',scheduleLayout);window.addEventListener('localmd:document-layout',scheduleLayout);window.addEventListener('blur',cancelGesture);window.addEventListener('pagehide',()=>{cache=undefined;cancelGesture()})
  window.addEventListener('scroll',e=>{if(!inUi(e.target))scheduleLayout()},{capture:true,passive:true})
- return {routeMark,routeStructural,close:cancelGesture,invalidate(){cache=undefined;cancelGesture()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
+ return {routeMark,routeStructural,close:cancelGesture,suspendRoutine:()=>suspend('routine'),resumeRoutine,invalidate(){cache=undefined;cancelGesture()},setEnabled(value:boolean){if(enabled===value)return;enabled=value;cache=undefined;close()}}
 }

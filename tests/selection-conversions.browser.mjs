@@ -80,6 +80,35 @@ try{
  }
  let count=0
  const rowsOnly=process.argv.includes('--rows-only'),geometryOnly=process.argv.includes('--geometry-only')
+ const nestedStyledCase=['nested styled OL, backward','- 核心\n  1. `变量` 定义 <!-- localmd:ol:a -->\n  2. **表达式** 解释\n  3. `函数` 调用\n- 未选','- 核心\n  - `lmd:toggle` 折叠标题\n    1. `变量` 定义 <!-- localmd:ol:a -->\n    2. **表达式** 解释\n    3. `函数` 调用\n- 未选',1,3,undefined,undefined,'marker',true]
+ if(process.argv.includes('--nested-styled-only')){
+  const [name,md,after,i,j,a,b,where,backward]=nestedStyledCase,failures=[]
+  for(const mode of ['wysiwyg','ir'])try{
+   const pane=getPane(mode)
+   await mount(mode,md);await openSelection(pane.locator('li').nth(i),pane.locator('li').nth(j),a,b,where,backward)
+   await toolbar.waitFor({state:'visible'});await settled()
+   const observation=await page.frames()[1].evaluate(()=>{
+    const sel=getSelection(),r=sel?.getRangeAt(0)
+    return {text:sel?.toString(),backward:!!r&&sel.anchorNode===r.endContainer&&sel.anchorOffset===r.endOffset,
+     start:r?.startOffset,end:r?.endOffset}
+   })
+   assert.ok(observation.backward&&observation.text?.trim(),'expected a real backward styled-list selection')
+   await toolbar.getByRole('button',{name:'转换块类型'}).click();await menu.waitFor({state:'visible'})
+   const fold=menu.locator('[data-convert="fold"]'),disabled=await fold.isDisabled()
+   if(disabled){
+    // A denied legacy scenario must preserve source, including its style
+    // marker. A physical attempt does not count as a successful conversion.
+    await fold.scrollIntoViewIfNeeded();const box=await fold.boundingBox();assert.ok(box)
+    await page.mouse.click(box.x+box.width/2,box.y+box.height/2);await page.waitForTimeout(200)
+    const actual=await snapshot();assert.equal(actual.latest,md);assert.equal(actual.events.filter(v=>v==='change').length,0)
+    throw Error('styled fold unavailable; unchanged exact source: '+JSON.stringify({mode,observation,disabled,changes:0}))
+   }
+   await fold.click();await checkUndo(md,after);await mount(mode,after)
+   assert.equal(await pane.getAttribute('contenteditable'),'true');assert.equal(await value(),after)
+   console.log('PASS',++count,mode,name,'real range, exact undo/redo, reopened saved Markdown')
+  }catch(e){const result={mode,reason:e.message};failures.push(result);console.log('FAIL',JSON.stringify(result))}
+  assert.deepEqual(failures,[],'isolated nested styled OL conversion expectation')
+ }else{
  if(!rowsOnly&&!geometryOnly){
  // All ten actions fit exactly two rows; the four direct conversion shortcuts
  // use the same revision-checked editing transaction (and one undo step).
@@ -158,7 +187,7 @@ try{
   const cases=[
    ['partial OL backward','1. Keep\n2. Alpha\n3. Beta\n4. Tail','1. Keep\n\n- `lmd:toggle` 折叠标题\n\n  2. Alpha\n  3. Beta\n\n4. Tail',1,2,1,3,'marker',true],
    ['nested formatted Chinese UL','- 核心\n  - `变量` 定义\n  - **表达式** 解释\n  - `函数` 调用\n- 未选','- 核心\n  - `lmd:toggle` 折叠标题\n    - `变量` 定义\n    - **表达式** 解释\n    - `函数` 调用\n- 未选',1,3,undefined,undefined,'blank',true],
-   ['nested styled OL, backward','- 核心\n  1. `变量` 定义 <!-- localmd:ol:a -->\n  2. **表达式** 解释\n  3. `函数` 调用\n- 未选','- 核心\n  - `lmd:toggle` 折叠标题\n    1. `变量` 定义 <!-- localmd:ol:a -->\n    2. **表达式** 解释\n    3. `函数` 调用\n- 未选',1,3,undefined,undefined,'marker',true],
+   nestedStyledCase,
    ['forward selection across formatted list labels','- Parent\n  - Alpha `code`\n  - **Beta** note\n  - Gamma **tail**\n- Outside','- Parent\n  - `lmd:toggle` 折叠标题\n    - Alpha `code`\n    - **Beta** note\n    - Gamma **tail**\n- Outside',1,3,1,undefined,'glyph',false],
    ['nested partial OL, preserve style and loose parent','Top\n\n- Parent\n  1. Keep <!-- localmd:ol:a -->\n  2. Alpha\n  3. Beta\n  4. Tail\n- Outside\n\nBottom','Top\n\n- Parent\n\n  1. Keep <!-- localmd:ol:a -->\n\n  - `lmd:toggle` 折叠标题\n\n    2. Alpha <!-- localmd:ol:a -->\n    3. Beta\n\n  4. Tail <!-- localmd:ol:a -->\n- Outside\n\nBottom',2,3,undefined,undefined,'marker',false],
    ['mixed partial top lists','- Before\n- Alpha\n- Beta\n\n1. Gamma\n2. Delta\n3. Tail','- Before\n\n+ `lmd:toggle` 折叠标题\n\n  - Alpha\n  - Beta\n\n  1. Gamma\n  2. Delta\n\n3. Tail',1,4,2,2,'blank',false],
@@ -548,6 +577,7 @@ try{
  await page.keyboard.press('Escape');assert.equal(await toolbar.isVisible(),false)
  assert.equal(await value(),'Alpha **Beta** Gamma')
  console.log('PASS',++count,'dark palette, real bold state, blue active icon, unchanged source')
+ }
  }
  assert.deepEqual(errors,[])
  console.log('PASS',count,'selection groups')

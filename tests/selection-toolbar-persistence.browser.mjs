@@ -59,7 +59,9 @@ try{
   // Repeated label in a different paragraph is a negative control.
   await selectPart(mode,t.pane,'p',1,6,10,true,'Alpha beta Gamma\n\n'.length)
   await t.bar.waitFor();await t.bar.locator("xpath=self::*[not(@aria-busy='true')]").waitFor({state:'visible'});assert.equal((await selected(t.pane)).text,'beta')
-  const bold='Alpha beta Gamma\n\nAlpha **beta** Gamma',italic='Alpha beta Gamma\n\nAlpha ***beta*** Gamma',strike='Alpha beta Gamma\n\nAlpha ***~~beta~~*** Gamma'
+  // Source-mode's exact native mark nesting differs from rich projection.
+  // Assert the one observed baseline spelling for each mode, also on redo.
+  const bold='Alpha beta Gamma\n\nAlpha **beta** Gamma',italic='Alpha beta Gamma\n\nAlpha ***beta*** Gamma',strike='Alpha beta Gamma\n\nAlpha '+(mode==='sv'?'~~***beta***~~':'***~~beta~~***')+' Gamma'
   await action(t,'[data-format=bold]',bold,'beta',true)
   await action(t,'[data-format=italic]',italic,'beta',true)
   await action(t,'[data-format=strike]',strike,'beta',true)

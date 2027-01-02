@@ -25,6 +25,7 @@ try{
   })
   await page.goto(origin)
   for(const mode of modes){
+   const mount=async source=>{
    await page.evaluate(({mode,source})=>{
     window.qa?.port.close();document.querySelector('iframe')?.remove()
     const el=document.createElement('iframe');el.src='/editor.html';el.setAttribute('sandbox','allow-scripts')
@@ -37,6 +38,8 @@ try{
     el.onload=()=>el.contentWindow.postMessage({type:'connect',challenge:'grid'},'*',[port2]);document.body.append(el)
    },{mode,source})
    await page.waitForFunction(()=>window.qa.ready)
+   }
+   await mount(source)
    const frame=page.frameLocator('iframe'),pane=frame.locator(mode==='sv'?'.vditor-sv textarea:visible,textarea.vditor-sv:visible':'.vditor-'+mode+' > .vditor-reset:visible')
    const toolbar=frame.locator('.lmd-selection-actions'),type=frame.locator('.lmd-selection-type-button')
    const resizeFrame=async height=>{
@@ -55,12 +58,11 @@ try{
     for(let step=0;step<11&&await index()!==i;step++)await page.keyboard.press('ArrowLeft')
     assert.equal(await index(),i)
    }
-   for(const partial of [false,true]){
-    await pane.focus();await page.keyboard.press('Control+Home')
-    if(partial)await page.keyboard.press('Shift+ArrowRight');else await page.keyboard.press('Control+a')
+   const checkGrid=async(label,requiresDisabled=false)=>{
     await toolbar.waitFor({state:'visible'});await frame.locator('.lmd-selection-toolbar:visible:not([aria-busy=true])').waitFor({state:'visible'})
     const items=await toolbar.locator('button').evaluateAll(bs=>bs.map(b=>({disabled:b.disabled,x:b.offsetLeft,y:b.offsetTop})))
     assert.equal(items.length,10)
+    if(requiresDisabled)assert.ok(items.some(b=>b.disabled),label+' must cover a genuinely disabled action')
     assert.ok(items.slice(0,5).every((b,i)=>b.y===items[0].y&&items[i+5].y> b.y&&items[i+5].x===b.x))
     for(let i=0;i<10;i++){
      if(items[i].disabled)continue
@@ -69,13 +71,18 @@ try{
      const targets=[0,1,2,3,4].filter(c=>!items[other+c].disabled).sort((a,b)=>Math.abs(a-col)-Math.abs(b-col)||a-b)
      const expected=targets.length?other+targets[0]:-1
      await focus(i);await page.keyboard.press(i<5?'ArrowDown':'ArrowUp')
-     assert.equal(await index(),expected,`${mode}/${width} partial=${partial} vertical from ${i}`)
+     assert.equal(await index(),expected,`${mode}/${width} ${label} vertical from ${i}`)
      if(expected>=0&&expected%5!==col)disabledFallbacks++
      await focus(i);await page.keyboard.press(i<5?'ArrowUp':'ArrowDown')
      assert.ok(await type.evaluate(el=>el===document.activeElement),'outer edge returns to type control')
      checks+=2
     }
     await page.keyboard.press('Escape');await toolbar.waitFor({state:'hidden'})
+   }
+   for(const partial of [false,true]){
+    await pane.focus();await page.keyboard.press('Control+Home')
+    if(partial)await page.keyboard.press('Shift+ArrowRight');else await page.keyboard.press('Control+a')
+    await checkGrid('partial='+partial)
    }
    // A keyboard user must see the focused item even if the type submenu overflows.
    await resizeFrame(345)
@@ -100,6 +107,19 @@ try{
    await resizeFrame(760)
    assert.equal(await page.evaluate(()=>window.qa.changes),0,'navigation must not edit the document')
    console.log('PASS toolbar keyboard',mode,width)
+   // Independent fixture: partial ordinary rows legitimately permit list
+   // and fold conversions now. A heading deliberately cannot be folded
+   // or converted via quick row actions; use trusted keys on its label.
+   await mount('## Alpha Beta Gamma')
+   await pane.focus();await page.keyboard.press('Control+Home')
+   if(mode!=='wysiwyg')for(let i=0;i<3;i++)await page.keyboard.press('ArrowRight')
+   for(let i=0;i<5;i++)await page.keyboard.press('Shift+ArrowRight')
+   const headingSelection=await pane.evaluate(e=>e instanceof HTMLTextAreaElement?e.value.slice(e.selectionStart,e.selectionEnd):
+    (getSelection()?.toString()??'').replace(/[\u200b\r\n]/g,''))
+   assert.equal(headingSelection,'Alpha','fixture must really select the heading label')
+   await checkGrid('heading with genuinely disabled structural actions',true)
+   assert.equal(await page.evaluate(()=>window.qa.changes),0,'heading keyboard navigation must not edit the document')
+   console.log('PASS toolbar heading keyboard',mode,width)
   }
   assert.deepEqual(errors,[]);await context.close()
  }

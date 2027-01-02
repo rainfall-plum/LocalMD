@@ -667,6 +667,12 @@ pre:first-child:not([style*="display: none"],[style*="display:none"],[hidden]) +
   font:400 14px/1.3 "Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif
 }
 .lmd-selection-toolbar[hidden],.lmd-selection-types[hidden]{display:none!important}
+/* Pending is not a failed capability. Keep the last proved icon states but
+   mark the whole retained palette as busy until its owner can re-prove it. */
+.lmd-selection-toolbar[data-lmd-selection-pending]{cursor:progress;opacity:.86}
+.lmd-selection-toolbar[data-lmd-selection-pending] button{cursor:progress}
+.lmd-selection-toolbar[data-lmd-selection-pending] button:enabled:is(:hover,:active){background:transparent}
+
 .lmd-selection-toolbar {
   display:flex; flex-direction:column; width:min(calc(5 * var(--lmd-tool-col) + 30px),calc(100vw - 12px));
   max-height:calc(100dvh - 12px); padding:7px; overflow:auto
