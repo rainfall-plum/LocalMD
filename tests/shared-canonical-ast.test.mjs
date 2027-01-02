@@ -1,7 +1,7 @@
 import {describe,it,expect,beforeAll,vi} from 'vitest'
 import {createRequire} from 'node:module'
 import {AstViewCache,createCommandAstRenderer} from '../editor/ast-view'
-import {buildBlockModel,buildCurrentBlockModel,blockWitnesses,BLOCK_LIMITS} from '../editor/block-model'
+import {buildBlockModel,buildCurrentBlockModel,CurrentBlockModelCache,blockWitnesses,BLOCK_LIMITS} from '../editor/block-model'
 import {planBlockTransaction} from '../editor/block-transaction'
 const require=createRequire(import.meta.url)
 let render
@@ -71,5 +71,63 @@ describe('current canonical observation shared only for the settled source',()=>
     expect(f).toHaveBeenCalledTimes(2)
     expect(buildCurrentBlockModel({...other,dialect:'another-epoch'},c,f,true).ok).toBe(true)
     expect(f).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('current proven model cache, actual proof strength',()=>{
+  it('reuses a strict success from either controller without another parser call',()=>{
+    const source='## Header\n\nAlpha\n\n- Parent\n  - Child\n- End\n\nBravo'
+    for (const first of [false,true]){
+      const s=snap(source),ast=new AstViewCache(),models=new CurrentBlockModelCache(),f=vi.fn(render)
+      const a=models.resolve(s,ast,f,first);expect(a.ok).toBe(true)
+      expect(f.mock.calls.filter(([x])=>x.includes('LOCALMDBLOCKBOUNDARY'))).toHaveLength(1)
+      for (const next of [true,false,true,false])expect(models.resolve(s,ast,f,next).model).toBe(a.model)
+      expect(f).toHaveBeenCalledTimes(2)
+      expect(a).toEqual(buildBlockModel(source,1,render,first))
+    }
+  })
+  it('a literal-only fast success cannot bypass a strict failed boundary proof; a failed strict proof does not poison fast',()=>{
+    const source='Alpha\n\nBravo\n\nCharlie',s=snap(source),ast=new AstViewCache(),models=new CurrentBlockModelCache()
+    let bad=true
+    const f=vi.fn(x=>bad&&x.includes('LOCALMDBLOCKBOUNDARY')?'{invalid':render(x))
+    const literal=models.resolve(s,ast,f,true);expect(literal.ok).toBe(true);expect(f).toHaveBeenCalledTimes(1)
+    expect(models.resolve(s,ast,f,true).model).toBe(literal.model)
+    expect(models.resolve(s,ast,f,false)).toEqual({ok:false,reason:'unprovenBoundaries'})
+    expect(f).toHaveBeenCalledTimes(2)
+    expect(models.resolve(s,ast,f,true).model).toBe(literal.model);expect(f).toHaveBeenCalledTimes(2)
+    bad=false
+    const strict=models.resolve(s,ast,f,false);expect(strict.ok).toBe(true);expect(strict.model).not.toBe(literal.model)
+    expect(strict).toEqual(literal);expect(f).toHaveBeenCalledTimes(3)
+    expect(models.resolve(s,ast,f,true).model).toBe(strict.model)
+    expect(models.resolve(s,ast,f,false).model).toBe(strict.model)
+  })
+  it('invalidates even a dirty over-budget source, and does not reuse a same-text replaced AST view',()=>{
+    const source='Alpha\n\nBravo',s=snap(source),ast=new AstViewCache(),models=new CurrentBlockModelCache(),f=vi.fn(render)
+    const a=models.resolve(s,ast,f,false);expect(a.ok).toBe(true)
+    expect(ast.peek(s)).toBeDefined()
+    expect(buildCurrentBlockModel({...s,dirty:true,source:'a'.repeat(BLOCK_LIMITS.source+1)},ast,f,false).ok).toBe(false)
+    expect(ast.peek(s)).toBeUndefined()
+    const b=models.resolve(s,ast,f,false);expect(b.ok).toBe(true);expect(b.model).not.toBe(a.model)
+    const dirty=models.resolve({...s,dirty:true,source:'a'.repeat(BLOCK_LIMITS.source+1)},ast,f,false)
+    expect(dirty.ok).toBe(false);expect(ast.peek(s)).toBeUndefined()
+    const c=models.resolve(s,ast,f,false);expect(c.ok).toBe(true);expect(c.model).not.toBe(b.model)
+    const twin=models.resolve({...s,docId:'another'},ast,f,false)
+    expect(twin.ok).toBe(true);expect(twin.model).not.toBe(c.model)
+    const mode=models.resolve({...s,docId:'another',dialect:'next-epoch'},ast,f,false)
+    expect(mode.ok).toBe(true);expect(mode.model).not.toBe(twin.model)
+    expect(f).toHaveBeenCalledTimes(10)
+  })
+  it('keeps a full candidate check after a cache hit and refuses a stale parser observation',()=>{
+    const s=snap('## Header\n\nAlpha\n\nBravo'),ast=new AstViewCache(),models=new CurrentBlockModelCache(),f=vi.fn(render)
+    const a=models.resolve(s,ast,f,true),b=models.resolve(s,ast,f,false);expect(a.ok).toBe(true);expect(b.model).toBe(a.model)
+    const calls=f.mock.calls.length
+    const p=planBlockTransaction(b.model,{first:1,last:1},{type:'move',before:3},f)
+    expect(p.ok).toBe(true);expect(f.mock.calls.length).toBeGreaterThan(calls);expect(f.mock.calls.slice(calls).some(([x])=>x===p.expectedText)).toBe(true)
+    const next={...s,sourceRevision:2,source:p.expectedText}
+    const c=models.resolve(next,ast,f,false);expect(c.ok).toBe(true);expect(c.model).not.toBe(b.model)
+    expect(models.resolve(s,ast,f,false).ok).toBe(false)
+    const newAst=new AstViewCache(),fresh=new CurrentBlockModelCache()
+    const invalidating=x=>{if(x.includes('LOCALMDBLOCKBOUNDARY'))newAst.invalidate();return render(x)}
+    expect(fresh.resolve(s,newAst,invalidating,false)).toEqual({ok:false,reason:'stale'})
   })
 })

@@ -1,6 +1,6 @@
 // Revision-local UTF-16 coordinates in the canonical Markdown, NOT DOM
 // offsets or persistent IDs. Never rebuild this index on keydown/dragover.
-import {AST_VIEW_LIMITS,AstViewCache,type AstJsonObject,type AstSourceSnapshot,type RenderAstJson} from './ast-view'
+import {AST_VIEW_LIMITS,AstViewCache,type AstJsonObject,type AstSourceSnapshot,type AstView,type RenderAstJson} from './ast-view'
 
 export interface BlockSpan {
   readonly index:number; readonly start:number; readonly end:number
@@ -15,6 +15,9 @@ export const BLOCK_LIMITS=Object.freeze({source:AST_VIEW_LIMITS.maxSourceLength,
 // Own the witnesses: callers may retain a model for selection, but cannot
 // manufacture one by splicing ranges together or mutating cached children.
 const witnesses=new WeakMap<BlockModel,readonly AstJsonObject[]>()
+// A successful model carries its actual proof strength, not the caller's
+// preference. A short literal-only proof cannot satisfy a strict command.
+const strictWitness=new WeakSet<BlockModel>()
 export const blockWitnesses=(model:BlockModel)=>witnesses.get(model)
 function blockParseBudget(s:string):string|undefined{
   if(s.length>BLOCK_LIMITS.source)return 'sourceBudget'
@@ -193,6 +196,9 @@ export function buildBlockModel(source:string,revision:number,render:RenderAstJs
 // snapshot and its own cache. Synthetic probes/candidates use buildBlockModel.
 // The private constructor still proves source ranges independently.
 export function buildCurrentBlockModel(snapshot:AstSourceSnapshot,cache:AstViewCache,render:RenderAstJson,exactParagraphs=false):BlockResult{
+  // The block source budget can reject before resolving AST. Dirty evidence
+  // must still invalidate the old observation, even on that path.
+  if(snapshot.dirty)cache.invalidate()
   return buildModel(snapshot.source,snapshot.sourceRevision,render,exactParagraphs,()=>{
     const result=cache.resolve(snapshot,render,true)
     return result.kind==='ready'?result.view.root.children.map(n=>n.raw):undefined
@@ -262,5 +268,37 @@ function buildModel(source:string,revision:number,render:RenderAstJson,exactPara
   if(broken||toc)return fail('unbalancedManagedRegion')
   const model=Object.freeze({source,revision,blocks:Object.freeze(blocks)})
   witnesses.set(model,Object.freeze(nodes))
+  if(slices.length<=1||!literalSpans)strictWitness.add(model)
   return {ok:true,model}
+}
+
+// Exactly one live AST observation per editor; no source-keyed map, negative
+// cache, historical retention, DOM state, command plans or authorization.
+// Model hits must still match the AST view object (even if a caller explicitly
+// invalidated/rebuilt the same textual revision). Strict success is sufficient
+// for a fast caller, never the reverse without an actual strict witness.
+export class CurrentBlockModelCache {
+  private entry?:{view:AstView;strict?:BlockModel;literal?:BlockModel}
+  invalidate(){this.entry=undefined}
+  resolve(snapshot:AstSourceSnapshot,ast:AstViewCache,render:RenderAstJson,exactParagraphs=false):BlockResult{
+    if(snapshot.dirty){this.invalidate();ast.invalidate();return fail('astUnavailable')}
+    const before=ast.peek(snapshot),entry=this.entry
+    if(entry&&entry.view===before){
+      const model=entry.strict??(exactParagraphs?entry.literal:undefined)
+      if(model)return {ok:true,model}
+    }else this.invalidate()
+    const result=buildCurrentBlockModel(snapshot,ast,render,exactParagraphs)
+    if(!result.ok)return result
+    const view=ast.peek(snapshot),nodes=witnesses.get(result.model)
+    // Do not publish onto a replaced or invalidated parser observation.
+    if(!view||!nodes||nodes.length!==view.root.children.length||
+       nodes.some((node,i)=>node!==view.root.children[i].raw))return fail('stale')
+    const slot=this.entry?.view===view?this.entry:{view}
+    this.entry=slot
+    if(strictWitness.has(result.model)){
+      slot.strict=result.model
+      slot.literal=undefined // its weaker model is no longer needed here
+    }else slot.literal=result.model
+    return result
+  }
 }

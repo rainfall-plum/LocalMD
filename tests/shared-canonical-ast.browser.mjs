@@ -25,6 +25,8 @@ await p.route('**/*',r=>{
 await p.addInitScript(()=>{
  if(window===parent)return
  let current,factory
+ const totals={json:0,md:0}
+ window.readTotals=()=>({...totals})
  const seen=new WeakSet()
  Object.defineProperty(window,'localLute',{configurable:true,get(){return factory},set(v){factory=(...a)=>{
   const l=v(...a)
@@ -32,6 +34,7 @@ await p.addInitScript(()=>{
    const fn=l[key]
    if(typeof fn==='function')l[key]=function(s,...a){
     const t=current,start=performance.now()
+    if(key==='RenderJSON')totals.json++;else totals.md++
     try{return fn.call(this,s,...a)}finally{if(t)t.calls.push({key,at:start,ms:performance.now()-start,n:typeof s==='string'?s.length:0,exact:s===t.source,sentinel:typeof s==='string'&&s.includes('LOCALMDBLOCKBOUNDARY')})}
    }
   }}
@@ -60,9 +63,11 @@ await p.addInitScript(()=>{
  window.endMeasure=()=>{const old=current;current=null;return old}
 })
 await p.goto(host)
-const md='## Header\n\nAlpha\n\nBravo\n\n- Parent\n  - Child\n- End\n\n'+Array.from({length:64},(_,i)=>'Ordinary paragraph '+i+' holds more regular words for the long independent fixture for measured parse latency.').join('\n\n')+'\n\nAfter'
+const literal=process.env.QA_LITERAL_FIXTURE==='1'
+const md=(literal?'Alpha\n\nBravo\n\n':'## Header\n\nAlpha\n\nBravo\n\n- Parent\n  - Child\n- End\n\n')+Array.from({length:64},(_,i)=>'Ordinary paragraph '+i+' holds more regular words for the long independent fixture for measured parse latency.').join('\n\n')+'\n\nAfter'
 let domain=0
 async function mount(variant,mode){
+ const started=performance.now()
  await p.evaluate(({variant,mode,md,domain})=>{
   window.F?.port.close();document.querySelector('iframe')?.remove()
   const el=document.createElement('iframe');el.src='/editor.html?artifact='+variant+'&id='+domain;el.setAttribute('sandbox','allow-scripts')
@@ -78,7 +83,7 @@ async function mount(variant,mode){
  const f=p.frames()[1],pane=f.locator(mode==='sv'?'textarea.vditor-sv:visible':'.vditor-'+mode+'>.vditor-reset:visible')
  await pane.waitFor();await f.locator('.lmd-block-launch').waitFor()
  await f.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))))
- return {f,pane}
+ return {f,pane,open:{ms:performance.now()-started,...await f.evaluate(()=>readTotals())}}
 }
 async function pick(pane,mode,back){
  if(mode==='sv'){
@@ -111,7 +116,7 @@ async function step(f,pane,mode,kind,back){
  if(kind==='panel'){
   await f.locator('.lmd-block-launch').click()
   await f.locator('.lmd-block-panel:visible').waitFor()
-  assert.equal(await f.locator('.lmd-block-option').count(),69)
+  assert.equal(await f.locator('.lmd-block-option').count(),literal?67:69)
  }else{
   await pick(pane,mode,back)
   await f.locator('.lmd-selection-toolbar:visible:not([aria-busy=true])').waitFor()
@@ -127,20 +132,48 @@ async function step(f,pane,mode,kind,back){
  assert.equal(await p.evaluate(()=>F.changes.length),0)
  return summarize(m)
 }
+async function ordinary(f,pane,mode){
+ const before=await f.evaluate(()=>readTotals())
+ await pane.focus()
+ await p.keyboard.press('ArrowRight')
+ if(mode!=='sv')await pane.locator('p:visible').first().hover()
+ else await pane.hover()
+ await p.mouse.wheel(0,160);await p.waitForTimeout(100);await p.mouse.wheel(0,-160);await p.waitForTimeout(180)
+ const idle=await f.evaluate(()=>readTotals())
+ assert.equal(await p.evaluate(()=>F.latest),md)
+ await pane.press('Control+End');await p.keyboard.type('Z')
+ await p.waitForFunction(x=>F.latest===x,md+'Z')
+ await p.waitForTimeout(240)
+ const after=await f.evaluate(()=>readTotals())
+ return {idleJson:idle.json-before.json,inputJson:after.json-idle.json,idleMd:idle.md-before.md,inputMd:after.md-idle.md}
+}
 try{
  const modes=(process.env.QA_MODES||'wysiwyg,ir,sv').split(',')
- for(const mode of modes)for(const first of ['panel','selection'])for(let i=0;i<pairs;i++){
-  const record={mode,first,i,order:i%2===0?'AB':'BA'}
+ const flows=(process.env.QA_WORKFLOWS||'panel-selection,selection-panel').split(',')
+ for(const mode of modes)for(const flow of flows)for(let i=0;i<pairs;i++){
+  const [first,second]=flow.split('-');assert.ok(['panel','selection'].includes(first)&&['panel','selection'].includes(second))
+  const record={mode,first,second,flow,literal,i,order:i%2===0?'AB':'BA',open:{},ordinary:{}}
   for(const variant of record.order){
-   const {f,pane}=await mount(variant,mode)
-   record[variant]=[await step(f,pane,mode,first,i%2!==0),await step(f,pane,mode,first==='panel'?'selection':'panel',i%2!==0)]
+   const {f,pane,open}=await mount(variant,mode);record.open[variant]=open
+   record[variant]=[await step(f,pane,mode,first,i%2!==0),await step(f,pane,mode,second,i%2!==0)]
+   if(process.env.QA_ORDINARY==='1'&&i===0&&!literal)record.ordinary[variant]=await ordinary(f,pane,mode)
   }
   // Geometry may differ over time, but all observed control labels and states
   // must be equivalent and no Markdown change occurred in either variant.
   for(let j=0;j<2;j++)assert.deepEqual(record.A[j].buttons,record.B[j].buttons)
+  assert.equal(record.open.A.json,record.open.B.json,'new mount parser count')
+  if(process.env.QA_EXPECT_MODEL_CACHE==='1'){
+   assert.equal(record.B[1].exact,record.A[1].exact)
+   const skip=literal&&first==='selection'&&second==='panel'?0:1
+   assert.equal(record.B[1].sentinel,record.A[1].sentinel-skip,'strict boundary proof count')
+  }
+  if(record.ordinary.A){
+   assert.equal(record.ordinary.A.idleJson,record.ordinary.B.idleJson,'pointer/scroll parser count')
+   assert.equal(record.ordinary.A.inputJson,record.ordinary.B.inputJson,'ordinary input parser count')
+  }
   out.rows.push(record)
   await writeFile(report,JSON.stringify(out,null,1))
-  console.log(mode,first,i,record.order,'second exact',record.A[1].exact,record.B[1].exact,'ready',record.A[1].ready.toFixed(1),record.B[1].ready.toFixed(1))
+  console.log(mode,flow,i,record.order,'second exact',record.A[1].exact,record.B[1].exact,'sentinel',record.A[1].sentinel,record.B[1].sentinel,'ready',record.A[1].ready.toFixed(1),record.B[1].ready.toFixed(1))
  }
  assert.deepEqual(out.errors,[]);assert.deepEqual(out.external,[])
 }finally{await b.close();await writeFile(report,JSON.stringify(out,null,1))}

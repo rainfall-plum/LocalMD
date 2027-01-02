@@ -1,6 +1,6 @@
 import {installTableWidths,type WidthAnchor} from './table-column-widths'
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
-import {buildCurrentBlockModel} from './block-model'
+import {CurrentBlockModelCache} from './block-model'
 import {installSelectionToolbar} from './selection-context-menu'
 import {selectionIcon,type SelectionIcon} from './selection-icons'
 import {proveReferenceGap,restoreReferenceGap,type ReferenceGap} from './reference-gap'
@@ -133,12 +133,13 @@ let historyRequestId=0
 let allowMarkdownConversion=false
 let historyReplay:{plan:HistoryPlan;requestId:number;epoch:number;mode:Mode;domain:string;prior:string;timer:number;syncing?:boolean}|undefined
 const commandAstCache=new AstViewCache()
+const currentBlockModels=new CurrentBlockModelCache()
 const commandAstSnapshot=():AstSourceSnapshot=>Object.freeze({docId:'editor-iframe',
   sourceRevision,source,dialect:'vditor4-lute1.7.6/'+mode+'/'+epoch,dirty:false})
 // The iframe is scoped to one document. Never eagerly parse an ordinary input.
 function adoptSource(next:string){
   if(next===source)return
-  source=next;sourceRevision++;commandAstCache.invalidate();blockControls.reset()
+  source=next;sourceRevision++;commandAstCache.invalidate();currentBlockModels.invalidate();blockControls.reset()
 }
 let reading = false
 // Keep the live editor, its source, selection and undo stack. Use the same
@@ -952,7 +953,7 @@ const blockHost:BlockControlsOwner={
     // sample() has already settled the current input. Caller and document
     // identity checks still own permission; the AST is read-only evidence.
     if(!nativeOwnerCurrent(owner))return {ok:false,reason:'stale'}
-    return buildCurrentBlockModel(commandAstSnapshot(),commandAstCache,owner.render,exactParagraphs)
+    return currentBlockModels.resolve(commandAstSnapshot(),commandAstCache,owner.render,exactParagraphs)
   },
   index(node,model){
     if(!editor||mode==='sv'||source!==model.source||sourceRevision!==model.revision)return
@@ -1519,7 +1520,7 @@ function mount(state: State,replay?:{plan:HistoryPlan;mode:Mode},forceAuthority=
   clearPasteNotice()
   const localEpoch = ++epoch
   if(state.value!==undefined && state.value!==source)folds.reset()
-  commandAstCache.invalidate()
+  commandAstCache.invalidate();currentBlockModels.invalidate()
   adoptSource(continuation?source:state.value ?? source)
   historyAuthority=nextAuthority
   historyRequestId=domainChanged?nextAuthority?.requestFloor??0:Math.max(historyRequestId,nextAuthority?.requestFloor??0)
@@ -2269,6 +2270,7 @@ for (const name of ['paste', 'drop'] as const) {
   }, true)
 }
 window.addEventListener('pagehide', () => {
+  commandAstCache.invalidate();currentBlockModels.invalidate()
   clearPasteNotice()
   clearTimeout(cleanupTimer)
   for (const entry of urls.values()) void entry.promise.then(value => URL.revokeObjectURL(value), () => {})
