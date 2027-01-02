@@ -19,6 +19,10 @@ const witnesses=new WeakMap<BlockModel,readonly AstJsonObject[]>()
 // preference. A short literal-only proof cannot satisfy a strict command.
 const strictWitness=new WeakSet<BlockModel>()
 export const blockWitnesses=(model:BlockModel)=>witnesses.get(model)
+// Only a real current-owner model, not a preview or synthetic probe, may
+// issue a reusable full-candidate observation for a subsequent commit.
+const owners=new WeakMap<BlockModel,Readonly<{snapshot:AstSourceSnapshot;render:RenderAstJson}>>()
+export const blockModelOwner=(model:BlockModel)=>strictWitness.has(model)?owners.get(model):undefined
 function blockParseBudget(s:string):string|undefined{
   if(s.length>BLOCK_LIMITS.source)return 'sourceBudget'
   let lines=0,work=0
@@ -28,10 +32,16 @@ function blockParseBudget(s:string):string|undefined{
     start=end+1
   }
 }
-export function readBlockNodes(source:string,revision:number,render:RenderAstJson):readonly AstJsonObject[]|undefined {
+// Explicit candidate observation. The full response is retained only for a
+// command that proves and publishes these exact candidate bytes.
+export function readBlockObservation(source:string,revision:number,render:RenderAstJson,owner?:AstSourceSnapshot):AstView|undefined {
   if(blockParseBudget(source))return
-  const result=new AstViewCache().resolve({source,sourceRevision:revision,docId:'block-command',dialect:'active-lute',dirty:false},render)
-  return result.kind==='ready'?result.view.root.children.map(n=>n.raw):undefined
+  if(owner&&(owner.dirty||owner.sourceRevision!==revision))return
+  const result=new AstViewCache().resolve({source,sourceRevision:revision,docId:owner?.docId??'block-command',dialect:owner?.dialect??'active-lute',dirty:false},render)
+  return result.kind==='ready'?result.view:undefined
+}
+export function readBlockNodes(source:string,revision:number,render:RenderAstJson):readonly AstJsonObject[]|undefined {
+  return readBlockObservation(source,revision,render)?.root.children.map(n=>n.raw)
 }
 export const sameBlockAst=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b)
 
@@ -199,10 +209,12 @@ export function buildCurrentBlockModel(snapshot:AstSourceSnapshot,cache:AstViewC
   // The block source budget can reject before resolving AST. Dirty evidence
   // must still invalidate the old observation, even on that path.
   if(snapshot.dirty)cache.invalidate()
-  return buildModel(snapshot.source,snapshot.sourceRevision,render,exactParagraphs,()=>{
+  const built=buildModel(snapshot.source,snapshot.sourceRevision,render,exactParagraphs,()=>{
     const result=cache.resolve(snapshot,render,true)
     return result.kind==='ready'?result.view.root.children.map(n=>n.raw):undefined
   })
+  if(built.ok)owners.set(built.model,Object.freeze({snapshot:Object.freeze({...snapshot}),render}))
+  return built
 }
 function buildModel(source:string,revision:number,render:RenderAstJson,exactParagraphs:boolean,roots:()=>readonly AstJsonObject[]|undefined):BlockResult{
   if(!Number.isSafeInteger(revision)||revision<0||typeof source!=='string')return fail('invalidSnapshot')
@@ -285,7 +297,13 @@ export class CurrentBlockModelCache {
     const before=ast.peek(snapshot),entry=this.entry
     if(entry&&entry.view===before){
       const model=entry.strict??(exactParagraphs?entry.literal:undefined)
-      if(model)return {ok:true,model}
+      if(model){
+        // This hit is the exact current AST view and snapshot. A new owner
+        // sample uses a new renderer closure, so bind receipt provenance to
+        // that sample without relaxing the proof-strength check above.
+        owners.set(model,Object.freeze({snapshot:Object.freeze({...snapshot}),render}))
+        return {ok:true,model}
+      }
     }else this.invalidate()
     const result=buildCurrentBlockModel(snapshot,ast,render,exactParagraphs)
     if(!result.ok)return result

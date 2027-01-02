@@ -62,6 +62,9 @@ const sameRevision=(a:AstSourceSnapshot,b:AstSourceSnapshot)=>
   a.docId===b.docId&&a.sourceRevision===b.sourceRevision&&a.dialect===b.dialect
 const exact=(a:AstSourceSnapshot,b:AstSourceSnapshot)=>sameRevision(a,b)&&a.source===b.source
 type MutableView = {type:string;path:readonly number[];id:string;raw:AstJsonObject;children:AstNodeView[]}
+// A promoted parser response must be an actual validated observation, not a
+// structurally similar object supplied by a command or a local preview.
+const validatedViews=new WeakSet<AstView>()
 
 // Validate and freeze all parsed JSON values iteratively: unknown node types
 // and attribute structures must survive intact. JSON text length restricts
@@ -127,7 +130,9 @@ function createView(snapshot:AstSourceSnapshot,render:RenderAstJson,limits:AstVi
     Object.freeze(wrappers[i].children)
     Object.freeze(wrappers[i])
   }
-  return ready(Object.freeze({snapshot,root:root!,nodeCount:wrappers.length,renderedJson}))
+  const view=Object.freeze({snapshot,root:root!,nodeCount:wrappers.length,renderedJson})
+  validatedViews.add(view)
+  return ready(view)
 }
 type Entry={snapshot:AstSourceSnapshot;result?:AstViewResult}
 
@@ -138,6 +143,7 @@ type Entry={snapshot:AstSourceSnapshot;result?:AstViewResult}
 // revision at execution. A ready AST is never itself permission to edit.
 export class AstViewCache {
   private entry?:Entry
+  private promoted?:{snapshot:AstSourceSnapshot;renderedJson:string}
   private readonly limits:AstViewLimits
   constructor(limits:Partial<AstViewLimits>={}){
     const merged={...AST_VIEW_LIMITS,...limits}
@@ -146,7 +152,19 @@ export class AstViewCache {
     }
     this.limits=Object.freeze(merged)
   }
-  invalidate(){this.entry=undefined}
+  invalidate(){this.entry=undefined;this.promoted=undefined}
+  // Called only by a successfully committed, owner-checked command. Store the
+  // already validated complete parser response, not its old revision wrappers.
+  // Rebuild the view lazily on the next explicit resolve, preserving all bounds.
+  promoteVerified(snapshot:AstSourceSnapshot,observation:AstView):boolean {
+    if(this.entry||this.promoted||!validSnapshot(snapshot)||snapshot.dirty||!validatedViews.has(observation)||
+      observation.snapshot.dirty||observation.snapshot.docId!==snapshot.docId||observation.snapshot.dialect!==snapshot.dialect||
+      observation.snapshot.source!==snapshot.source||
+      observation.snapshot.sourceRevision+1!==snapshot.sourceRevision||
+      snapshot.source.length>this.limits.maxSourceLength||observation.renderedJson.length>this.limits.maxJsonLength)return false
+    this.promoted={snapshot:Object.freeze({...snapshot}),renderedJson:observation.renderedJson}
+    return true
+  }
   // This method never calls RenderJSON, even on a cache miss or dirty input.
   peek(snapshot:AstSourceSnapshot):AstView|undefined {
     if(!validSnapshot(snapshot)||snapshot.dirty)return
@@ -156,6 +174,15 @@ export class AstViewCache {
   resolve(snapshot:AstSourceSnapshot,render:RenderAstJson,retryParserFailure=false):AstViewResult {
     if(!validSnapshot(snapshot)){this.invalidate();return fail('invalidSnapshot')}
     if(snapshot.dirty){this.invalidate();return fail('dirty')}
+    const promoted=this.promoted
+    if(promoted?.snapshot.docId===snapshot.docId){
+      if(promoted.snapshot.sourceRevision>snapshot.sourceRevision)return fail('stale')
+      if(promoted.snapshot.sourceRevision===snapshot.sourceRevision&&promoted.snapshot.source!==snapshot.source){
+        const result=fail('revisionConflict')
+        this.promoted=undefined;this.entry={snapshot:promoted.snapshot,result}
+        return result
+      }
+    }
     const previous=this.entry
     if(previous&&previous.snapshot.docId===snapshot.docId&&previous.snapshot.sourceRevision>snapshot.sourceRevision)
       return fail('stale')
@@ -185,7 +212,8 @@ export class AstViewCache {
       dialect:snapshot.dialect,dirty:false})
     const entry:Entry={snapshot:frozen}
     this.entry=entry
-    const result=createView(frozen,render,this.limits)
+    this.promoted=undefined
+    const result=createView(frozen,promoted&&exact(promoted.snapshot,frozen)?()=>promoted.renderedJson:render,this.limits)
     // A custom renderer callback must not resurrect an invalidated/replaced
     // entry or publish a view after the owner changed revisions.
     if(this.entry!==entry)return fail('stale')

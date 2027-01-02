@@ -1,10 +1,10 @@
 // Pure command planner. An edit is a proposal, never permission to write:
 // the adapter must still compare document/iframe epoch, baseRevision, exact
 // baseText, edit rights and IME state immediately before ONE history action.
-import {buildBlockModel,blockWitnesses,readBlockNodes,sameBlockAst,BLOCK_LIMITS,type BlockModel,type BlockFailure} from './block-model'
+import {buildBlockModel,blockWitnesses,blockModelOwner,readBlockNodes,readBlockObservation,sameBlockAst,BLOCK_LIMITS,type BlockModel,type BlockFailure} from './block-model'
 import {headingKey,headingTargets} from '../shared/headingTargets'
 import {applySourceEdits,createSourceSnapshot,proveSourceRange} from './source-proof'
-import type {AstJson,AstJsonObject,RenderAstJson} from './ast-view'
+import type {AstJson,AstJsonObject,AstSourceSnapshot,AstView,AstViewCache,RenderAstJson} from './ast-view'
 
 export interface BlockSelection {readonly first:number;readonly last:number}
 export type BlockTarget='paragraph'|'h1'|'h2'|'h3'|'h4'|'h5'|'h6'|'bullet'|'ordered'|'quote'
@@ -12,6 +12,24 @@ export type BlockCommand={type:'copy'|'delete'|'duplicate'}|{type:'move';before:
 export type BlockPlan=BlockFailure|{ok:true;kind:'copy';text:string}|{
   ok:true;kind:'edit';operation:Exclude<BlockCommand['type'],'copy'>;baseText:string;baseRevision:number;expectedText:string
   start:number;end:number;replacement:string;selection:BlockSelection|null
+}
+type EditPlan=Extract<BlockPlan,{kind:'edit'}>
+// A receipt belongs to exactly this plan, this renderer and one successful
+// commit. Preview clones, native edits and arbitrary candidate strings have
+// no receipt, even if their source happens to be identical.
+const plainMoveReceipts=new WeakMap<EditPlan,{render:RenderAstJson;observation:AstView;owner:AstSourceSnapshot;baseText:string;baseRevision:number;
+  expectedText:string;start:number;end:number;replacement:string}>()
+export function promoteVerifiedPlainMove(cache:AstViewCache,plan:EditPlan,render:RenderAstJson,base:AstSourceSnapshot,current:AstSourceSnapshot):boolean{
+  const receipt=plainMoveReceipts.get(plan)
+  plainMoveReceipts.delete(plan)
+  if(!receipt||receipt.render!==render||plan.operation!=='move'||base.dirty||current.dirty||
+    base.docId!==receipt.owner.docId||base.dialect!==receipt.owner.dialect||
+    base.docId!==current.docId||base.dialect!==current.dialect||current.sourceRevision!==base.sourceRevision+1||
+    base.source!==receipt.baseText||base.sourceRevision!==receipt.baseRevision||
+    plan.baseText!==receipt.baseText||plan.baseRevision!==receipt.baseRevision||plan.expectedText!==receipt.expectedText||
+    plan.start!==receipt.start||plan.end!==receipt.end||plan.replacement!==receipt.replacement||
+    current.source!==receipt.expectedText||current.source!==receipt.observation.snapshot.source)return false
+  return cache.promoteVerified(current,receipt.observation)
 }
 const fail=(reason:string):BlockFailure=>({ok:false,reason})
 const exactWitness={confidence:'exact',protection:'clear',witness:'block-model/bounded-sequence+whole-candidate'} as const
@@ -251,7 +269,13 @@ export function planBlockTransaction(model:BlockModel,selection:BlockSelection,c
   const applied=applySourceEdits(snapshot,[{proof:proof.proof,insert:replacement}])
   if(!applied.ok)return applied
   if(applied.text===source)return fail('noChange')
-  const actual=readBlockNodes(applied.text,revision,render)
+  // First experiment: only complete roots of a plain-paragraph document.
+  // No new permission, parser shortcut or source-range assumption is made.
+  const currentOwner=command.type==='move'?blockModelOwner(model):undefined
+  const plainMove=currentOwner?.render===render&&rawNodes.every(node=>node.Type==='NodeParagraph'&&
+    Array.isArray(node.Children)&&node.Children.every(child=>object(child)&&child.Type==='NodeText'))
+  const observation=plainMove?readBlockObservation(applied.text,revision,render,currentOwner!.snapshot):undefined
+  const actual=plainMove?observation?.root.children.map(n=>n.raw):readBlockNodes(applied.text,revision,render)
   if(!actual||actual.length!==expected.length||actual.some((node,i)=>{
     const wanted=converted.get(i);if(!wanted)return !sameBlockAst(node,expected[i])
     const got=shape(node);return !got||got.type!==wanted.type||!sameBlockAst(got.inline,wanted.inline)
@@ -266,6 +290,9 @@ export function planBlockTransaction(model:BlockModel,selection:BlockSelection,c
         expectedText:numbered.text,selection:nextSelection}
     }
   }
-  return {ok:true,kind:'edit',operation:command.type,baseText:source,baseRevision:revision,start,end,replacement,
+  const plan:EditPlan={ok:true,kind:'edit',operation:command.type,baseText:source,baseRevision:revision,start,end,replacement,
     expectedText:applied.text,selection:nextSelection}
+  // Only the final full-candidate pass above may issue this receipt.
+  if(observation&&currentOwner)plainMoveReceipts.set(plan,{render,observation,owner:currentOwner.snapshot,baseText:source,baseRevision:revision,start,end,replacement,expectedText:applied.text})
+  return plan
 }

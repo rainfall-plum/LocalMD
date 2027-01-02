@@ -51,6 +51,7 @@ import { createPresentation } from './presentation'
 import {hasPossibleHeadingId,previewHeadingIds} from './document-anchors'
 import {changeHeadingLevels,sameHeadingDocument,type HeadingAction,type HeadingBaselineCache} from './heading-levels'
 import {AstViewCache,createCommandAstRenderer,type AstSourceSnapshot} from './ast-view'
+import {promoteVerifiedPlainMove} from './block-transaction'
 import {adjustHeadingDom} from './heading-dom'
 import {formattedHeadingExit,runFormattedHeadingExit,watchHeadingSplit} from './heading-split'
 import type { Mode } from './Editor'
@@ -1005,6 +1006,7 @@ const blockHost:BlockControlsOwner={
       epoch!==owner.epoch||mode!==owner.mode||historyAuthority?.domain!==owner.domain||owner.pane!==editor.vditor[mode]?.element)return false
     const inline=typeof scope==='object'?scope:undefined
     const current=editor,v=current.vditor,pane=owner.pane,prior=source,next=plan.expectedText
+    const baseAstSnapshot=!scope&&plan.operation==='move'?commandAstSnapshot():undefined
     const exact=()=>!ambiguousTableEdit&&!emptyTaskProofFailed&&!emptyTaskSerializationUnsafe&&!referenceGapFailed
     // Match getMarkdown + the persisted terminal LF policy before touching
     // the live view. No aliases may silently map the expected text elsewhere.
@@ -1146,7 +1148,17 @@ const blockHost:BlockControlsOwner={
       pane.scrollTop=scroll
       if(moveAlias){priorAliases=new Map(headingAliases);headingAliases.clear();moveAlias.forEach((raw,key)=>headingAliases.set(key,raw))}
       mark();flush();refreshHistory()
-      return source===write
+      const committed=source===write
+      // Reuse only the exact, actually committed candidate. Projection aliases,
+      // normalization, formatted moves, later owner changes and history replay
+      // are intentionally excluded from this first experiment. Cache failure is
+      // only a miss; it cannot change an already accepted edit or undo step.
+      if(committed&&baseAstSnapshot&&!scope&&!formattedMove&&!moveAlias&&!aliasInline&&!normalized&&seen===prior&&
+        write===next&&viewExpected===next&&editor===current&&blockEditable()&&epoch===owner.epoch&&mode===owner.mode&&
+        historyAuthority?.domain===owner.domain&&pane===current.vditor[mode]?.element&&sourceRevision===owner.revision+1){
+        try{promoteVerifiedPlainMove(commandAstCache,plan,owner.render,baseAstSnapshot,commandAstSnapshot())}catch{/* cache miss */}
+      }
+      return committed
     }catch{
       // In particular, do not publish a partially projected view to the
       // host. Only roll back while this exact document is still the owner.
