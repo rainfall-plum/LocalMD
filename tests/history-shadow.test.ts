@@ -108,7 +108,7 @@ describe('native source shadow',()=>{
 })
 
 describe('whole-paragraph native move history',()=>{
- it('repairs only the confirmed native group direction on undo and redo',()=>{
+ for(const wbrOnly of [false,true])it('retains proven direction even when native bookkeeping only preserves a caret: '+wbrOnly,()=>{
   const restored:Array<{selection:unknown;source:string}>=[]
   const h=new HistoryShadow(undefined,(selection,s)=>restored.push({selection,source:s.source}))
   const a=src('A\n\nB\n\nC\n\nD',1),b=src('A\n\nD\n\nB\n\nC',2)
@@ -116,17 +116,18 @@ describe('whole-paragraph native move history',()=>{
   h.seed('doc',a)
   expect(h.captureWholeMove(a,original,Object.freeze({}),b.source,after)).toBe(true)
   h.receipt(push(step(1),step(2),'explicit'),a,()=>original)
-  h.flush(b,()=>after);check(h,b.source,1);expect(restored).toEqual([])
+  h.flush(b,wbrOnly?sel(b.mode,1):()=>after);check(h,b.source,1)
+  const expectedRestores=wbrOnly?[{selection:after,source:b.source}]:[];expect(restored).toEqual(expectedRestores)
   const undo:NativeHistoryAction=Object.freeze({instance:1,generation:0,id:1,mode:'wysiwyg',direction:'undo'})
   const pre=state(step(2),step(1)),post=state(step(1),null,step(2)),back=src(a.source,3)
   h.receipt({kind:'apply',phase:'before',direction:'undo',token:undo,before:pre},b,()=>after)
   h.receipt({kind:'apply',phase:'after',direction:'undo',token:undo,before:pre,after:post},b,()=>after)
   h.flush(back,sel(back.mode,0));check(h,a.source,0)
-  expect(restored).toEqual([{selection:original,source:a.source}])
+  expect(restored).toEqual([...expectedRestores,{selection:original,source:a.source}])
   const redo:NativeHistoryAction=Object.freeze({instance:1,generation:0,id:2,mode:'wysiwyg',direction:'redo'})
   h.receipt({kind:'apply',phase:'before',direction:'redo',token:redo,before:post},back,()=>original)
   h.receipt({kind:'apply',phase:'after',direction:'redo',token:redo,before:post,after:pre},back,()=>original)
   h.flush(src(b.source,4),sel(b.mode,0));check(h,b.source,1)
-  expect(restored).toEqual([{selection:original,source:a.source},{selection:after,source:b.source}])
+  expect(restored).toEqual([...expectedRestores,{selection:original,source:a.source},{selection:after,source:b.source}])
  })
 })

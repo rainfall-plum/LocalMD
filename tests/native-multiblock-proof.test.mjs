@@ -28,6 +28,10 @@ describe('native complete group proof',()=>{
   for(const [s,i] of [[sel(a+1,b),1],[sel(a,b-1),1],[sel(a,b),0],[sel(a,a),1],[sel(-1,b),1]])expect(plainWholeGroup(m,s,i)).toBeUndefined()
   const h=model('Start\n\nAlpha\n\n## Heading\n\nEnd')
   expect(plainWholeGroup(h,sel(h.blocks[1].start,h.blocks[2].end),1)).toBeUndefined()
+  for(const raw of ['Start\r\n\r\nAlpha\r\n\r\nBravo','Start\n\n\nAlpha\n\nBravo','Start\n\n**Alpha**\n\nBravo','Start\n\nAlpha\nsecond line\n\nBravo']){
+   const candidate=buildBlockModel(raw,7,render)
+   if(candidate.ok){const blocks=candidate.model.blocks;expect(plainWholeGroup(candidate.model,sel(blocks[0].start,blocks.at(-1).end),0)).toBeUndefined()}
+  }
   const g=plainWholeGroup(m,sel(a,b),1),p=planBlockTransaction(m,{first:1,last:2},{type:'move',before:0},render)
   expect(wholeGroupMoveProof({...m},g,p)).toBeUndefined()
   expect(wholeGroupMoveProof(m,{...g},p)).toBeUndefined()

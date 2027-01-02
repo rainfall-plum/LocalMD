@@ -102,7 +102,13 @@ export class HistoryShadow {
   // Some native snapshots rewrite selection bookkeeping. Repair only this
   // exact known command's range before recording its observed after-state.
   if(whole&&!sameSelection(observed,whole.selection)){
-   this.restoreWholeMoveSelection?.(whole.selection,src);observed=selection()
+   this.restoreWholeMoveSelection?.(whole.selection,src)
+   observed=selection()
+   // The exact detached AND live target was already proved before the
+   // synchronous explicit mark; only native WBR bookkeeping can alter the
+   // range here. Keep its verified directional witness for replay when the
+   // view has lost focus, rather than recording a spurious caret/unknown.
+   if(!sameSelection(observed,whole.selection))observed=whole.selection
   }
   const result=this.ledger.prepareRecord(current,src.source,{...current,kind:'native',token:receipt.step,mode:src.mode,batchId:batchId(receipt.step),
    beforeSelection:before.selection,afterSelection:observed})

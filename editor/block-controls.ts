@@ -9,7 +9,7 @@ import {planBlockTransaction} from './block-transaction'
 import {exportPortableMarkdown,portableWarningText} from '../shared/portableMarkdown'
 type Command=Parameters<typeof planBlockTransaction>[2]
 type Plan=Extract<ReturnType<typeof planBlockTransaction>,{kind:'edit'}>
-type OwnerIdentity={source:string;revision:number;epoch:number;domain:string;mode:'wysiwyg'|'ir'|'sv';pane:HTMLElement}
+type OwnerIdentity={source:string;revision:number;epoch:number;domain:string;authoritySeq:number;mode:'wysiwyg'|'ir'|'sv';pane:HTMLElement}
 type Owner=OwnerIdentity&{render:(md:string)=>string}
 // A segmented edit restores its directional selection before the native
 // history snapshot, including when the selection palette is not enabled.
@@ -53,13 +53,13 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   let dropPoint:{x:number;y:number}|undefined,dropFrame=0
   let opener:HTMLElement|undefined,rangePress:Element|undefined
   type GroupPress={kind:'blocked'}|{kind:'exact';owner:OwnerIdentity;selection:SelectionWitness;hit:Element}
-  let groupPress:GroupPress|undefined,dragGroup:WholeGroup|undefined
+  let groupPress:GroupPress|undefined,dragGroup:WholeGroup|undefined,dragGroupOwner:OwnerIdentity|undefined
   let resumeHover=false
   const same=(a:OwnerIdentity,b:OwnerIdentity)=>a.epoch===b.epoch&&a.domain===b.domain&&a.mode===b.mode&&a.pane===b.pane&&a.revision===b.revision&&a.source===b.source
   const bounds=()=>({first:Math.min(anchor,focus),last:Math.max(anchor,focus)})
   const active=()=>enabled&&host.current()
   const visible=()=>enabled&&host.visible()
-  function stopDrag(){groupPress=undefined;dragGroup=undefined;cancelAnimationFrame(dropFrame);dropFrame=0;dropPoint=undefined;drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;dragRoots=undefined;dragFirst=dragLast=undefined;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
+  function stopDrag(){groupPress=undefined;dragGroup=dragGroupOwner=undefined;cancelAnimationFrame(dropFrame);dropFrame=0;dropPoint=undefined;drag=false;dragItem=dropList=previewRoot=undefined;dragSourceIndex=-1;previewAllowed=false;dragRoots=undefined;dragFirst=dragLast=undefined;before=undefined;marker.hidden=true;ghost.clear();rows.querySelector('[data-drop]')?.removeAttribute('data-drop')}
   function reset(restore=false){
     groupPress=undefined;resumeHover=false
     if(!owner&&!model&&!hover&&!drag&&panel.hidden&&grip.hidden)return
@@ -160,7 +160,14 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   }
   function runGroup(dest:number){
     const group=dragGroup
-    if(!group||!model||!owner||!fresh())return
+    if(!group||!model||!owner||!dragGroupOwner||!fresh())return
+    const live=host.identity()
+    if(!live||!same(live,dragGroupOwner)||live.authoritySeq!==dragGroupOwner.authoritySeq||!groupSurface(live.pane))return
+    // Native HTML5 drag keeps the original selection in supported browsers.
+    // If it changed (another selection, lost owner, or unsupported browser),
+    // cancel instead of restoring stale text over a new user selection.
+    const selected=captureSelectionWitness(live.mode,live.pane,live.source,false,false)
+    if(selected.kind!=='source'||selected.anchor!==group.selection.anchor||selected.focus!==group.selection.focus)return
     const plan=planBlockTransaction(model,{first:group.first,last:group.last},{type:'move',before:dest},owner.render)
     if(!plan.ok||plan.kind!=='edit'){
       if(!plan.ok&&plan.reason!=='noChange')host.notice('无法安全移动所选块。')
@@ -407,20 +414,50 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
   // Capture the native selection before the button focuses/collapses it.
   // No parsing on pointer moves, or on ordinary single-root drag presses.
   // An ambiguous cross-root selection must never degrade into a single drag.
+  function groupSurface(pane:HTMLElement){
+    const doc=pane.ownerDocument,active=doc.activeElement
+    // Neutral BODY focus is the real Chromium end-of-drag state; a focused
+    // unrelated toolbar/dialog is not an active selection owner. A fresh
+    // trusted grip still has to prove the exact visible pane's raw range.
+    return pane.isConnected&&doc.hasFocus()&&(active===pane||active===grip||active===doc.body)&&
+      pane.getClientRects().length>0&&getComputedStyle(pane).visibility==='visible'
+  }
   function captureGroupPress(e:PointerEvent):GroupPress|undefined{
     if(e.target!==grip||!panel.hidden||!e.isTrusted||!e.isPrimary||e.button!==0||e.pointerType!=='mouse')return
     const pane=host.pane(),selection=pane?.ownerDocument.getSelection()
     if(!pane||pane instanceof HTMLTextAreaElement||!selection||selection.isCollapsed||!selection.anchorNode||!selection.focusNode)return
     const a=selection.anchorNode,f=selection.focusNode
-    if(!pane.contains(a)&&!pane.contains(f))return
     const top=(n:Node)=>direct(n instanceof Element?n:n.parentElement)
     const x=top(a),y=top(f)
     if(selection.rangeCount!==1)return {kind:'blocked'}
-    if(x&&x===y)return // existing single-block behavior
-    const stamp=host.identity(),hit=hover
+    const hit=hover
+    if(x&&x===y){
+      if(!hoverItem||hoverItem.root!==x)return // existing non-list single-root behavior
+      const li=(n:Node)=>(n instanceof Element?n:n.parentElement)?.closest('li')
+      const aItem=li(a),fItem=li(f),item=hoverItem.item
+      if(aItem&&aItem===fItem)return // native range wholly within one list item
+      if(item.isConnected&&x.contains(item)){
+        try{if(!selection.getRangeAt(0).intersectsNode(item))return}
+        catch{return {kind:'blocked'}}
+      }
+      // Cross-item list selections are not supported groups yet; never
+      // silently move just one selected item.
+      return {kind:'blocked'}
+    }
+    // A grip with a proven disjoint root still owns the old single-block
+    // gesture. Do not guess at ambiguous boundaries or a stale hover.
+    if(hit?.parentElement===pane&&hit.isConnected){
+      try{if(!selection.getRangeAt(0).intersectsNode(hit))return}
+      catch{return {kind:'blocked'}}
+    }
+    const stamp=host.identity()
     if(!stamp||stamp.pane!==pane||!hit||selection.rangeCount!==1||!x||!y||
        pane.children.length>512||Array.from(pane.children).some(n=>!(n instanceof HTMLParagraphElement)))return {kind:'blocked'}
-    const mapped=captureSelectionWitness(stamp.mode,pane,stamp.source,true,false)
+    // A cancelled native drag can leave focus on its grip while retaining
+    // the actual selected text. This fresh trusted grip press is sufficient
+    // to re-prove that range; never infer source positions from focus.
+    if(!groupSurface(pane))return {kind:'blocked'}
+    const mapped=captureSelectionWitness(stamp.mode,pane,stamp.source,false,false)
     if(mapped.kind!=='source'||mapped.anchor===mapped.focus)return {kind:'blocked'}
     return {kind:'exact',owner:stamp,selection:mapped,hit}
   }
@@ -438,10 +475,15 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const i=row?Number(row.dataset.index):nodeIndex(hit)
     if(i===undefined){host.notice('此块原文位置尚不能准确确认，请尝试块操作列表。');e.preventDefault();return}
     if(!row&&press?.kind==='exact'){
-      if(!e.isTrusted||!owner||!same(owner,press.owner)||press.hit!==hit){e.preventDefault();host.notice('无法确认当前所选块。');return}
+      const live=host.identity()
+      if(!e.isTrusted||!owner||!live||!same(owner,press.owner)||!same(live,press.owner)||live.authoritySeq!==press.owner.authoritySeq||press.hit!==hit){e.preventDefault();host.notice('无法确认当前所选块。');return}
       const group=plainWholeGroup(model,press.selection,i)
       if(!group||owner.pane.children.length!==model.blocks.length||!verifyPlainParagraphSelection(owner.pane,model.source,group.selection,false)){e.preventDefault();host.notice('请完整选中连续普通段落后拖拽多块。');return}
-      dragGroup=group
+      // A cached model for the same source may outlive a same-domain
+      // authority receipt. Refresh only this group owner's sequence after
+      // positively checking the newly pressed gesture, never its old one.
+      if(owner.authoritySeq!==live.authoritySeq)owner={...owner,authoritySeq:live.authoritySeq}
+      dragGroup=group;dragGroupOwner=press.owner
       anchor=group.selection.anchor<group.selection.focus?group.first:group.last
       focus=anchor===group.first?group.last:group.first
     }else{

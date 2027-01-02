@@ -956,7 +956,7 @@ const blockHost:BlockControlsOwner={
   notice:message=>editor?.tip(message,3300),
   identity(){
     if(!editor||!blockEditable())return
-    return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,pane:editor.vditor[mode]!.element}
+    return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,authoritySeq:historyAuthority!.seq,pane:editor.vditor[mode]!.element}
   },
   sample(){
     if(!editor||!blockEditable())return
@@ -967,7 +967,7 @@ const blockHost:BlockControlsOwner={
     if(!prev||prev.raw!==source||prev.view!==view||prev.revision!==sourceRevision||prev.epoch!==epoch||prev.mode!==mode)
       selectionAliasSample={raw:source,view,revision:sourceRevision,epoch,mode,checked:false}
     const v=editor.vditor
-    return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,pane:v[mode]!.element,render:md=>v.lute.RenderJSON(md)}
+    return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,authoritySeq:historyAuthority!.seq,pane:v[mode]!.element,render:md=>v.lute.RenderJSON(md)}
   },
   model(owner,exactParagraphs){
     // sample() has already settled the current input. Caller and document
@@ -1042,7 +1042,7 @@ const blockHost:BlockControlsOwner={
     }
     let write=next,normalized=false,moveAlias:Map<string,string>|undefined,priorAliases:Map<string,string>|undefined,viewExpected=next,focusAfter=Math.min(plan.start,next.length)
     const formattedMove=mode!=='sv'&&!!(tableLayout?.records.length||foldLayout.length)
-    if(whole&&(plan.operation!=='move'||seen!==prior||formattedMove||mode==='sv'))return false
+    if(whole&&(plan.operation!=='move'||seen!==prior||formattedMove||mode==='sv'||!document.hasFocus()||historyAuthority?.seq!==owner.authoritySeq))return false
     const previousLayout=layoutPair()
     // Like a fresh mount, establish provenance from the AST-proved *candidate*
     // and its own generated tree. No ordinal guesses about the old pane and
@@ -1155,7 +1155,7 @@ const blockHost:BlockControlsOwner={
     if(wholeHistory&&inline?.kind==='whole-blocks'){
       if(historyShadow.awaitingApply()||historyShadow.hasPendingListTab())flush()
       const captured=historySelection(),wanted=inline.before
-      if(!stable()||captured.kind!=='source'||wanted.kind!=='source'||captured.anchor!==wanted.anchor||captured.focus!==wanted.focus||
+      if(!stable()||!document.hasFocus()||historyAuthority?.seq!==owner.authoritySeq||captured.kind!=='source'||wanted.kind!=='source'||captured.anchor!==wanted.anchor||captured.focus!==wanted.focus||
         !historyShadow.captureWholeMove(historySource(),captured,wholeHistory,write,inline.after))return false
     }else captureHistory(pane)
     if(!undo.localHistoryState?.(mode).current)mark() // only an unseeded native stack
@@ -1173,6 +1173,7 @@ const blockHost:BlockControlsOwner={
       if(text()!==viewExpected||!exact()||!stable()||
         (moveAlias?(moveAlias.get(viewExpected)??resolve(viewExpected)):resolve(write))!==write)throw Error('block projection')
       if(inline?!inline.verify(pane,true,true):!focusAt(write,focusAfter)&&normalized)throw Error('block selection')
+      if(whole&&(!document.hasFocus()||document.activeElement!==pane||historyAuthority?.seq!==owner.authoritySeq))throw Error('group owner')
       pane.scrollTop=scroll
       if(moveAlias){priorAliases=new Map(headingAliases);headingAliases.clear();moveAlias.forEach((raw,key)=>headingAliases.set(key,raw))}
       mark();flush();refreshHistory()

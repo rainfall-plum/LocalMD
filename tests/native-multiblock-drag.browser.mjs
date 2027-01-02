@@ -71,7 +71,7 @@ async function matchSelection(pane,first,last,back,firstLength,lastLength,partia
 async function waitSelection(pane,first,last,back,firstLength,lastLength){
  for(let i=0;i<20;i++){try{return await matchSelection(pane,first,last,back,firstLength,lastLength)}catch(e){if(i===19)throw e;await page.waitForTimeout(20)}}
 }
-async function drag(f,roots,grab,target,after,accept){
+async function drag(f,roots,grab,target,after,accept,cancel=false){
  await roots.nth(grab).hover({position:{x:5,y:6}})
  const grip=f.locator('.lmd-block-grip');await grip.waitFor({state:'visible'})
  const a=await grip.boundingBox(),b=await roots.nth(target).boundingBox()
@@ -82,9 +82,11 @@ async function drag(f,roots,grab,target,after,accept){
  const ghost=f.locator('.lmd-block-drag-ghost')
  if(accept){
   await ghost.waitFor({state:'visible'})
-  const clones=await ghost.locator('.lmd-block-drag-scene > p').count()
-  assert.equal(clones,2,'drag ghost must contain both original paragraphs')
+  if(accept!=='list'){const clones=await ghost.locator('.lmd-block-drag-scene > p').count()
+   assert.equal(clones,typeof accept==='number'?accept:2,'drag ghost must contain each original selected paragraph')}
  }else assert.equal(await ghost.isVisible(),false,'an invalid group must not degrade into a single block drag')
+ if(typeof cancel==='function')await cancel()
+ else if(cancel)await page.keyboard.press('Escape')
  await page.mouse.up();await ghost.waitFor({state:'hidden'})
 }
 const value=()=>page.evaluate(()=>F.latest)
@@ -103,17 +105,110 @@ try{
    report.cases.push({mode,backwards,case:'duplicate-label exact whole group move with one undo/redo',before,after,undo,redo,pass:true})
    console.log('PASS',mode,backwards?'backward':'forward','exact group move/undo/redo')
   }
-  for(const kind of ['partial','structured','not-gripped']){
+  await page.setViewportSize({width:1250,height:1800})
+  for(const n of [32,33]){
+   const entries=Array.from({length:n},(_,i)=>'Block '+String(i+1).padStart(2,'0'))
+   const original=['Start',...entries,'Tail','End'].join('\n\n'),{f,pane,roots}=await mount(mode,original)
+   await select(pane,1,n,true);await matchSelection(pane,1,n,true,8,8)
+   await drag(f,roots,1,n+2,true,n===32?n:false)
+   if(n===32){
+    const expected=['Start','Tail','End',...entries].join('\n\n')
+    await match(expected);await waitSelection(pane,3,n+2,true,8,8)
+    await page.keyboard.press('Control+z');await match(original);await waitSelection(pane,1,n,true,8,8)
+    await page.keyboard.press('Control+y');await match(expected);await waitSelection(pane,3,n+2,true,8,8)
+    assert.deepEqual(await page.evaluate(()=>F.changes),[expected,original,expected])
+   }else {await page.waitForTimeout(250);assert.equal(await value(),original);assert.deepEqual(await page.evaluate(()=>F.changes),[])}
+   report.cases.push({mode,case:n+' paragraph boundary',pass:true})
+   console.log('PASS',mode,n+' paragraph boundary')
+  }
+  await page.setViewportSize({width:1250,height:850})
+  for(const kind of ['partial','structured']){
    const source=(kind==='structured'?['Start','Alpha','## Heading','Tail','End']:['Start','Alpha','Bravo','Tail','End']).join('\n\n')
    const {f,pane,roots}=await mount(mode,source)
    await select(pane,1,2,false,kind==='partial')
    if(kind!=='structured')await matchSelection(pane,1,2,false,5,5,kind==='partial')
    else assert.equal((await selected(pane)).collapsed,false)
-   await drag(f,roots,kind==='not-gripped'?0:1,4,true,false)
+   const before=await selected(pane)
+   await drag(f,roots,1,4,true,false)
    await page.waitForTimeout(250)
+   assert.deepEqual(await selected(pane),before,'rejected selection must retain native direction and text')
    assert.equal(await value(),source);assert.deepEqual(await page.evaluate(()=>F.changes),[])
    report.cases.push({mode,case:kind+' refused without single-block fallback',pass:true})
    console.log('PASS',mode,kind,'refused')
+  }
+  for(const escape of [false,true]){
+   const original=['Start','Alpha','Bravo','Tail','End'].join('\n\n'),{f,pane,roots}=await mount(mode,original)
+   await select(pane,1,2,true);const before=await matchSelection(pane,1,2,true,5,5)
+   await drag(f,roots,1,escape?4:2,true,2,escape)
+   await page.waitForTimeout(250)
+   assert.equal(await value(),original);assert.deepEqual(await page.evaluate(()=>F.changes),[])
+   assert.deepEqual(await selected(pane),before,'cancelled group must retain exact backwards range')
+   report.cases.push({mode,case:escape?'Escape cancel':'group self-drop',pass:true})
+   console.log('PASS',mode,escape?'Escape cancel':'group self-drop')
+  }
+  {
+   const original='Start\n\n- Alpha\n- Bravo\n- Tail\n\nEnd',{f,pane}=await mount(mode,original)
+   const list=pane.locator(':scope > ul'),items=list.locator(':scope > li')
+   await select(list,0,1,false);const before=await selected(list);assert.equal(before.collapsed,false)
+   await drag(f,items,0,2,true,false)
+   await page.waitForTimeout(250);assert.deepEqual(await page.evaluate(()=>F.changes),[]);assert.deepEqual(await selected(list),before)
+   report.cases.push({mode,case:'cross-item same list no silent single move',pass:true})
+   console.log('PASS',mode,'cross-item same list refused')
+  }
+  for(const kind of ['list-disjoint','list-single-partial']){
+   const original='Start\n\n- Alpha\n- Bravo\n- Tail\n\nEnd',{f,pane}=await mount(mode,original)
+   const list=pane.locator(':scope > ul'),items=list.locator(':scope > li'),disjoint=kind==='list-disjoint'
+   await select(list,0,disjoint?1:0,false,!disjoint)
+   await drag(f,items,disjoint?2:0,disjoint?0:2,!disjoint,'list')
+   const expected=disjoint?'Start\n\n- Tail\n- Alpha\n- Bravo\n\nEnd':'Start\n\n- Bravo\n- Tail\n- Alpha\n\nEnd'
+   await match(expected);await page.keyboard.press('Control+z');await match(original)
+   assert.deepEqual(await page.evaluate(()=>F.changes),[expected,original])
+   report.cases.push({mode,case:kind+' retains old independent LI and undo',pass:true})
+   console.log('PASS',mode,kind,'independent LI move/undo')
+  }
+  {
+   const original=['Start','Alpha','Bravo','Tail','End'].join('\n\n'),{f,pane,roots}=await mount(mode,original)
+   await select(pane,1,2,true);const before=await selected(pane)
+   await drag(f,roots,1,4,true,2,async()=>{
+    await page.evaluate(({mode,original,generation})=>F.port.postMessage({type:'state',mode,readOnly:false,allowMarkdownConversion:true,value:original,history:{domain:'group-'+generation,seq:2,editable:true,requestFloor:0}}),{mode,original,generation})
+    await page.waitForTimeout(100)
+   })
+   await page.waitForTimeout(250);assert.deepEqual(await page.evaluate(()=>F.changes),[]);assert.deepEqual(await selected(pane),before)
+   // The rejected old gesture does not disable a fresh gesture under the
+   // same document's latest authority sequence, even with the AST cached.
+   assert.ok(await f.evaluate(()=>document.hasFocus()))
+   await drag(f,roots,1,4,true,2)
+   const expected=['Start','Tail','End','Alpha','Bravo'].join('\n\n')
+   await match(expected);await waitSelection(pane,3,4,true,5,5)
+   await page.keyboard.press('Control+z');await match(original);await waitSelection(pane,1,2,true,5,5)
+   assert.deepEqual(await page.evaluate(()=>F.changes),[expected,original])
+   report.cases.push({mode,case:'old authority rejected; fresh gesture same frame works and undoes',pass:true})
+   console.log('PASS',mode,'old group authority refused, fresh group retry passes')
+  }
+  {
+   const original=['Start','Alpha','Bravo','Tail','End'].join('\n\n'),{f,pane,roots}=await mount(mode,original)
+   await select(pane,1,2,true);const before=await selected(pane)
+   // Explicit focus manipulation only prepares a stale native range. The
+   // subsequent rejected physical drag itself uses trusted mouse events.
+   await f.locator('.lmd-block-launch').focus()
+   assert.ok(await f.evaluate(()=>document.activeElement?.classList.contains('lmd-block-launch')))
+   assert.deepEqual(await selected(pane),before)
+   await drag(f,roots,1,4,true,false)
+   await page.waitForTimeout(250);assert.deepEqual(await page.evaluate(()=>F.changes),[])
+   report.cases.push({mode,case:'toolbar-owned stale native range never upgrades to group',pass:true})
+   console.log('PASS',mode,'toolbar focus cannot upgrade stale range')
+  }
+  for(const kind of ['disjoint','single-partial']){
+   const original=['Start','Alpha','Bravo','Tail','End'].join('\n\n'),{f,pane,roots}=await mount(mode,original)
+   const grab=kind==='disjoint'?0:1
+   await select(pane,1,kind==='disjoint'?2:1,false,kind==='single-partial')
+   await matchSelection(pane,1,kind==='disjoint'?2:1,false,5,5,kind==='single-partial')
+   await drag(f,roots,grab,4,true,1)
+   const values=original.split('\n\n');values.push(values.splice(grab,1)[0]);const expected=values.join('\n\n')
+   await match(expected);await page.keyboard.press('Control+z');await match(original)
+   assert.deepEqual(await page.evaluate(()=>F.changes),[expected,original])
+   report.cases.push({mode,case:kind+' retains independent single-block move and undo',pass:true})
+   console.log('PASS',mode,kind,'independent single-block move/undo')
   }
  }
  assert.deepEqual(report.errors,[])
