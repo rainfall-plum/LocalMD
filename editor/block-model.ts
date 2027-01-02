@@ -36,6 +36,11 @@ function blockParseBudget(s:string):string|undefined{
 // command that proves and publishes these exact candidate bytes.
 export function readBlockObservation(source:string,revision:number,render:RenderAstJson,owner?:AstSourceSnapshot):AstView|undefined {
   if(blockParseBudget(source))return
+  return readBudgetedBlockObservation(source,revision,render,owner)
+}
+// Only callers that have already checked the exact input against blockParseBudget
+// may use this private path. A boundary probe need not scan the same bytes twice.
+function readBudgetedBlockObservation(source:string,revision:number,render:RenderAstJson,owner?:AstSourceSnapshot):AstView|undefined{
   if(owner&&(owner.dirty||owner.sourceRevision!==revision))return
   const result=new AstViewCache().resolve({source,sourceRevision:revision,docId:owner?.docId??'block-command',dialect:owner?.dialect??'active-lute',dirty:false},render)
   return result.kind==='ready'?result.view:undefined
@@ -47,6 +52,40 @@ export const sameBlockAst=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.string
 
 interface Line {text:string;start:number;end:number}
 interface Slice {start:number;end:number}
+// A short inert paragraph token for an exhausted legacy marker or an oversized
+// probe. Only this fallback pays for the fixed 64 KiB scan table. LMDQ has no
+// proper self-overlap, so under the existing 128 Ki UTF-16 source budget
+// there can be at most 32768 occurrences, fewer than the 65536 suffixes.
+function compactBoundaryMarker(source:string):string|undefined{
+  const prefix='LMDQ',used=new Uint8Array(0x10000)
+  for(let at=source.indexOf(prefix);at>=0;at=source.indexOf(prefix,at+prefix.length)){
+    const suffix=source.slice(at+prefix.length,at+prefix.length+4)
+    if(/^[0-9A-F]{4}$/.test(suffix))used[Number.parseInt(suffix,16)]=1
+  }
+  const i=used.indexOf(0)
+  if(i<0)return
+  const marker=prefix+i.toString(16).toUpperCase().padStart(4,'0')
+  return !source.includes(marker)?marker:undefined
+}
+function boundaryProbe(source:string,slices:readonly Slice[]):BlockFailure|{ok:true;marker:string;marked:string}{
+  const make=(marker:string)=>source.slice(0,slices[0].start)+
+    slices.map(s=>source.slice(s.start,s.end)).join('\n\n'+marker+'\n\n')+
+    source.slice(slices.at(-1)!.end)
+  let marker='LOCALMDBLOCKBOUNDARY',collision=source.includes(marker)
+  while(collision&&marker.length<32){marker+='X';collision=source.includes(marker)}
+  // Preserve the legacy proof path and marker for every ordinary document.
+  // Try the compact token only when collision/known input budget prevents
+  // the legacy probe from being run, never after a parser/AST failure.
+  if(!collision){
+    const marked=make(marker)
+    if(!blockParseBudget(marked))return {ok:true,marker,marked}
+  }
+  const compact=compactBoundaryMarker(source)
+  if(!compact)return fail('markerCollision')
+  const marked=make(compact),budget=blockParseBudget(marked)
+  if(budget)return fail(budget==='sourceBudget'?'probeSourceBudget':'probeLineBudget')
+  return {ok:true,marker:compact,marked}
+}
 const blank=(s:string)=>/^[ \t]*$/.test(s)
 const heading=(s:string)=>/^ {0,3}#{1,6}(?:[ \t]|$)/.test(s)
 const quote=(s:string)=>/^ {0,3}>/.test(s)
@@ -234,11 +273,10 @@ function buildModel(source:string,revision:number,render:RenderAstJson,exactPara
     return exactParagraphSpelling(n,raw)
   })
   if(slices.length>1&&!literalSpans){
-    let marker='LOCALMDBLOCKBOUNDARY'
-    while(source.includes(marker)){if(marker.length>=32)return fail('markerCollision');marker+='X'}
-    const marked=source.slice(0,slices[0].start)+slices.map(s=>source.slice(s.start,s.end)).join('\n\n'+marker+'\n\n')+
-      source.slice(slices.at(-1)!.end)
-    const proved=readBlockNodes(marked,revision,render)
+    const probe=boundaryProbe(source,slices)
+    if(!probe.ok)return probe
+    const {marker,marked}=probe
+    const proved=readBudgetedBlockObservation(marked,revision,render)?.root.children.map(n=>n.raw)
     const sentinel={Type:'NodeParagraph',Children:[{Type:'NodeText',Data:marker}]}
     if(!proved||proved.length!==2*nodes.length-1||nodes.some((n,j)=>!sameBlockAst(n,proved[2*j])||
       j>0&&!sameBlockAst(sentinel,proved[2*j-1])))return fail('unprovenBoundaries')
