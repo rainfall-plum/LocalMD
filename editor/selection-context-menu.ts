@@ -27,10 +27,10 @@ function elementAtBoundary(host:Element,at:number,end:boolean){
   if(child.nodeType===Node.TEXT_NODE&&child.textContent?.replace(/[\u200b\s]/g,''))return
  }
 }
-function selectedText(r:Range){
+function selectedText(r:Range,preserveLF=false){
  const copy=r.cloneContents()
  copy.querySelectorAll('.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable="false"]').forEach(n=>n.remove())
- return (copy.textContent??'').replace(/[\u200b\r\n]/g,'')
+ return (copy.textContent??'').replace(preserveLF?/[\u200b]/g:/[\u200b\r\n]/g,'')
 }
 function listPoint(owner:Owner,m:BlockModel,index:number,top:Element,node:Node,offset:number,end:boolean):{offset:number;exact:boolean}|undefined{
  if(node instanceof Element&&node.matches('ol,ul')){
@@ -528,7 +528,7 @@ function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|
     const v=selectionChars(n.data);if(!v)continue
     leaves.push({node:n,start:text.length,end:text.length+v.length});text+=v
    }
-   if(text!==p.observed)return false
+   if(text!==p.observed||p.observedLF!==undefined&&selectedText(whole,true)!==p.observedLF)return false
    const start=ends.length===0,point=logicalPoint(leaves,start?p.start:p.end,start);if(!point)return false
    ends.push(point)
   }
@@ -1441,9 +1441,28 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const skipped=range&&exact&&model&&!win?skippedFencedRoots(range,model,indexer):undefined
   const hit=range&&exact&&model?inlineRange(range,skipped?.nodes):undefined
   let adjusted:Selected=hit?.selection??s
-  const picks=model&&range&&hit?richRowPicks(range,hit,model,indexer):undefined
+  let picks=model&&range&&hit?richRowPicks(range,hit,model,indexer):undefined
   const raw='value' in s?{start:s.start-delta,end:s.end-delta}:undefined
-  const parts=exact&&model&&(picks||raw)?prepareInlineRows(model,(picks??raw)!,host.exactAliasObserved,skipped?.indices):undefined
+  const structuralParts=exact&&model&&(picks||raw)?prepareInlineRows(model,(picks??raw)!,host.exactAliasObserved,skipped?.indices):undefined
+  // A fallback source-map proof only authorizes B/I/S. Existing structural
+  // conversion, clear-format and single-line behavior see the old rows.
+  let parts=structuralParts
+  if(!parts&&exact&&model&&!win&&(picks||raw)){
+   // Only the failed old proof pays for the additional LF projection.
+   // Reuse its ordered LI/text picks rather than walking the selection again.
+   const witnessed=picks&&picks.map(p=>{
+    if(p.item<0)return p
+    const top=s.pane.children[p.index],label=top&&rowLabel(top,p)
+    return label?.textContent?.includes('\n')&&!label.querySelector('br')
+     ?{...p,observedLF:selectedText(labelRange(label),true)}:p
+   })
+   const possible=witnessed?.some(p=>p.observedLF?.includes('\n'))||
+    raw&&model.blocks.some(b=>b.type==='NodeList'&&b.start<raw.end&&b.end>raw.start&&/\n/.test(model.source.slice(b.start,b.end)))
+   if(possible){
+    const next=prepareInlineRows(model,(witnessed??raw)!,host.exactAliasObserved,skipped?.indices,true)
+    if(next){parts=next;picks=witnessed}
+   }
+  }
   if('value' in s&&parts?.length===1){
    const p=parts[0]
    if(p.item>=0&&s.value.slice(p.row.from,p.row.to)===p.row.visible)
@@ -1457,7 +1476,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    if(!plans.has(name))plans.set(name,planRowFormatting(model,parts,name,live.render,true))
    return plans.get(name)
   }
-  return {model,parts,picks,adjusted,route,routeFor,preview,win,raw,key,exact,s,indexer}
+  return {model,parts,structuralParts,structuralKey:structuralParts?key:undefined,picks,adjusted,route,routeFor,preview,win,raw,key,exact,s,indexer}
  }
  function applyProved(s:Selected,live:Owner,state:ReturnType<typeof markState>,name:RowAction){
   const {model,parts,picks}=state
@@ -1486,7 +1505,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // a fenced block, heading or table between two selected paragraphs does
  // not prevent converting those paragraphs. Unknown/mapped owners fail closed.
  function structuralRows(state:ReturnType<typeof markState>){
-  const {model,parts,s,indexer,exact}=state
+  const {model,structuralParts:parts,s,indexer,exact}=state
   if(!model||!exact||state.win)return
   if(parts)return rowFormattingSelectedRows(parts)
   const out:NonNullable<ReturnType<typeof rowFormattingSelectedRows>>=[]
@@ -1578,7 +1597,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  // conversion. A complete clear composes the inline and structural proof
  // into one transaction; a partial range never clears list/task structure.
  function structuralChoice(state:ReturnType<typeof markState>,live:Owner,action:StructuralAction,preview:boolean):StructuralChoice|undefined{
-  const {model,parts}=state
+  const {model,structuralParts:parts}=state
   if(!model)return
   if(action!=='clear'){
    const rows=structuralRows(state)
@@ -1605,8 +1624,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   return plan?{plan}:undefined
  }
  function previewStructure(state:ReturnType<typeof markState>,live:Owner,saved:NonNullable<typeof cache>,action:StructuralAction){
-  const legacy=!state.key&&action==='fold'&&legacyFoldPick(state,live)
-  const key=state.key??(action!=='clear'&&JSON.stringify(structuralRows(state)))??(legacy&&'legacy-fold:'+legacy.start+':'+legacy.end)
+  const legacy=!state.structuralKey&&action==='fold'&&legacyFoldPick(state,live)
+  const key=state.structuralKey??(action!=='clear'&&JSON.stringify(structuralRows(state)))??(legacy&&'legacy-fold:'+legacy.start+':'+legacy.end)
   if(!key)return
   if(saved.structuralKey!==key){saved.structuralKey=key;saved.structuralPlans=new Map();saved.structuralWindow=undefined;saved.structuralWindowChecked=false}
   const plans=saved.structuralPlans!
@@ -1653,7 +1672,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   // never by searching the new document for duplicate visible strings.
   const old=state.picks
   const mapped=old&&after?.rows&&old.length===after.rows.length?after.rows.map((p,i)=>({...p,observed:old[i].observed})):undefined
-  const witness=state.parts&&after&&(!('range' in s)||mapped)&&(!('range' in s)||action!=='fold')
+  const witness=state.structuralParts&&after&&(!('range' in s)||mapped)&&(!('range' in s)||action!=='fold')
    ?selectionWitness(s,old,after,mapped):undefined
   if(!retained||witness&&!witness.verify(s.pane,false,false))return false
   const keep=!toolbar.hidden&&selected!==undefined&&valid(selected)

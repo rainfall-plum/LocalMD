@@ -466,20 +466,37 @@ export function selectionClearFormat(m:BlockModel,index:number,pick:Pick,render:
 // One line of visible inline content has its own owner. A list marker is
 // structure, never part of that line's text range. Keep repeated labels
 // distinct by (proved root, preorder list-item ordinal), not a text search.
-export type InlineRowPick={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;observed?:string}
+export type InlineRowPick={index:number;item:number;cell?:{row:number;column:number};path?:number[];start:number;end:number;observed?:string;observedLF?:string}
 export type RowAction='bold'|'italic'|'strike'|'clear'
-type Row={node:AstJsonObject;from:number;to:number;tree:ClearNode[];visible:string;prefix:AstJsonObject[];slot:number;kind:'paragraph'|'heading'|'list'|'cell'|'quote';cell?:{row:number;column:number;alignment:string};path?:number[]}
+type Row={node:AstJsonObject;from:number;to:number;tree:ClearNode[];visible:string;prefix:AstJsonObject[];slot:number;kind:'paragraph'|'heading'|'list'|'cell'|'quote';cell?:{row:number;column:number;alignment:string};path?:number[];continuation?:{segments:Row[];breaks:AstJsonObject[]}}
 type RowPart={row:Row;a:number;b:number;index:number;item:number}
 const rowMarker={bold:'**',italic:'*',strike:'~~'}
 const rowKind={bold:'NodeStrong',italic:'NodeEmphasis',strike:'NodeStrikethrough'}
 const rowCache=new WeakMap<BlockModel,Map<number,ReturnType<typeof makeRows>>>()
-function labelRows(m:BlockModel,index:number){
- let cache=rowCache.get(m)
- if(!cache){cache=new Map();rowCache.set(m,cache)}
- if(!cache.has(index))cache.set(index,makeRows(m,index))
+const continuationCache=new WeakMap<BlockModel,Map<number,ReturnType<typeof makeRows>>>()
+// The opt-in cache cannot widen structural operators or the existing
+// one-line path. Future paragraph ordinals/hard-break proofs can be added
+// to this owner separately without confusing physical lines with LI slots.
+function labelRows(m:BlockModel,index:number,continuations=false){
+ const store=continuations?continuationCache:rowCache
+ let cache=store.get(m)
+ if(!cache){cache=new Map();store.set(m,cache)}
+ if(!cache.has(index))cache.set(index,makeRows(m,index,continuations))
  return cache.get(index)
 }
-function makeRows(m:BlockModel,index:number):(Row|undefined)[]|undefined{
+function splitSoftParagraph(node:AstJsonObject):{segments:AstJsonObject[];breaks:AstJsonObject[]}|undefined{
+ const segments:AstJsonObject[]=[],breaks:AstJsonObject[]=[]
+ let content:AstJsonObject[]=[]
+ const push=()=>{if(!content.length)return false;segments.push({Type:'NodeParagraph',Children:content});content=[];return true}
+ for(const child of kids(node)){
+  if(child.Type==='NodeSoftBreak'){
+   if(child.Data!=='\n'||!push())return
+   breaks.push(child)
+  }else content.push(child)
+ }
+ return push()&&segments.length===breaks.length+1?{segments,breaks}:undefined
+}
+function makeRows(m:BlockModel,index:number,continuations=false):(Row|undefined)[]|undefined{
  const block=m.blocks[index],root=blockWitnesses(m)?.[index]
  if(!block||!root||block.protected)return
  const raw=m.source.slice(block.start,block.end)
@@ -546,8 +563,37 @@ function makeRows(m:BlockModel,index:number):(Row|undefined)[]|undefined{
    if(ct[0]?.Type!=='NodeParagraph'||ct.slice(1).some(n=>n.Type!=='NodeList')||
       raw.slice(previousEnd,row.start).trim()!==''){complete=false;return}
    const lf=raw.indexOf('\n',row.start),stop=Math.min(lf<0?row.end:lf,row.end),end=stop-(raw[stop-1]==='\r'?1:0)
-   rows.push(label(ct[0],block.start+row.start+row.indent+row.marker.length+row.pad.length,block.start+end,'list',rows.length))
-   previousEnd=end
+   const width=row.indent+row.marker.length+row.pad.length,from=row.start+width
+   const soft=continuations&&kids(ct[0]).some(n=>n.Type==='NodeSoftBreak')?splitSoftParagraph(ct[0]):undefined
+   if(soft){
+    // Only canonical, explicit LF continuations. The physical segment
+    // source spelling, exact indentation and break node all own proof.
+    // A mark which crosses a LF cannot be split by clearNode, and is refused.
+    if(raw.includes('\r')||Number((group.node.ListData as {Typ?:number})?.Typ??0)===3||
+       kids(ct[0]).some(n=>n.Type==='NodeTaskListItemMarker')||raw.includes('<!-- localmd:ol:')||
+       soft.segments.length>128){complete=false;return}
+    const segments:Row[]=[]
+    let a=from,z=end
+    for(let i=0;i<soft.segments.length;i++){
+     if(i){
+      if(raw[z]!=='\n'||raw.slice(z+1,z+1+width)!==' '.repeat(width)){complete=false;return}
+      a=z+1+width
+      const lf=raw.indexOf('\n',a)
+      z=Math.min(lf<0?row.end:lf,row.end)
+     }
+     if(a>=z||raw[a]===' '||raw[z-1]===' '){complete=false;return}
+     const v=label(soft.segments[i],block.start+a,block.start+z,'list',rows.length)
+     if(!v||!v.visible.length){complete=false;return}
+     segments.push(v)
+    }
+    rows.push({node:ct[0],from:block.start+from,to:block.start+z,tree:segments.flatMap(v=>v.tree),
+      visible:segments.map(v=>v.visible).join(''),prefix:[],kind:'list',slot:rows.length,
+      continuation:{segments,breaks:soft.breaks}})
+    previousEnd=z
+   }else{
+    rows.push(label(ct[0],block.start+from,block.start+end,'list',rows.length))
+    previousEnd=end
+   }
    row.children.forEach(walk)
   }
  }
@@ -599,15 +645,51 @@ function exactRowSelection(xs:ClearNode[],a:number,b:number,base=0):boolean{
  return true
 }
 const preparedOwner=new WeakMap<RowPart[],BlockModel>()
+const preparedContinuations=new WeakSet<RowPart[]>()
+function sliceRowSource(r:Row,start:number,end:number){
+ const rows=r.continuation?.segments??[r]
+ let visible=0,first:number|undefined,last:number|undefined
+ // Never guess which side of an invisible continuation separator was
+ // selected in source mode. Its interior is not a text endpoint.
+ if(r.continuation)for(let i=1;i<rows.length;i++)if(
+   start>rows[i-1].to&&start<rows[i].from||end>rows[i-1].to&&end<rows[i].from)return
+ for(const part of rows){
+  const a=Math.max(start,part.from),b=Math.min(end,part.to)
+  if(a<b){
+   if(!exactRowSelection(part.tree,a-part.from,b-part.from))return
+   const range=clearOffsets(part.tree,a-part.from,b-part.from)
+   if(!range||!glyphBoundary(part.visible,range.start)||!glyphBoundary(part.visible,range.end))return
+   first??=visible+range.start;last=visible+range.end
+  }
+  visible+=part.visible.length
+ }
+ return first===undefined||last===undefined?undefined:{start:first,end:last}
+}
+// Keep a paragraph owner for exact whole-document structure verification, but
+// edit physical segments separately so no Markdown delimiter absorbs its LF.
+function physicalParts(parts:RowPart[]):RowPart[]{
+ if(!preparedContinuations.has(parts))return parts
+ const out:RowPart[]=[]
+ for(const p of parts){
+  if(!p.row.continuation){out.push(p);continue}
+  let at=0
+  for(const row of p.row.continuation.segments){
+   const a=Math.max(0,p.a-at),b=Math.min(row.visible.length,p.b-at)
+   if(a<b)out.push({...p,row,a,b})
+   at+=row.visible.length
+  }
+ }
+ return out
+}
 // Bounded, complete half-open coverage. A DOM collector cannot prove safety
 // merely by identifying the first and last labels or by matching their text.
-export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,aliasObserved?:(raw:string,observed:string)=>boolean,skippedCodeRoots?:ReadonlySet<number>):RowPart[]|undefined{
+export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,aliasObserved?:(raw:string,observed:string)=>boolean,skippedCodeRoots?:ReadonlySet<number>,continuations=false):RowPart[]|undefined{
  const parts:RowPart[]=[],skipped:number[]=[]
  const validFence=(i:number)=>Number.isSafeInteger(i)&&!m.blocks[i]?.protected&&m.blocks[i]?.type==='NodeCodeBlock'&&blockWitnesses(m)?.[i]?.Type==='NodeCodeBlock'
  if(Array.isArray(selection)){
   if(!selection.length||selection.length>128)return
   for(const p of selection){
-   const rows=labelRows(m,p.index)
+   const rows=labelRows(m,p.index,continuations)
    const aligns=p.cell?blockWitnesses(m)?.[p.index]?.TableAligns:undefined
    const rc=p.cell
    if(rc&&(!Array.isArray(aligns)||!Number.isSafeInteger(rc.row)||rc.row<0||
@@ -617,6 +699,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
    if(rc&&(r?.cell?.row!==rc.row||r.cell.column!==rc.column))return
    if(!Number.isSafeInteger(p.index)||!Number.isSafeInteger(p.item)||!r||
     (r.kind==='cell')!==!!p.cell||(r.kind==='quote')!==!!p.path||(r.kind==='list'?p.item!==r.slot:p.item!==-1)||
+    (r.continuation&&p.observedLF!==r.continuation.segments.map(x=>x.visible).join('\n'))||
     (p.observed!==r.visible&&!(typeof p.observed==='string'&&p.observed.length===r.visible.length&&aliasObserved?.(r.visible,p.observed)))||!Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||
     p.start<0||p.end>r.visible.length||p.start>=p.end||
     !glyphBoundary(r.visible,p.start)||!glyphBoundary(r.visible,p.end)||
@@ -628,7 +711,7 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   let at=0
   for(let i=first.index;i<=last.index;i++){
    if(skippedCodeRoots?.has(i))continue // exactly one witnessed complete intervening fence
-   const rows=labelRows(m,i);if(!rows)return
+   const rows=labelRows(m,i,continuations);if(!rows)return
    for(let j=i===first.index?first.row.slot:0;j<=(i===last.index?last.row.slot:rows.length-1);j++){
     const row=rows[j];if(!row)return
     if(!row.visible.length)continue
@@ -645,14 +728,14 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   for(const block of m.blocks){
    if(block.start>=end||block.end<=start)continue
    if(validFence(block.index)&&start<block.start&&block.end<end){skipped.push(block.index);continue}
-   const rows=labelRows(m,block.index)
+   const rows=labelRows(m,block.index,continuations)
    if(!rows||rows.some(r=>!r))return
    for(const r of rows){
     if(!r)return
     const a=Math.max(start,r.from),b=Math.min(end,r.to)
     if(a>=b)continue
-    if(!exactRowSelection(r.tree,a-r.from,b-r.from))return
-    const visible=clearOffsets(r.tree,a-r.from,b-r.from)
+    if(!r.continuation&&!exactRowSelection(r.tree,a-r.from,b-r.from))return
+    const visible=r.continuation?sliceRowSource(r,a,b):clearOffsets(r.tree,a-r.from,b-r.from)
     // Visible coverage may legitimately skip only a proved structural gap,
     // never a non-empty slice of inline syntax (e.g. half of a delimiter).
     if(!visible)return
@@ -663,6 +746,11 @@ export function prepareInlineRows(m:BlockModel,selection:InlineRowPick[]|Pick,al
   }
  }
  if(!parts.length||skipped.some(i=>i<=parts[0].index||i>=parts.at(-1)!.index))return
+ if(continuations){
+  if(!parts.some(p=>p.row.continuation)||parts.at(-1)!.row.to-parts[0].row.from>16384)return
+  preparedContinuations.add(parts)
+  if(physicalParts(parts).length>128)return
+ }
  preparedOwner.set(parts,m);return parts
 }
 function stripMark(nodes:ClearNode[],kind:string):ClearNode[]{
@@ -710,6 +798,7 @@ export function structuralRowSourceRange(m:BlockModel,p:InlineRowPick):Pick|unde
 // separately; start and end here are ordered UTF-16 offsets in new source.
 export function rowSelectionAfter(plan:Edit,pick?:Pick):Pick|undefined{
  const proof=offsetsAfter.get(plan);if(!proof)return
+ if(!pick&&(proof.first.row.continuation||proof.last.row.continuation))return
  const range=pick??{start:proof.first.row.from+rawOffset(proof.first.row.tree,proof.first.a,false),
    end:proof.last.row.from+rawOffset(proof.last.row.tree,proof.last.b,true)}
  if(range.start<0||range.end>plan.baseText.length||range.end<=range.start)return
@@ -742,10 +831,10 @@ function signatureFor(row:Row){
  const sig=clearSignature(row.tree);signatures.set(row,sig);return sig
 }
 export function rowFormattingComplete(parts:RowPart[]){
- return preparedOwner.has(parts)&&parts.length>0&&parts.every(p=>p.a===0&&p.b===p.row.visible.length)
+ return preparedOwner.has(parts)&&!preparedContinuations.has(parts)&&parts.length>0&&parts.every(p=>p.a===0&&p.b===p.row.visible.length)
 }
 export function rowFormattingSelectedRows(parts:RowPart[]){
- return preparedOwner.has(parts)?parts.map(p=>({index:p.index,item:p.item,cell:p.row.cell&&{row:p.row.cell.row,column:p.row.cell.column},path:p.row.path,start:p.a,end:p.b,complete:p.a===0&&p.b===p.row.visible.length})):undefined
+ return preparedOwner.has(parts)&&!preparedContinuations.has(parts)?parts.map(p=>({index:p.index,item:p.item,cell:p.row.cell&&{row:p.row.cell.row,column:p.row.cell.column},path:p.row.path,start:p.a,end:p.b,complete:p.a===0&&p.b===p.row.visible.length})):undefined
 }
 const codeMark=(m:string)=>m.startsWith('NodeCodeSpan:')
 const strikeMark=(m:string)=>m.startsWith('NodeStrikethrough:')
@@ -791,10 +880,10 @@ function eligible(p:RowPart,parts:RowPart[],action:RowAction){
  return ranges
 }
 export function rowFormattingHasTarget(parts:RowPart[],action:RowAction){
- return preparedOwner.has(parts)&&parts.some(p=>eligible(p,parts,action).length>0)
+ return preparedOwner.has(parts)&&!(action==='clear'&&preparedContinuations.has(parts))&&physicalParts(parts).some(p=>eligible(p,parts,action).length>0)
 }
 export function rowFormattingNoop(parts:RowPart[],action:RowAction){
- return action==='clear'&&preparedOwner.has(parts)&&parts.length>0&&
+ return action==='clear'&&preparedOwner.has(parts)&&!preparedContinuations.has(parts)&&parts.length>0&&
   parts.every(p=>eligible(p,parts,action).every(({a,b})=>signatureFor(p.row).slice(a,b).every(v=>!v.marks.some(m=>canClearMark(v.marks,m)))))
 }
 // Maintain wrapper identity, preserving each link's exact destination and
@@ -903,7 +992,7 @@ function trimmed(p:RowPart){
 export function rowFormattingPressed(parts:RowPart[],action:Exclude<RowAction,'clear'>){
  const kind=rowKind[action]
  let count=0
- for(const p of parts){
+ for(const p of physicalParts(parts)){
   const s=signatureFor(p.row)
   for(const {a,b} of eligible(p,parts,action)){
    count+=b-a;if(!allTarget(s,a,b,kind))return false
@@ -914,7 +1003,7 @@ export function rowFormattingPressed(parts:RowPart[],action:Exclude<RowAction,'c
 type MarkVariant=0|1|2|3
 const fallbackPlans=new WeakMap<RowPart[],Map<RowAction,MarkVariant>>()
 export function planRowFormatting(m:BlockModel,parts:RowPart[],action:RowAction,render:RenderAstJson,preview=false):Edit|undefined{
- if(preparedOwner.get(parts)!==m)return
+ if(preparedOwner.get(parts)!==m||action==='clear'&&preparedContinuations.has(parts))return
  const cached=fallbackPlans.get(parts)?.get(action)
  if(cached!==undefined)return rowFormattingCandidate(m,parts,action,render,preview,cached)
  const first=rowFormattingCandidate(m,parts,action,render,preview,0)
@@ -922,18 +1011,18 @@ export function planRowFormatting(m:BlockModel,parts:RowPart[],action:RowAction,
  // Preserve the previously supported outer-strike clear when splitting a
  // shared emphasis wrapper cannot be proved without changing outside bytes.
  if(action==='clear'){
-  if(!parts.some(p=>rowOpaque(p.row).code&&signatureFor(p.row).slice(p.a,p.b).some(v=>v.marks.some(codeMark)&&v.marks.some(strikeMark))))return
+  if(!physicalParts(parts).some(p=>rowOpaque(p.row).code&&signatureFor(p.row).slice(p.a,p.b).some(v=>v.marks.some(codeMark)&&v.marks.some(strikeMark))))return
   const next=rowFormattingCandidate(m,parts,action,render,preview,3)
   if(next&&preview){let map=fallbackPlans.get(parts);if(!map){map=new Map;fallbackPlans.set(parts,map)}map.set(action,3)}
   return next
  }
- if(!parts.some(p=>signatureFor(p.row).some(v=>v.marks.length)))return first
+ if(!physicalParts(parts).some(p=>signatureFor(p.row).some(v=>v.marks.length)))return first
  // Ordinary marked rows retain one bounded fallback; a selected ordinary
  // run next to preserved code inside an existing strike can make Lute read
  // asterisk+terminal punctuation as literal. Only that proven context may
  // also try the equivalent underscore spelling for the NEW B/I mark.
  const variants:MarkVariant[]=[1]
- if((action==='bold'||action==='italic')&&parts.some(p=>rowOpaque(p.row).code&&
+ if((action==='bold'||action==='italic')&&physicalParts(parts).some(p=>rowOpaque(p.row).code&&
   signatureFor(p.row).slice(p.a,p.b).some(v=>v.marks.some(strikeMark)&&!v.marks.some(codeMark))))variants.push(2)
  for(const variant of variants){
   const next=rowFormattingCandidate(m,parts,action,render,preview,variant)
@@ -948,7 +1037,7 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  const normal=(marks:string[])=>marks.slice().sort()
  const kind=action==='clear'?'':rowKind[action],baseMarker=action==='clear'?'':rowMarker[action]
  const clearable=(marks:string[],mark:string)=>variant===3&&marks.some(codeMark)?strikeMark(mark):canClearMark(marks,mark)
- const spans=parts.map(p=>({...p,sig:signatureFor(p.row),ranges:eligible(p,parts,action)})).filter(p=>p.ranges.length)
+ const spans=physicalParts(parts).map(p=>({...p,sig:signatureFor(p.row),ranges:eligible(p,parts,action)})).filter(p=>p.ranges.length)
  if(!spans.length||spans.some(p=>p.ranges.some(({a,b})=>!glyphBoundary(p.row.visible,a)||!glyphBoundary(p.row.visible,b))))return
  const remove=action!=='clear'&&spans.every(p=>p.ranges.every(({a,b})=>allTarget(p.sig,a,b,kind)))
  const changes=new Map<AstJsonObject,VerifiedChange>()
@@ -997,7 +1086,18 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
   }
  }
  const shell=(n:AstJsonObject)=>({...n,Children:null})
+ const multiline=new Map<AstJsonObject,Row>()
+ for(const p of parts)if(p.row.continuation)multiline.set(p.row.node,p.row)
  function valid(before:AstJsonObject,after:AstJsonObject):boolean{
+  const owner=multiline.get(before)?.continuation
+  if(owner){
+   if(!equal(shell(before),shell(after)))return false
+   const actual=splitSoftParagraph(after)
+   if(!actual||!equal(owner.breaks,actual.breaks)||owner.segments.length!==actual.segments.length)return false
+   // Only changed physical segments may differ; exact unselected segment
+   // AST and every paragraph/list ancestor remain part of the full proof.
+   return owner.segments.every((row,i)=>valid(row.node,actual.segments[i]))
+  }
   const diff=changes.get(before)
   if(diff){
    const p=diff.row.prefix
@@ -1016,6 +1116,17 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
  // heading; a slotted table cell retains alignment and header/body context.
  // Homogeneous list previews keep the existing compact one-parse budget.
  if(preview){
+  if(preparedContinuations.has(parts)){
+   // One bounded actual root window rather than a synthetic single-line
+   // LI: the original marker widths, nested groups and LF seams matter.
+   // This is capability-only; the click still verifies the entire AST.
+   const first=parts[0].index,last=parts.at(-1)!.index,start=m.blocks[first].start,stop=m.blocks[last].end
+   if(stop-start>16384)return
+   const local=m.source.slice(start,edit.start)+edit.replacement+m.source.slice(edit.end,stop)
+   const roots=readBlockNodes(local,m.revision,render)
+   if(roots?.length===last-first+1&&roots.every((n,i)=>valid(base[first+i],n)))return edit
+   return
+  }
   if(rows.every(c=>c.row.kind==='list')){
    const roots=readBlockNodes(rows.map(c=>'- '+(c.row.prefix[0]?.Data??'')+c.raw).join('\n'),m.revision,render)
    if(!roots||roots.some(r=>r.Type!=='NodeList'))return
@@ -1060,7 +1171,7 @@ function rowFormattingCandidate(m:BlockModel,parts:RowPart[],action:RowAction,re
 // Removing a whole, otherwise plain leaf list row can also mean removing
 // its list format. Never promote a task checkbox, parent or unselected child.
 export function planPlainListExit(m:BlockModel,parts:RowPart[],render:RenderAstJson,preview=false):Edit|undefined{
- if(parts.length!==1)return
+ if(parts.length!==1||preparedContinuations.has(parts))return
  const {row,a,b,item,index}=parts[0],base=blockWitnesses(m),block=m.blocks[index]
  if(!base||a!==0||b!==row.visible.length||row.prefix.length||row.tree.some(n=>n.mark)||item<0)return
  const raw=m.source.slice(block.start,block.end),group=mapListSource(base[index],raw,true)
