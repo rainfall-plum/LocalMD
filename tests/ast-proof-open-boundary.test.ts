@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module'
 import {beforeAll,describe,expect,it} from 'vitest'
-import {BLOCK_LIMITS,buildBlockModel,type BlockModel} from '../editor/block-model'
+import {BLOCK_LIMITS,buildBlockModel,isManagedBlock,type BlockModel} from '../editor/block-model'
 import type {RenderAstJson} from '../editor/ast-view'
 
 const require=createRequire(import.meta.url)
@@ -114,4 +114,15 @@ describe('bounded alternate root boundary marker (actual pinned Lute)',()=>{
       expect(observe(source).result.ok).toBe(false)
     }
   })
+})
+
+it('distinguishes genuine managed scopes from structural protection for source-native words',()=>{
+ const source='<!-- localmd:toc:start -->\n\nAlpha\n\n<!-- localmd:toc:end -->\n\nAlpha `lmd:toggle` Bravo'
+ const model=modelOf(observe(source).result)
+ const real=model.blocks.find(b=>model.source.slice(b.start,b.end)==='Alpha')!
+ const literal=model.blocks.at(-1)!
+ expect(real.protected).toBe(true);expect(isManagedBlock(model,real.index)).toBe(true)
+ expect(literal.protected).toBe(true);expect(isManagedBlock(model,literal.index)).toBe(false)
+ const directory=modelOf(observe('<!-- localmd:directory-index-v1 -->\n\nIndex').result)
+ expect(directory.blocks.every(b=>isManagedBlock(directory,b.index))).toBe(true)
 })

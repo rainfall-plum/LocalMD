@@ -140,6 +140,10 @@ const escapedInline=escapeTick+'today='+escapeSlash+escapeTick+'date +%F'+escape
 const escapedVisible='today='+escapeSlash+'date +%F'+escapeTick+' tail'
 const escapeRows=['Alpha',escapedInline,'Bravo']
 const cases=[
+ partial('proof-open-managed-outside-word','<!-- localmd:toc:start -->\n\nAlpha\n\n<!-- localmd:toc:end -->\n\nBravo','<!-- localmd:toc:start -->\n\nAlpha\n\n<!-- localmd:toc:end -->\n\n**Bravo**',{first:'Bravo',a:0,z:5,via:'key'}),
+
+ partial('proof-open-literal-fold-word','Alpha `lmd:toggle` Bravo','**Alpha** `lmd:toggle` Bravo',{first:'Alpha',a:0,z:5,via:'key'}),
+
  partial('proof-open-soft-paragraph-bold','Alpha\nBeta\n\nBravo','A**lpha**\n**Beta**\n\n**Brav**o',{last:'Bravo',selected:'lphaBetaBrav',back:true,repeat:true}),
  partial('proof-open-soft-quote-italic','> Alpha\n> Beta\n\nBravo','> A*lpha*\n> *Beta*\n\n*Brav*o',{cmd:'italic',last:'Bravo',selected:'lphaBetaBrav',via:'top',repeat:true}),
  partial('proof-open-soft-paragraph-strike','Alpha\nBeta\n\nBravo','A~~lpha~~\n~~Beta~~\n\n~~Brav~~o',{cmd:'strike',last:'Bravo',selected:'lphaBetaBrav',via:'key',back:true,repeat:true}),

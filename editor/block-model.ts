@@ -15,6 +15,9 @@ export const BLOCK_LIMITS=Object.freeze({source:AST_VIEW_LIMITS.maxSourceLength,
 // Own the witnesses: callers may retain a model for selection, but cannot
 // manufacture one by splicing ranges together or mutating cached children.
 const witnesses=new WeakMap<BlockModel,readonly AstJsonObject[]>()
+// Distinguish actual managed regions from other structural protection.
+const managedRootOrdinals=new WeakMap<BlockModel,ReadonlySet<number>>()
+export const isManagedBlock=(model:BlockModel,index:number)=>managedRootOrdinals.get(model)?.has(index)===true
 // A successful model carries its actual proof strength, not the caller's
 // preference. A short literal-only proof cannot satisfy a strict command.
 const strictWitness=new WeakSet<BlockModel>()
@@ -298,12 +301,14 @@ function buildModel(source:string,revision:number,render:RenderAstJson,exactPara
     }
   }
   let toc=false,broken=false
+  const managedOrdinals=new Set<number>()
   const blocks=slices.map((s,j)=>{
     const raw=source.slice(s.start,s.end),type=String(nodes[j].Type)
     const opens=type==='NodeHTMLBlock'&&/<!--\s*localmd:toc:start\s*-->/.test(raw)
     const closes=type==='NodeHTMLBlock'&&/<!--\s*localmd:toc:end\s*-->/.test(raw)
     if(opens&&toc||closes&&!toc&&!opens)broken=true
     if(opens)toc=true
+    if(managed||toc||s.start<preambleEnd)managedOrdinals.add(j)
     const styled=verifiedOrderedStyles(nodes[j],raw)
     const inspected=styled?raw.replace(/<!-- localmd:ol:[1ai] -->/g,''):raw
     const hardProtected=managed||toc||s.start<preambleEnd||!eligible.has(type)||raw.includes('\uFEFF')||
@@ -318,6 +323,7 @@ function buildModel(source:string,revision:number,render:RenderAstJson,exactPara
   if(broken||toc)return fail('unbalancedManagedRegion')
   const model=Object.freeze({source,revision,blocks:Object.freeze(blocks)})
   witnesses.set(model,Object.freeze(nodes))
+  managedRootOrdinals.set(model,managedOrdinals)
   if(slices.length<=1||!literalSpans)strictWitness.add(model)
   return {ok:true,model}
 }

@@ -1,7 +1,7 @@
 // Floating selection UI is a separate, ephemeral view. The settled gesture
 // uses one cached source model; extended type choices are proved on demand.
 // Browser context menus and native ClipboardEvent handling are untouched.
-import {buildBlockModel,blockWitnesses,readBlockNodes,sameBlockAst,BLOCK_LIMITS,type BlockModel} from './block-model'
+import {buildBlockModel,blockWitnesses,readBlockNodes,sameBlockAst,BLOCK_LIMITS,isManagedBlock,type BlockModel} from './block-model'
 import {describeWindow,selectionPlanningWindow,type SelectionWindow} from './selection-planning-window'
 import {provedPlainWindow,rebasePlainPlan,plainPlanWithinSourceBudget,type PlainWindow} from './selection-plain-window'
 import {sourceInlineUnitAllowed} from './selection-inline-unit'
@@ -1494,7 +1494,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
   const b=model.blocks.find(b=>b.start<=s.start&&s.end<=b.end)
   if(!b||!['NodeParagraph','NodeBlockquote'].includes(b.type))return 'prove'
   // The literal-word fallback may not override the source owner's protection.
-  if(b.protected)return 'refuse'
+  if(isManagedBlock(model,b.index))return 'refuse'
   const raw=s.value.slice(b.start,b.end),chosen=s.value.slice(s.start,s.end)
   if(/[\r\n]/.test(chosen))return 'prove'
   if(route==='native'&&!b.protected&&b.type==='NodeParagraph'&&!/[\r\n*~_\\\x60\[\]<>]/.test(raw))return 'native'
