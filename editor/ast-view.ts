@@ -153,7 +153,7 @@ export class AstViewCache {
     const entry=this.entry
     if(entry?.result?.kind==='ready'&&exact(entry.snapshot,snapshot))return entry.result.view
   }
-  resolve(snapshot:AstSourceSnapshot,render:RenderAstJson):AstViewResult {
+  resolve(snapshot:AstSourceSnapshot,render:RenderAstJson,retryParserFailure=false):AstViewResult {
     if(!validSnapshot(snapshot)){this.invalidate();return fail('invalidSnapshot')}
     if(snapshot.dirty){this.invalidate();return fail('dirty')}
     const previous=this.entry
@@ -168,7 +168,15 @@ export class AstViewCache {
         this.entry={snapshot:previous.snapshot,result}
         return result
       }
-      if(sameRevision(previous.snapshot,snapshot))return previous.result??fail('reentrant')
+      if(sameRevision(previous.snapshot,snapshot)){
+        // Block controls formerly retried failed parser observations on every
+        // fresh gesture. Share successful views without changing that policy.
+        // Reentrant or revision-contract failures are never retried here.
+        const prior=previous.result
+        if(!retryParserFailure||!prior||prior.kind==='ready'||
+          !['renderFailed','jsonBudget','invalidJson','invalidAst','nodeBudget','depthBudget','valueBudget'].includes(prior.reason))
+          return prior??fail('reentrant')
+      }
     }
     // Drop the old view even when the new parser invocation fails. A failed
     // result is cached for the exact snapshot; explicit invalidate may retry.

@@ -1,6 +1,6 @@
 // Revision-local UTF-16 coordinates in the canonical Markdown, NOT DOM
 // offsets or persistent IDs. Never rebuild this index on keydown/dragover.
-import {AST_VIEW_LIMITS,AstViewCache,type AstJsonObject,type RenderAstJson} from './ast-view'
+import {AST_VIEW_LIMITS,AstViewCache,type AstJsonObject,type AstSourceSnapshot,type RenderAstJson} from './ast-view'
 
 export interface BlockSpan {
   readonly index:number; readonly start:number; readonly end:number
@@ -185,11 +185,24 @@ function exactParagraphSpelling(node:AstJsonObject,source:string){
  }
  return (node.Children as AstJsonObject[]).every(walk)&&raw===source
 }
-export function buildBlockModel(source:string,revision:number,render:RenderAstJson,exactParagraphs=false):{ok:true;model:BlockModel}|BlockFailure{
+type BlockResult={ok:true;model:BlockModel}|BlockFailure
+export function buildBlockModel(source:string,revision:number,render:RenderAstJson,exactParagraphs=false):BlockResult{
+  return buildModel(source,revision,render,exactParagraphs,()=>readBlockNodes(source,revision,render))
+}
+// Only the current document owner may call this with a settled source
+// snapshot and its own cache. Synthetic probes/candidates use buildBlockModel.
+// The private constructor still proves source ranges independently.
+export function buildCurrentBlockModel(snapshot:AstSourceSnapshot,cache:AstViewCache,render:RenderAstJson,exactParagraphs=false):BlockResult{
+  return buildModel(snapshot.source,snapshot.sourceRevision,render,exactParagraphs,()=>{
+    const result=cache.resolve(snapshot,render,true)
+    return result.kind==='ready'?result.view.root.children.map(n=>n.raw):undefined
+  })
+}
+function buildModel(source:string,revision:number,render:RenderAstJson,exactParagraphs:boolean,roots:()=>readonly AstJsonObject[]|undefined):BlockResult{
   if(!Number.isSafeInteger(revision)||revision<0||typeof source!=='string')return fail('invalidSnapshot')
   const budget=blockParseBudget(source);if(budget)return fail(budget)
   if(/\r(?!\n)|\0/.test(source))return fail('unsupportedSource')
-  const nodes=readBlockNodes(source,revision,render)
+  const nodes=roots()
   if(!nodes)return fail('astUnavailable')
   if(nodes.length>BLOCK_LIMITS.blocks)return fail('blockBudget')
   const slices=propose(source,nodes)

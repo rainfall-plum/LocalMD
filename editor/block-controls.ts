@@ -1,6 +1,6 @@
 // UI lives outside the editable pane. A row number is scoped to one exact
 // source/permission snapshot, never a permanent document or DOM node ID.
-import {buildBlockModel,type BlockModel} from './block-model'
+import type {BlockFailure,BlockModel} from './block-model'
 import {createBlockDragGhost} from './block-drag-ghost'
 import {canPreviewListItemTransfer,planListItemMove,planListItemTransfer} from './list-item-move'
 import {planBlockTransaction} from './block-transaction'
@@ -17,6 +17,7 @@ export type InlineSelectionProof={
 export type BlockControlsOwner={
   current:()=>boolean; visible:()=>boolean; sample:()=>Owner|undefined
   pane:()=>HTMLElement|undefined
+  model:(owner:Owner,exactParagraphs:boolean)=>{ok:true;model:BlockModel}|BlockFailure
   index:(node:Element,model:BlockModel)=>number|undefined
   apply:(owner:Owner,plan:Plan,scope?:'selected-content'|'selected-fold'|InlineSelectionProof)=>boolean
   notice:(text:string)=>void
@@ -64,7 +65,7 @@ export function installBlockControls(root:HTMLElement,host:BlockControlsOwner){
     const next=active()?host.sample():undefined
     if(!next){reset();return}
     if(owner&&model&&same(owner,next))return true
-    const parsed=buildBlockModel(next.source,next.revision,next.render)
+    const parsed=host.model(next,false)
     if(!parsed.ok){host.notice(parsed.reason.toLowerCase().includes('budget')?'文档超出块操作处理范围，仍可正常编辑。':'当前文档无法安全分块，原文未修改。');reset();return}
     owner=next;model=parsed.model;return true
   }

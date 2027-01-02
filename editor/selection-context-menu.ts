@@ -950,7 +950,7 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    // host.index requires equal root counts and a valid block model has at
    // most BLOCK_LIMITS.blocks. Don't pay a full parse to discover the
    // guaranteed rich-selection mapping failure; native text tools remain.
-   const tested='range' in s&&s.pane.childElementCount>BLOCK_LIMITS.blocks?undefined:buildBlockModel(live.source,live.revision,live.render,true)
+   const tested='range' in s&&s.pane.childElementCount>BLOCK_LIMITS.blocks?undefined:host.model(live,true)
    cache={live,model:tested?.ok?tested.model:undefined}
   }
   return cache

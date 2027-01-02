@@ -1,5 +1,6 @@
 import {installTableWidths,type WidthAnchor} from './table-column-widths'
 import {installBlockControls,type BlockControlsOwner} from './block-controls'
+import {buildCurrentBlockModel} from './block-model'
 import {installSelectionToolbar} from './selection-context-menu'
 import {selectionIcon,type SelectionIcon} from './selection-icons'
 import {proveReferenceGap,restoreReferenceGap,type ReferenceGap} from './reference-gap'
@@ -132,6 +133,8 @@ let historyRequestId=0
 let allowMarkdownConversion=false
 let historyReplay:{plan:HistoryPlan;requestId:number;epoch:number;mode:Mode;domain:string;prior:string;timer:number;syncing?:boolean}|undefined
 const commandAstCache=new AstViewCache()
+const commandAstSnapshot=():AstSourceSnapshot=>Object.freeze({docId:'editor-iframe',
+  sourceRevision,source,dialect:'vditor4-lute1.7.6/'+mode+'/'+epoch,dirty:false})
 // The iframe is scoped to one document. Never eagerly parse an ordinary input.
 function adoptSource(next:string){
   if(next===source)return
@@ -865,7 +868,7 @@ function runHeadingAction(action:HeadingAction){
   const oldNormalized=flush()
   if(blocked||!editor||oldNormalized===undefined)return
   const current=editor,v=current.vditor, prior=source, commandEpoch=epoch, commandMode=mode
-  const sourceSnapshot:AstSourceSnapshot=Object.freeze({docId:'editor-iframe',sourceRevision,source:prior,dialect:'vditor4-lute1.7.6/'+commandMode+'/'+commandEpoch,dirty:false})
+  const sourceSnapshot=commandAstSnapshot()
   const render=createCommandAstRenderer(commandAstCache,sourceSnapshot,md=>v.lute.RenderJSON(md))
   const stillCurrent=()=>editor===current&&epoch===commandEpoch&&mode===commandMode&&sourceRevision===sourceSnapshot.sourceRevision&&source===prior&&!blocked&&!readOnly&&!reading&&!loading&&!composing
   const snapshot=v.undo as typeof v.undo & {takePending?:(name:string)=>boolean}
@@ -944,6 +947,12 @@ const blockHost:BlockControlsOwner={
       selectionAliasSample={raw:source,view,revision:sourceRevision,epoch,mode,checked:false}
     const v=editor.vditor
     return {source,revision:sourceRevision,epoch,mode,domain:historyAuthority!.domain,pane:v[mode]!.element,render:md=>v.lute.RenderJSON(md)}
+  },
+  model(owner,exactParagraphs){
+    // sample() has already settled the current input. Caller and document
+    // identity checks still own permission; the AST is read-only evidence.
+    if(!nativeOwnerCurrent(owner))return {ok:false,reason:'stale'}
+    return buildCurrentBlockModel(commandAstSnapshot(),commandAstCache,owner.render,exactParagraphs)
   },
   index(node,model){
     if(!editor||mode==='sv'||source!==model.source||sourceRevision!==model.revision)return
