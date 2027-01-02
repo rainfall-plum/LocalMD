@@ -1009,12 +1009,32 @@ function eligible(p:RowPart,parts:RowPart[],action:RowAction){
  push(from,p.b)
  return ranges
 }
+// Extended source witnesses still do not prove whole-owner list removal.
+// Only a genuinely partial editable endpoint can grant the inline Clear
+// level; a missing structural proof is NOT itself proof of a partial range.
+export function rowFormattingPartialClearAllowed(parts:RowPart[]){
+ if(!preparedOwner.has(parts)||preparedNarrowInline.has(parts)||!parts.length||
+    !(preparedContinuations.has(parts)||preparedEscapes.has(parts)))return false
+ const partial=(p:RowPart)=>{
+  const first=p.row.taskBodyStart??0
+  return p.b>first&&(p.a>first||p.b<p.row.visible.length)
+ }
+ if(!partial(parts[0])&&!partial(parts.at(-1)!))return false
+ // Removing an outer mark on code inside a link must not split a protected
+ // link instance. The current mark signature alone cannot prove that case.
+ return !physicalParts(parts).some(p=>rowOpaque(p.row).code&&rowOpaque(p.row).link&&
+  eligible(p,parts,'clear').some(({a,b})=>signatureFor(p.row).slice(a,b).some(v=>
+   v.marks.some(codeMark)&&v.marks.some(m=>m.startsWith('NodeLink:'))&&v.marks.some(codeOuterMark))))
+}
+function inlineClearAllowed(parts:RowPart[]){
+ return !specialParts(parts)||rowFormattingPartialClearAllowed(parts)
+}
 export function rowFormattingHasTarget(parts:RowPart[],action:RowAction){
- return preparedOwner.has(parts)&&!(action==='clear'&&specialParts(parts))&&physicalParts(parts).some(p=>eligible(p,parts,action).length>0)
+ return preparedOwner.has(parts)&&(action!=='clear'||inlineClearAllowed(parts))&&physicalParts(parts).some(p=>eligible(p,parts,action).length>0)
 }
 export function rowFormattingNoop(parts:RowPart[],action:RowAction){
- return action==='clear'&&preparedOwner.has(parts)&&!specialParts(parts)&&parts.length>0&&
-  parts.every(p=>eligible(p,parts,action).every(({a,b})=>signatureFor(p.row).slice(a,b).every(v=>!v.marks.some(m=>canClearMark(v.marks,m)))))
+ return action==='clear'&&preparedOwner.has(parts)&&inlineClearAllowed(parts)&&parts.length>0&&
+  physicalParts(parts).every(p=>eligible(p,parts,action).every(({a,b})=>signatureFor(p.row).slice(a,b).every(v=>!v.marks.some(m=>canClearMark(v.marks,m)))))
 }
 // Maintain wrapper identity, preserving each link's exact destination and
 // each untouched code token. Only the chosen wrapper is changed; identical
@@ -1174,7 +1194,12 @@ function rewriteCompleteStar(row:Row,ranges:{a:number;b:number}[]){
 }
 const fallbackPlans=new WeakMap<RowPart[],Map<RowAction,MarkVariant>>()
 export function planRowFormatting(m:BlockModel,parts:RowPart[],action:RowAction,render:RenderAstJson,preview=false):Edit|undefined{
- if(preparedOwner.get(parts)!==m||action==='clear'&&specialParts(parts))return
+ if(preparedOwner.get(parts)!==m)return
+ // The new partial Clear grants only the complete four-mark semantics.
+ // Never degrade an enhanced multi-row request to the old strike-only
+ // compatibility variant; ordinary existing Clear retains that path.
+ if(action==='clear'&&specialParts(parts))
+  return rowFormattingPartialClearAllowed(parts)?rowFormattingCandidate(m,parts,action,render,preview,0):undefined
  const cached=fallbackPlans.get(parts)?.get(action)
  if(cached!==undefined)return rowFormattingCandidate(m,parts,action,render,preview,cached)
  const first=rowFormattingCandidate(m,parts,action,render,preview,0)

@@ -6,7 +6,7 @@ import {describeWindow,selectionPlanningWindow,type SelectionWindow} from './sel
 import {provedPlainWindow,rebasePlainPlan,plainPlanWithinSourceBudget,type PlainWindow} from './selection-plain-window'
 import {sourceInlineUnitAllowed} from './selection-inline-unit'
 import {mapListSource} from './list-item-move'
-import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,rowFormattingNeedsExactProjection,isMarkdownEscapePunctuation,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,rowFormattingNeedsExactProjection,rowFormattingPartialClearAllowed,isMarkdownEscapePunctuation,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
 import {planSelectionStructuralRules,structuralSelectionAfter,structuralSelectionRequiresWitness} from './selection-structural-rules'
 import type {AstJsonObject} from './ast-view'
 import type {BlockControlsOwner,InlineSelectionProof} from './block-controls'
@@ -1767,7 +1767,12 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
    const proven=legacy&&selectionConversions(model,legacy,live.render,'toolbar','fold').find(c=>c.id==='fold')?.plan
    return proven?{plan:proven}:undefined
   }
-  if(!parts)return
+  if(!parts){
+   const enhanced=state.parts
+   if(!enhanced||!rowFormattingPartialClearAllowed(enhanced))return
+   const inline=preview?state.preview('clear'):planRowFormatting(model,enhanced,'clear',live.render)
+   return inline?{plan:inline,inline:true}:rowFormattingNoop(enhanced,'clear')?{noop:true}:undefined
+  }
   const rows=rowFormattingSelectedRows(parts);if(!rows?.length)return
   const structure=rowFormattingComplete(parts)&&rows.some(p=>p.item>=0)
   const inline=preview?state.preview('clear'):planRowFormatting(model,parts,'clear',live.render)
@@ -1791,7 +1796,8 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
  }
  function previewStructure(state:ReturnType<typeof markState>,live:Owner,saved:NonNullable<typeof cache>,action:StructuralAction){
   const legacy=!state.structuralKey&&action==='fold'&&legacyFoldPick(state,live)
-  const key=state.structuralKey??(action!=='clear'&&JSON.stringify(structuralRows(state)))??(legacy&&'legacy-fold:'+legacy.start+':'+legacy.end)
+  const partialClear=action==='clear'&&state.key&&state.parts&&rowFormattingPartialClearAllowed(state.parts)?'partial-clear:'+state.key:undefined
+  const key=state.structuralKey??partialClear??(action!=='clear'&&JSON.stringify(structuralRows(state)))??(legacy&&'legacy-fold:'+legacy.start+':'+legacy.end)
   if(!key)return
   if(saved.structuralKey!==key){saved.structuralKey=key;saved.structuralPlans=new Map();saved.structuralWindow=undefined;saved.structuralWindowChecked=false}
   const plans=saved.structuralPlans!

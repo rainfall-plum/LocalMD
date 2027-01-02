@@ -140,6 +140,9 @@ const escapedInline=escapeTick+'today='+escapeSlash+escapeTick+'date +%F'+escape
 const escapedVisible='today='+escapeSlash+'date +%F'+escapeTick+' tail'
 const escapeRows=['Alpha',escapedInline,'Bravo']
 const cases=[
+ partial('proof-open-partial-clear-continuation','- **Alpha**\n  Beta\n- Bravo','- **A**lpha\n  Beta\n- Bravo',{cmd:'clear',first:'Alpha',last:'Beta',a:1,z:2,selected:'lphaBe',back:true}),
+ partial('proof-open-partial-clear-escape','- **Alpha** \\*\n- Bravo','- **A**lpha \\*\n- Bravo',{cmd:'clear',last:'Bravo',a:1,z:4,selected:'lpha *Brav',back:true}),
+
  partial('proof-open-task-clear','- [ ] Alpha','Alpha',{cmd:'clear',a:0,z:5,back:true,checkSelection:'Alpha'}),
  partial('proof-open-task-clear-checked','- [X] Alpha','Alpha',{cmd:'clear',a:0,z:5,checkSelection:'Alpha'}),
  partial('proof-open-task-clear-marked','- [ ] **Alpha**','Alpha',{cmd:'clear',a:0,z:5,back:true,checkSelection:'Alpha'}),
