@@ -6,7 +6,7 @@ import {describeWindow,selectionPlanningWindow,type SelectionWindow} from './sel
 import {provedPlainWindow,rebasePlainPlan,type PlainWindow} from './selection-plain-window'
 import {sourceInlineUnitAllowed} from './selection-inline-unit'
 import {mapListSource} from './list-item-move'
-import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,rowFormattingNeedsExactProjection,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
+import {selectionBlockTypes,selectionConversions,selectionClearFormat,clearLeafPlan,clearProbe,prepareInlineRows,planRowFormatting,planPlainListExit,rowSelectionAfter,rowFormattingPressed,rowFormattingNoop,rowFormattingComplete,rowFormattingSelectedRows,rowFormattingNeedsExactProjection,isMarkdownEscapePunctuation,type InlineRowPick,type RowAction,type Pick,type Conversion} from './selection-conversion'
 import {planSelectionStructuralRules,structuralSelectionAfter} from './selection-structural-rules'
 import type {AstJsonObject} from './ast-view'
 import type {BlockControlsOwner,InlineSelectionProof} from './block-controls'
@@ -27,15 +27,34 @@ function elementAtBoundary(host:Element,at:number,end:boolean){
   if(child.nodeType===Node.TEXT_NODE&&child.textContent?.replace(/[\u200b\s]/g,''))return
  }
 }
-function selectedText(r:Range){
+// The pinned WYS renderer exposes the hidden syntax slash as a plain
+// first SPAN; IR additionally tags it as a marker. Neither is a glyph.
+function escapeParts(el:Element){
+ if(!el.matches('span[data-type="backslash"]')||el.childNodes.length!==2)return
+ const [marker,content]=Array.from(el.childNodes)
+ if(!(marker instanceof HTMLSpanElement)||marker.childNodes.length!==1||!(marker.firstChild instanceof Text)||
+    marker.firstChild.data!=='\\'||!(content instanceof Text)||!isMarkdownEscapePunctuation(content.data))return
+ return {marker,content}
+}
+function escapeSyntax(n:Node){
+ const marker=n instanceof Element?n:n.parentElement,el=marker?.parentElement
+ return !!el&&escapeParts(el)?.marker===marker
+}
+function stripEscapeSyntax(copy:DocumentFragment){
+ for(const marker of copy.querySelectorAll('span[data-type="backslash"] > span:first-child'))
+  if(marker.childNodes.length===1&&marker.firstChild instanceof Text&&marker.firstChild.data==='\\')marker.remove()
+}
+function selectedText(r:Range,escapes=false){
  const copy=r.cloneContents()
+ if(escapes)stripEscapeSyntax(copy)
  copy.querySelectorAll('.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable="false"]').forEach(n=>n.remove())
  return (copy.textContent??'').replace(/[\u200b\r\n]/g,'')
 }
 // Exact LF/BR provenance, used only by the extended mark planner, never
 // the native/structural paths. A browser placeholder BR is not a break.
-function breakProjection(r:Range){
+function breakProjection(r:Range,escapes=false){
  const copy=r.cloneContents()
+ if(escapes)stripEscapeSyntax(copy)
  copy.querySelectorAll('.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[contenteditable="false"]').forEach(n=>n.remove())
  const walk=document.createTreeWalker(copy,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT)
  let text='',breaks='',count=0
@@ -51,6 +70,19 @@ function breakProjection(r:Range){
   if(text.length>16384)return
  }
  return {text,breaks}
+}
+// Collect positions from *real* ordered DOM wrappers; never find a matching
+// punctuation occurrence by text. Full source AST validates the same atoms.
+function labelEscapeWitness(label:Element,whole:Range){
+ const positions:{at:number;char:string}[]=[]
+ for(const el of label.querySelectorAll('span[data-type="backslash"]')){
+  if(!whole.intersectsNode(el))continue
+  const pair=escapeParts(el)
+  if(!pair||positions.length>=32)return
+  const before=whole.cloneRange();before.setEndBefore(el)
+  positions.push({at:selectedText(before,true).length,char:pair.content.data})
+ }
+ return positions
 }
 function directHardBreak(br:Element){
  const p=br.parentElement
@@ -362,11 +394,12 @@ function nativeSafe(s:Selected,name:NativeFormat,mode:Owner['mode']){
 // Chromium may leave an endpoint on LI/UL, the next line at offset zero,
 // or an IR marker. For inline commands compare the actual selected visible
 // text nodes; never mistake those structural endpoints for a second label.
-function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element>,hardLists=false){
+function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element>,hardLists=false,escapes=false){
  const r=s.range,common=r.commonAncestorContainer
  const denied='pre,[data-type="code-block"],img,textarea,'+(hardLists?'':'br,')+'hr,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type="html-inline"],[hidden],[contenteditable=false]:not(input[type=checkbox])'
  const protectedAt=(n:Node)=>{const e=parent(n)?.closest(denied);return e&&e!==s.pane&&s.pane.contains(e)}
- if(protectedAt(s.startNode)||protectedAt(s.endNode)||hardLists&&[s.startNode,s.endNode].some(n=>n instanceof Element&&n.matches('br')))return
+ if(protectedAt(s.startNode)||protectedAt(s.endNode)||hardLists&&[s.startNode,s.endNode].some(n=>n instanceof Element&&n.matches('br'))||
+    escapes&&[s.startNode,s.endNode].some(escapeSyntax))return
  const next=(node:Node):Node|null=>{while(node!==common&&node.parentNode){if(node.nextSibling)return node.nextSibling;node=node.parentNode}return null}
  let n:Node|null=s.startNode instanceof Text?s.startNode:s.startNode.childNodes[s.startOffset]??next(s.startNode),steps=0
  const leaves:{node:Text;a:number;b:number}[]=[],accounted:string[]=[]
@@ -385,7 +418,8 @@ function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element
     accounted.push(visible);skipped++;n=next(n);continue
    }
    if(r.intersectsNode(n)&&(n.matches(denied)||hardLists&&n.matches('br')&&!directHardBreak(n)))return
-   if(n.matches('.vditor-ir__marker,input[type=checkbox]')){n=next(n);continue}
+   if(escapes&&r.intersectsNode(n)&&n.matches('span[data-type="backslash"]')&&!escapeParts(n))return
+   if(n.matches('.vditor-ir__marker,input[type=checkbox]')||escapes&&escapeSyntax(n)){n=next(n);continue}
   }else if(n instanceof Text&&r.intersectsNode(n)&&!n.parentElement?.closest(ignoredSelectionText)){
    let a=n===s.startNode?s.startOffset:0,b=n===s.endNode?s.endOffset:n.length
    while(a<b&&/[\u200b\r\n]/.test(n.data[a]))a++
@@ -397,7 +431,7 @@ function inlineRange(s:Extract<Selected,{range:Range}>,skip?:ReadonlySet<Element
  const first=leaves[0],last=leaves.at(-1)
  if(!first||!last)return
  const selected=r.cloneRange();selected.setStart(first.node,first.a);selected.setEnd(last.node,last.b)
- if(skipped!==(skip?.size??0)||accounted.join('').replace(/[\u200b\r\n]/g,'')!==selectedText(r))return
+ if(skipped!==(skip?.size??0)||accounted.join('').replace(/[\u200b\r\n]/g,'')!==selectedText(r,escapes))return
  return {leaves,selection:{...s,range:selected,startNode:first.node,endNode:last.node,startOffset:first.a,endOffset:last.b}}
 }
 
@@ -470,7 +504,7 @@ function labelRange(label:Element){
  }
  return whole
 }
-function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof inlineRange>,m:BlockModel,host:Host,extended=false):InlineRowPick[]|undefined{
+function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof inlineRange>,m:BlockModel,host:Host,extended=false,escapes=false):InlineRowPick[]|undefined{
  if(!hit)return
  const groups:{el:Element;first:typeof hit.leaves[number];last:typeof hit.leaves[number]}[]=[]
  for(const leaf of hit.leaves){
@@ -523,10 +557,14 @@ function richRowPicks(s:Extract<Selected,{range:Range}>,hit:ReturnType<typeof in
   if(whole.comparePoint(first.node,first.a)!==0||whole.comparePoint(last.node,last.b)!==0)return
   const pre=whole.cloneRange();pre.setEnd(first.node,first.a)
   const tail=whole.cloneRange();tail.setEnd(last.node,last.b)
-  pick.observed=selectedText(whole);pick.start=selectedText(pre).length;pick.end=selectedText(tail).length
+  pick.observed=selectedText(whole,escapes);pick.start=selectedText(pre,escapes).length;pick.end=selectedText(tail,escapes).length
+  if(escapes){
+   const atoms=labelEscapeWitness(label,whole);if(!atoms)return
+   pick.observedEscapes=atoms
+  }
   if(extended&&item>=0&&(label.textContent?.includes('\n')||label.querySelector('br'))){
    if(Array.from(label.querySelectorAll('br')).some(n=>whole.intersectsNode(n)&&(!directHardBreak(n)||n.parentElement!==label)))return
-   const lf=breakProjection(whole),startLF=breakProjection(pre),endLF=breakProjection(tail)
+   const lf=breakProjection(whole,escapes),startLF=breakProjection(pre,escapes),endLF=breakProjection(tail,escapes)
    if(!lf||!startLF||!endLF)return
    pick.observedLF=lf.text;pick.observedBreaks=lf.breaks
    pick.startLF=startLF.text.length;pick.endLF=endLF.text.length
@@ -588,24 +626,26 @@ function selectionWitness(s:Selected,picks:InlineRowPick[]|undefined,after:Pick|
   for(const p of [endpoints[0],endpoints[endpoints.length-1]]){
    const root=pane.children[p.index],label=root&&rowLabel(root,p)
    if(!label)return false
+   const escapes=p.observedEscapes!==undefined
    const whole=labelRange(label),leaves:VisibleLeaf[]=[],walk=document.createTreeWalker(label,NodeFilter.SHOW_TEXT)
    let count=0,text=''
    for(let n=walk.nextNode();n;n=walk.nextNode()){
     if(++count>2048)return false
-    if(!(n instanceof Text)||!whole.intersectsNode(n)||n.parentElement?.closest(ignoredSelectionText))continue
+    if(!(n instanceof Text)||!whole.intersectsNode(n)||n.parentElement?.closest(ignoredSelectionText)||escapes&&escapeSyntax(n))continue
     const v=selectionChars(n.data);if(!v)continue
     leaves.push({node:n,start:text.length,end:text.length+v.length});text+=v
    }
    if(text!==p.observed)return false
+   if(escapes&&JSON.stringify(labelEscapeWitness(label,whole))!==JSON.stringify(p.observedEscapes))return false
    if(p.observedLF!==undefined){
     if(Array.from(label.querySelectorAll('br')).some(n=>whole.intersectsNode(n)&&(n.getAttribute('data-lmd-hard-break')!=='1'||n.parentElement!==label)))return false
-    const projection=breakProjection(whole)
+    const projection=breakProjection(whole,escapes)
     if(projection?.text!==p.observedLF||projection.breaks!==p.observedBreaks)return false
    }
    const start=ends.length===0,point=logicalPoint(leaves,start?p.start:p.end,start);if(!point)return false
    if(p.observedLF!==undefined){
     const before=whole.cloneRange();before.setEnd(...point)
-    if(breakProjection(before)?.text.length!==(start?p.startLF:p.endLF))return false
+    if(breakProjection(before,escapes)?.text.length!==(start?p.startLF:p.endLF))return false
    }
    ends.push(point)
   }
@@ -1537,6 +1577,21 @@ export function installSelectionToolbar(root:HTMLElement,host:Host){
     const next=selected&&prepareInlineRows(model,selected,host.exactAliasObserved,skipped?.indices,true)
     if(next&&(!rowFormattingNeedsExactProjection(next)||host.exactInlineProjection(live))){
      parts=next;picks=witnessed // unrelated native link/code routes retain the original adjusted range
+    }
+   }
+  }
+  if(!parts&&exact&&model&&!win){
+   const possible=range&&Array.from(range.pane.children).some(n=>range.range.intersectsNode(n)&&n.querySelector('span[data-type="backslash"]'))||
+    raw&&model.blocks.some(b=>b.start<raw.end&&b.end>raw.start&&model.source.slice(b.start,b.end).includes('\\'))
+   if(possible){
+    // No interpretation of the literal shortcut syntax; only the actual
+    // NodeBackslash glyphs and source bytes may participate in B/I/S.
+    const escapedHit=range?inlineRange(range,skipped?.nodes,host.exactInlineProjection(live),true):undefined
+    for(const extended of [false,true]){
+     const witness=range&&escapedHit?richRowPicks(range,escapedHit,model,indexer,extended,true):undefined
+     const selected=witness??raw
+     const next=selected&&prepareInlineRows(model,selected,host.exactAliasObserved,skipped?.indices,extended,true)
+     if(next&&(!rowFormattingNeedsExactProjection(next)||host.exactInlineProjection(live))){parts=next;picks=witness;break}
     }
    }
   }

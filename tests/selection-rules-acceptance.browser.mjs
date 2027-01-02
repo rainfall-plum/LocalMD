@@ -60,6 +60,7 @@ function readSelection(el){
  if(el instanceof HTMLTextAreaElement)return {text:el.value.slice(el.selectionStart,el.selectionEnd),back:el.selectionDirection==='backward',collapsed:el.selectionStart===el.selectionEnd}
  const s=getSelection();if(!s?.rangeCount)return {text:'',back:false,collapsed:true}
  const r=s.getRangeAt(0),c=r.cloneContents()
+ c.querySelectorAll('span[data-type="backslash"] > span:first-child').forEach(n=>{if(n.textContent===String.fromCharCode(92))n.remove()})
  c.querySelectorAll('.vditor-ir__marker,[data-lmd-fold-token],[data-lmd-fold-view-id],[data-type=html-inline],[contenteditable=false]').forEach(n=>n.remove())
  return {text:(c.textContent??'').replace(/[\u200b\r\n]/g,''),back:!s.isCollapsed&&s.anchorNode===r.endContainer&&s.anchorOffset===r.endOffset,collapsed:s.isCollapsed}
 }
@@ -134,7 +135,17 @@ async function invoke(env,k,via){
 const partial=(id,src,expected,more={})=>({id,src,expected,...more})
 const strikeSample="写出 `$name`、`${name}` 和 `$(printf 'ok')`。确认代码内容准确。",strikeVisible="写出 $name、${name} 和 $(printf 'ok')。确认代码内容准确。",strikeLast="确认代码内容准确。"
 const wholeCodeMark=marker=>marker+'写出'+marker+' '+marker+'`$name`、`${name}`'+marker+' '+marker+'和'+marker+' '+marker+"`$(printf 'ok')`。确认代码内容准确。"+marker
+const escapeSlash=String.fromCharCode(92),escapeTick=String.fromCharCode(96)
+const escapedInline=escapeTick+'today='+escapeSlash+escapeTick+'date +%F'+escapeSlash+escapeTick+' tail'
+const escapedVisible='today='+escapeSlash+'date +%F'+escapeTick+' tail'
+const escapeRows=['Alpha',escapedInline,'Bravo']
 const cases=[
+ ...['bold','italic','strike'].map((cmd,i)=>{
+  const marker=['**','*','~~'][i]
+  return partial('escaped-inline-'+cmd,escapeRows.map(x=>'- '+x).join('\n'),
+   escapeRows.map(x=>'- '+marker+x+marker).join('\n'),
+   {cmd,first:'Alpha',last:'Bravo',a:0,z:5,selected:'Alpha'+escapedVisible+'Bravo',via:['float','top','key'][i],back:i===1,repeat:true})
+ }),
  partial('strike-code-follow-bold',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,followMark:'bold',followPlain:wholeCodeMark("__"),strikeVisual:true}),
  partial('strike-code-follow-italic',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,back:true,followMark:'italic',followPlain:wholeCodeMark("_"),strikeVisual:true}),
  partial('strike-code-sentence',strikeSample,'~~'+strikeSample+'~~',{cmd:'strike',first:'写出',last:strikeLast,a:0,z:strikeLast.length,selected:strikeVisible,repeat:true,strikeVisual:true}),
